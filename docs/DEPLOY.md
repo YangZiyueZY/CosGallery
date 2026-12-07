@@ -113,7 +113,7 @@ pnpm install
 pnpm db:migrate:local   # 建本地 D1（wrangler d1 migrations apply cosgallery --local）
 pnpm dev                # http://127.0.0.1:8787
 pnpm typecheck          # tsc --noEmit
-pnpm test               # vitest run（89 passed / 3 skipped，真实上游默认跳过）
+pnpm test               # vitest run（91 passed / 4 skipped，真实上游默认跳过）
 ```
 
 **验收命令（可原样执行）**
@@ -127,8 +127,8 @@ cd worker && pnpm install && pnpm typecheck && pnpm test && pnpm dry-run
 | 命令 | 结果 |
 |---|---|
 | `pnpm typecheck` | 0 错误 |
-| `pnpm test` | 89 passed / 3 skipped（真实上游用例默认 skip） |
-| `pnpm dry-run` | 打包成功，154 KiB，绑定列表正确 |
+| `pnpm test` | 91 passed / 4 skipped（真实上游用例默认 skip） |
+| `pnpm dry-run` | 打包成功，154.36 KiB，绑定列表正确 |
 
 > ⚠️ **环境限制**：本机沙箱无法运行 workerd（tcmalloc mmap 失败），所以 `pnpm dev` 与 `pnpm db:migrate:local` 在**当前沙箱**里跑不起来；普通开发机上可正常跑。真要联调真实上游：`LIVE=1 pnpm test`（`worker/tests/live.manual.test.ts` 默认 skip）。本地 D1 数据落在 `.wrangler/state`；占位 `database_id` 不影响 `--local`。
 

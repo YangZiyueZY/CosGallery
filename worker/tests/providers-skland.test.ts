@@ -97,7 +97,7 @@ describe("SklandProvider.fetchFeed", () => {
     const url = new URL(calls[1]!.url);
     expect(url.searchParams.get("gameId")).toBe("3");
     expect(url.searchParams.get("cateId")).toBe("33");
-    expect(url.searchParams.get("sortType")).toBe("1");
+    expect(url.searchParams.get("sortType")).toBe("2");
     expect(url.searchParams.get("pageSize")).toBe("10");
     expect(url.searchParams.get("listId")).toMatch(/^[A-Za-z0-9]{16}$/);
 
@@ -153,6 +153,25 @@ describe("SklandProvider.fetchFeed", () => {
     expect(page.posts).toHaveLength(1);
     const tokenCalls = calls.filter((call) => call.url.includes("/web/v1/auth/refresh"));
     expect(tokenCalls).toHaveLength(2);
+  });
+
+  it("两款游戏都暴露 hot 与 latest（顺序 [hot, latest]）", () => {
+    for (const game of SKLAND_GAMES) {
+      expect(game.sources.map((source) => source.id)).toEqual(["hot", "latest"]);
+      expect(game.sources.map((source) => source.label)).toEqual(["热门", "最新"]);
+    }
+  });
+
+  it("source 映射 sortType：hot=1、latest=2（均实测 200 且数据不同）", async () => {
+    const { calls, ctx } = makeContext((url) =>
+      url.includes("/web/v1/auth/refresh") ? jsonResponse(TOKEN_SAMPLE) : jsonResponse(LIST_SAMPLE)
+    );
+    const instance = provider();
+    await instance.fetchFeed(ctx, query({ source: "hot" }));
+    await instance.fetchFeed(ctx, query({ source: "latest" }));
+    const listCalls = calls.filter((call) => call.url.includes("/web/v2/home/index"));
+    expect(new URL(listCalls[0]!.url).searchParams.get("sortType")).toBe("1");
+    expect(new URL(listCalls[1]!.url).searchParams.get("sortType")).toBe("2");
   });
 
   it("pageToken 透传 cursor 并归一化下一页游标", async () => {

@@ -171,7 +171,7 @@ export interface Provider {
 | 认证 | 无 | 游客 token（`/web/v1/auth/refresh`）+ `sign` 头 | 随机 `devCode`（驼峰）+ `distinct_id`、`source: h5`、`version: 4.0.0` |
 | 签名 | 无 | `md5(hmac_sha256(token, path+query+ts+json))` | 无 |
 | 分页 | 页码 `page` | `pageToken`（`pageSize` 上限 10） | `pageIndex` + `hasNext` |
-| 榜单 | hot/latest/daily/weekly/monthly + curated（原神/星穹铁道不支持）/ search | 仅 latest | hot（searchType=1）/ latest（searchType=3） |
+| 榜单 | hot/latest/daily/weekly/monthly + curated（原神/星穹铁道不支持）/ search | hot（`sortType=1`）/ latest（`sortType=2`） | hot（searchType=1）/ latest（searchType=3） |
 | 图片字段 | `image_list[].url` | `item.imageList[].url` | `postList[].imgContent[].url` |
 | 图片 CORS | `ACAO: *` | **无** | `ACAO: *` |
 | 游戏 | 原神/崩坏3/星穹铁道/大别野/绝区零 | 明日方舟(gameId=1,cateId=32) / 终末地(3,33) | 鸣潮(gameId=3, forumId=17, Cos topicId=90) |
@@ -367,3 +367,26 @@ if (provider === "skland") {
 | 图片版权 | 法务风险 | 只展示直链、不复制字节；标注来源与原帖链接；提供下架联系方式 |
 
 **扩展点**：新增 provider（§4.5）、新增 source（catalog + 契约）、R2 归档（若将来允许服务端存图）、`/api/v2`（不兼容变更）。
+
+---
+
+## 附：图片体积优化（缩略图策略）
+
+画廊一屏要渲染 50+ 张图，若全部取原图，单页下载量可达 **50~120 MB**（实测米游社均 1.8 MB/张、库街区均 2.6 MB/张），弱网与低配设备会明显卡顿。
+
+实测三家 CDN 的缩放能力（2026-12）：
+
+| 平台 | 主机 | `x-oss-process` | 640px webp |
+|---|---|---|---|
+| 米游社 | `upload-bbs.miyoushe.com` | ✅ | 1011 KB → **30 KB** |
+| 库街区 | `prod-alicdn-community.kurobbs.com` | ✅ | 1639 KB → **38 KB** |
+| 森空岛 | `bbs.hycdn.cn` | ❌ 403 | 保持原图（本身 ~150~300 KB webp） |
+
+实现要点：
+
+- 缩略图 URL 由前端 `lib/thumb.ts` 按主机白名单追加 `x-oss-process=image/resize,w_640/format,webp`，不支持的主机原样返回；
+- 网格/收藏卡片走 `thumbUrl()`，**灯箱与下载仍走原图**，保证清晰度与下载质量；
+- 收藏的 IndexedDB 缓存只存**缩略图 blob**（约 30 KB），IDB 占用降两个数量级，原图仍可随时下载；
+- 屏外卡片加 `content-visibility: auto` + `contain-intrinsic-size`，跳过布局/绘制/解码。
+
+实测结果：米游社一页 **1.30 MB**、库街区 **1.27 MB**（优化前同量级约 50 MB / 60 MB）。

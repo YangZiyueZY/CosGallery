@@ -1,0 +1,120 @@
+import type { ApiErrorBody } from './types'
+import { GRID_THUMB_WIDTH, withThumb } from '@/lib/thumb'
+
+/**
+ * API 基地址：VITE_API_BASE 为空 → 同源（dev / preview 用 vite 代理转发 /api）。
+ * 生产静态站部署时把 VITE_API_BASE 指向 Worker / 后端地址。
+ */
+export const API_BASE = (import.meta.env.VITE_API_BASE ?? '').replace(/\/+$/, '')
+
+export type QueryValue = string | number | boolean | null | undefined
+
+export interface ApiErrorOptions {
+  status: number
+  code: string
+  requestId?: string
+  retryAfter?: number
+}
+
+export class ApiError extends Error {
+  readonly status: number
+  readonly code: string
+  readonly requestId: string
+  readonly retryAfter: number
+
+  constructor(message: string, options: ApiErrorOptions) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = options.status
+    this.code = options.code
+    this.requestId = options.requestId ?? ''
+    this.retryAfter = options.retryAfter ?? 0
+  }
+
+  /** 给用户看的完整说明：中文 detail + 机器码 + 请求号 */
+  get display(): string {
+    const bits = [this.message]
+    if (this.code) bits.push(`[${this.code}]`)
+    if (this.requestId) bits.push(`request_id=${this.requestId}`)
+    return bits.join(' ')
+  }
+}
+
+export function buildQuery(params?: Record<string, QueryValue>): string {
+  if (!params) return ''
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value === null || value === undefined || value === '') continue
+    search.set(key, String(value))
+  }
+  const query = search.toString()
+  return query ? `?${query}` : ''
+}
+
+export function apiUrl(path: string, params?: Record<string, QueryValue>): string {
+  return `${API_BASE}${path}${buildQuery(params)}`
+}
+
+/** 图片地址：图片来源偏好 direct 直连源站，proxy 走 /api/image 流式中转 */
+export function imageUrl(url: string, mode: 'direct' | 'proxy'): string {
+  if (!url) return ''
+  if (mode === 'proxy') return apiUrl('/api/image', { url })
+  return url
+}
+
+/**
+ * 列表/网格用图：先按 CDN 能力压成缩略图，再按图片来源偏好决定直连或中转。
+ * 灯箱与下载仍应使用原图地址（走 imageUrl），不要用这个。
+ */
+export function thumbUrl(
+  url: string,
+  mode: 'direct' | 'proxy',
+  width: number = GRID_THUMB_WIDTH
+): string {
+  return imageUrl(withThumb(url, width), mode)
+}
+
+/** 下载中转地址：森空岛图片无 ACAO，必须服务端 attachment 中转 */
+export function downloadUrl(url: string): string {
+  return apiUrl('/api/download', { url })
+}
+
+export async function apiGet<T>(
+  path: string,
+  params?: Record<string, QueryValue>,
+  options: { signal?: AbortSignal } = {}
+): Promise<T> {
+  let response: Response
+  try {
+    response = await fetch(apiUrl(path, params), {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: options.signal
+    })
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error
+    throw new ApiError('无法连接 API 服务，请确认后端已启动', { status: 0, code: 'network_error' })
+  }
+
+  const text = await response.text()
+  let body: unknown = null
+  if (text) {
+    try {
+      body = JSON.parse(text)
+    } catch {
+      body = null
+    }
+  }
+
+  if (!response.ok) {
+    const detail = (body ?? {}) as Partial<ApiErrorBody>
+    throw new ApiError(detail.detail || `请求失败（HTTP ${response.status}）`, {
+      status: response.status,
+      code: detail.code || `http_${response.status}`,
+      requestId: detail.request_id || response.headers.get('X-Request-ID') || '',
+      retryAfter: Number(response.headers.get('Retry-After') || 0)
+    })
+  }
+
+  return body as T
+}

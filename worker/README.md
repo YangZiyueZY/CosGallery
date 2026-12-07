@@ -117,11 +117,12 @@ headers: sign / platform=3 / timestamp / dId="" / vName=1.0.0 / cred=token
 ```
 
 - Token：`GET /web/v1/auth/refresh`，缓存 20 分钟（内存 + Cache API），401 时失效重取并重试一次。
-- 列表：`GET /web/v2/home/index?gameId&cateId&sortType=1&pageSize=10&listId=<随机16位>&pageToken`
+- 列表：`GET /web/v2/home/index?gameId&cateId&sortType=<1=hot|2=latest>&pageSize=10&listId=<随机16位>&pageToken`
 - 详情：`GET /web/v2/item?id=`
 - 游戏映射：明日方舟 `gameId=1/cateId=32`、终末地 `gameId=3/cateId=33`；`pageSize` 上限 10。
 - WebCrypto 没有 MD5，故自带纯 JS 实现 `src/lib/md5.ts`（含 RFC 1321 向量测试）。
-- 只暴露实测通过的 `latest` 来源（`sortType=1`）；未实测的「热门」来源不暴露，避免给前端假能力。
+- 来源顺序与后端一致：`[hot, latest]`。实测（2026-12 直连）`sortType=1` = 热门、`sortType=2` = 最新，
+  两条路径均 200 且数据不同（终末地：热门首条「管理员，我画的好看吗？」16 张图 / 最新首条「你的好坏我照单全收」24 张图）。
 
 ### 库街区（`src/providers/kuro.ts`）
 
@@ -201,7 +202,7 @@ LIVE=1 pnpm exec vitest run tests/live.manual.test.ts   # 真实上游联调（�
 
 1. **逆向接口风险**：三源均为非公开接口，随时可能加签/改字段/风控；缓存 + 限流只能缓解（附录 B4）。
 2. 米游社列表接口不返回图片尺寸，`images[].width/height` 为 `null`（详情接口才有真实尺寸）。
-3. 森空岛只暴露实测通过的 `latest`；`hot`（`sortType=2`）未验证，故未在 `/api/meta` 暴露。
+3. 森空岛 `sortType` 语义（1=热门、2=最新）由实测与后端结果对齐；上游若调整排序参数需重新核对。
 4. 库街区 `hot`（`searchType=1`）会忽略 `pageSize` 返回 20 条，翻页行为以 `hasNext` 为准。
 5. 本机沙箱无法运行 `workerd`（tcmalloc mmap 失败），因此 `wrangler dev` / 本地 D1 迁移未能在本环境实跑；
    已用 `wrangler deploy --dry-run` 验证打包与绑定，Cache API 路径用假 Cache 实现单测覆盖。

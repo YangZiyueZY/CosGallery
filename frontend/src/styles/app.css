@@ -1,0 +1,93 @@
+/* ============================================================
+   追加样式：收藏页工具条 / 关于页键值行
+   设计真源仍是 style.css（整体迁移），这里只补旧站没有的新结构，
+   颜色、间距、字体全部复用 style.css 的变量。
+   ============================================================ */
+
+.page-body {
+  padding-top: var(--s5);
+}
+
+.fav-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3) var(--s4);
+  margin-top: var(--s5);
+  padding-bottom: var(--s4);
+  border-bottom: 1px solid var(--line);
+}
+
+.fav-tools__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.fav-tools__note {
+  font-size: 10px;
+  letter-spacing: .08em;
+  color: var(--muted);
+}
+
+.about-grid {
+  display: grid;
+  gap: 10px;
+  margin-bottom: var(--s4);
+}
+
+.about-row {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  gap: var(--s4);
+  align-items: baseline;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.about-row__key {
+  font-size: 9.5px;
+  letter-spacing: .14em;
+  color: var(--muted);
+}
+
+.about-row__val {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink-2);
+  word-break: break-word;
+}
+
+@media (max-width: 639px) {
+  .about-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+
+  .fav-tools {
+    align-items: stretch;
+  }
+
+  .fav-tools__actions .btn {
+    flex: 1 1 0;
+    justify-content: center;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   长列表渲染优化
+   画廊一屏可能有 50+ 张卡片；给屏外卡片加 content-visibility: auto，
+   浏览器会跳过它们的布局/绘制/解码，滚动时才渲染。
+   contain-intrinsic-size 给一个占位高度，避免滚动条跳动。
+   --------------------------------------------------------------------------- */
+.masonry > .photo-card,
+.post-card__media > .photo-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 420px;
+}
+
+/* 图片解码不阻塞首屏绘制 */
+.photo-card__media img {
+  content-visibility: auto;
+}

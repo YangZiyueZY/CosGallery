@@ -41,6 +41,28 @@ describe.skipIf(!live)("真实上游联调（手动）", () => {
     expect(page.posts[0]!.post_url).toContain("skland.com/article");
   }, 30000);
 
+  it("森空岛：终末地热门（sortType=1）与最新（sortType=2）都能取到帖子", async () => {
+    const provider = new SklandProvider({ store: new MemoryStringCache() });
+    const game = SKLAND_GAMES.find((item) => item.id === "终末地")!;
+    const hot = await provider.fetchFeed(context, { game, source: "hot", keyword: "", cursor: null });
+    const latest = await provider.fetchFeed(context, { game, source: "latest", keyword: "", cursor: null });
+
+    // 人工核对用证据（LIVE=1 时输出）
+    console.log(
+      "[live] skland 终末地 热门:",
+      JSON.stringify({ posts: hot.posts.length, images: hot.posts.reduce((n, p) => n + p.image_count, 0), first: hot.posts[0]?.title })
+    );
+    console.log(
+      "[live] skland 终末地 最新:",
+      JSON.stringify({ posts: latest.posts.length, images: latest.posts.reduce((n, p) => n + p.image_count, 0), first: latest.posts[0]?.title })
+    );
+
+    expect(hot.posts.length).toBeGreaterThan(0);
+    expect(latest.posts.length).toBeGreaterThan(0);
+    expect(hot.posts[0]!.title.length).toBeGreaterThan(0);
+    expect(latest.posts[0]!.title.length).toBeGreaterThan(0);
+  }, 30000);
+
   it("库街区：鸣潮最新（devCode 头 + 表单）", async () => {
     const provider = new KuroProvider({ store: new MemoryStringCache() });
     const page = await provider.fetchFeed(context, {

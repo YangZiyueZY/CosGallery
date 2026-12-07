@@ -188,11 +188,13 @@ Content-Type: application/json; charset=utf-8
 
 | `id` | 含义 | 出现范围 |
 |---|---|---|
-| `hot` | 热门 / 推荐 | 米游社、库街区 |
-| `latest` | 最新 | 三家（森空岛当前只暴露它） |
+| `hot` | 热门 / 推荐 | 三家 |
+| `latest` | 最新 | 三家 |
 | `daily` / `weekly` / `monthly` | 日榜 / 周榜 / 月榜 | 仅米游社 |
 | `curated` | 精品 | 仅米游社，且**原神 / 星穹铁道不支持**（以 `/api/meta` 为准） |
 | `search` | 搜索（必须带 `keyword`） | 当前仅米游社（以 meta 为准） |
+
+> 森空岛：`hot` = 上游 `sortType=1`、`latest` = `sortType=2`（2026-12 实测，两条路径均 200 且数据不同）；`pageSize<=10`。
 
 ### 4.4 PostSummary（列表里的帖子）
 

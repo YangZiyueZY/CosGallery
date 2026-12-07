@@ -1,0 +1,72 @@
+import { API_BASE } from '@/api/client'
+
+const EXT_RE = /\.(jpe?g|png|webp|gif|avif|bmp)$/i
+const SAFE_NAME_RE = /[^\w.\u4e00-\u9fa5-]+/g
+
+/** 文件名取 URL 末段，保证带扩展名 */
+export function fileNameFromUrl(url: string): string {
+  let base = ''
+  try {
+    const parsed = new URL(url)
+    const segments = parsed.pathname.split('/').filter(Boolean)
+    base = decodeURIComponent(segments[segments.length - 1] ?? '')
+  } catch {
+    base = url.split('?')[0].split('/').filter(Boolean).pop() ?? ''
+  }
+  base = base.replace(SAFE_NAME_RE, '_').replace(/^_+|_+$/g, '')
+  if (!base) return 'cos-image.jpg'
+  if (!EXT_RE.test(base)) base = `${base}.jpg`
+  return base
+}
+
+export function saveBlob(blob: Blob, fileName: string): void {
+  const href = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = href
+  anchor.download = fileName
+  anchor.rel = 'noopener'
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+  window.setTimeout(() => URL.revokeObjectURL(href), 10_000)
+}
+
+export function saveHref(href: string, fileName: string): void {
+  const anchor = document.createElement('a')
+  anchor.href = href
+  anchor.download = fileName
+  anchor.rel = 'noopener'
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+}
+
+export type DownloadMode = 'blob' | 'relay'
+
+/**
+ * 单图下载：
+ *   - miyoushe / kuro 图片 CDN 带 ACAO:* → fetch → blob → a[download]
+ *   - skland 图片无 ACAO → 走 ${API_BASE}/api/download?url= 直接 a 标签（服务端 attachment）
+ * 直连失败时自动回落到服务端中转，保证「点了就能下」。
+ */
+export async function downloadImage(url: string, provider: string): Promise<DownloadMode> {
+  const fileName = fileNameFromUrl(url)
+  if (provider !== 'skland') {
+    try {
+      const response = await fetch(url, {
+        mode: 'cors',
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer'
+      })
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const blob = await response.blob()
+      if (!blob.size) throw new Error('图片内容为空')
+      saveBlob(blob, fileName)
+      return 'blob'
+    } catch {
+      /* 回落服务端中转 */
+    }
+  }
+  saveHref(`${API_BASE}/api/download?url=${encodeURIComponent(url)}`, fileName)
+  return 'relay'
+}

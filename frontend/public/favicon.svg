@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="COS 档案">
+  <rect width="64" height="64" fill="#F4F0E8"/>
+  <rect x="3.5" y="3.5" width="57" height="57" fill="none" stroke="#16130F" stroke-width="1.5"/>
+  <circle cx="32" cy="32" r="14.5" fill="none" stroke="#16130F" stroke-width="1.5"/>
+  <circle cx="32" cy="32" r="4.6" fill="#C0392B"/>
+  <path d="M32 3.5v13M32 47.5v13M3.5 32h13M47.5 32h13" stroke="#16130F" stroke-width="1.2"/>
+</svg>

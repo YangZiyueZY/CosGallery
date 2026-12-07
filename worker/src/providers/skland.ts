@@ -5,7 +5,7 @@
  *   2) 每次请求签名：
  *        s = path + query + ts + json({platform:"3",timestamp:ts,dId:"",vName:"1.0.0"})
  *        sign = md5( hmac_sha256(token, s) )   # HMAC 取 hex，再 MD5
- *   3) 列表 GET /web/v2/home/index?gameId&cateId&sortType=1&pageSize<=10&listId&pageToken
+ *   3) 列表 GET /web/v2/home/index?gameId&cateId&sortType=<1=hot|2=latest>&pageSize<=10&listId&pageToken
  *   4) 详情 GET /web/v2/item?id=<id>
  */
 
@@ -49,7 +49,17 @@ const BASE_HEADERS: Record<string, string> = {
   Origin: "https://www.skland.com"
 };
 
-const LATEST: SourceDescriptor[] = [{ id: "latest", label: "最新" }];
+/**
+ * 实测映射（2026-12 直连上游核对）：
+ *   sortType=1 -> 后端标为「热门」（明日方舟首条「下雪又去拍了图图！」）
+ *   sortType=2 -> 后端标为「最新」（明日方舟首条「夕瓜嗔怒」）
+ * 两条路径均 200 且返回不同数据，故 hot/latest 都暴露，顺序与后端一致。
+ */
+const SORT_TYPES: Record<string, number> = { hot: 1, latest: 2 };
+const SOURCES: SourceDescriptor[] = [
+  { id: "hot", label: "热门" },
+  { id: "latest", label: "最新" }
+];
 
 export interface SklandGame extends Game {
   gameId: number;
@@ -64,7 +74,7 @@ export const SKLAND_GAMES: SklandGame[] = [
     aliases: ["arknights", "方舟", "舟"],
     gameId: 1,
     cateId: 32,
-    sources: LATEST
+    sources: SOURCES
   },
   {
     id: "终末地",
@@ -72,7 +82,7 @@ export const SKLAND_GAMES: SklandGame[] = [
     aliases: ["endfield", "终末"],
     gameId: 3,
     cateId: 33,
-    sources: LATEST
+    sources: SOURCES
   }
 ];
 
@@ -138,7 +148,7 @@ export class SklandProvider implements Provider {
     const params: Record<string, string> = {
       gameId: String(game.gameId),
       cateId: String(game.cateId),
-      sortType: "1",
+      sortType: String(SORT_TYPES[query.source] ?? 1),
       pageSize: String(PAGE_SIZE),
       listId: randomListId()
     };

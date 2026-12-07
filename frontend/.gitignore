@@ -1,0 +1,5 @@
+node_modules
+dist
+.pnpm-store
+tests/screenshots
+tests/report.json
