@@ -1,7 +1,7 @@
 [project]
-name = "mihoyo-cos-gallery"
+name = "cosgallery"
 version = "1.0.0"
-description = "米游社 Cos 画廊 —— 脱离 NoneBot 的独立 Web 看板"
+description = "Cos 画廊 —— 聚合米游社 / 森空岛 / 库街区的公开 Cos 作品浏览站"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }

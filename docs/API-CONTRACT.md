@@ -1,0 +1,146 @@
+# API 契约 v1（cosgallery）
+
+> 本文件是 backend / frontend / worker 三端的**唯一真源**。任何一端实现前先读它。
+> 版本：1.0 · 状态：冻结（改动需同步三端）
+
+## 1. 通用约定
+
+- 基地址：`http://<host>:<port>`，所有接口前缀 `/api`。
+- 全部接口为 **GET**、只读、可被 CDN 缓存（本项目已无写接口）。
+- 响应头统一带：`X-Request-ID`、`X-API-Version: 1`、`X-Cache: HIT|MISS|STALE|BYPASS`。
+- 时间：ISO 8601 带本地时区（`2026-12-08T00:30:00+08:00`）；`created_at` 为**秒级 Unix 时间戳**。
+- CORS：`Access-Control-Allow-Origin` 按配置白名单；公开只读接口默认允许站点域名。
+- 无鉴权（公开只读站点）。防滥用靠限流。
+
+## 2. 错误模型
+
+所有失败响应：
+
+```json
+{ "detail": "中文说明", "code": "machine_readable_code", "request_id": "abc123" }
+```
+
+| HTTP | code | 场景 |
+|---|---|---|
+| 400 | `bad_request` | 参数非法（游戏/来源/关键字/游标） |
+| 404 | `not_found` | 资源不存在（帖子） |
+| 429 | `rate_limited` | 触发限流，带 `Retry-After` 与 `X-RateLimit-*` |
+| 502 | `upstream_error` | 上游（米游社/森空岛/库街区）失败 |
+| 503 | `upstream_unavailable` | 上游连续失败，正在降级 |
+| 500 | `internal_error` | 未捕获异常 |
+
+## 3. 数据源（providers）
+
+| provider id | 展示名 | 游戏 | 说明 |
+|---|---|---|---|
+| `miyoushe` | 米游社 | `原神` `崩坏3` `星穹铁道` `大别野` `绝区零` | 公开接口 |
+| `skland` | 森空岛 | `明日方舟` `终末地` | 游客 token + HMAC 签名，`pageSize<=10` |
+| `kuro` | 库街区 | `鸣潮` | 随机 devCode，无需登录 |
+
+### source（榜单/排序）统一 id
+`hot`（热门/推荐）· `latest`（最新）· `daily` `weekly` `monthly`（米游社榜单）· `curated`（精品）· `search`（搜索，需 `keyword`）
+
+> 各游戏**只暴露自己支持的 source**，由 `/api/meta` 决定；前端不得硬编码。
+
+## 4. 接口
+
+### 4.1 `GET /api/health`
+```json
+{ "status": "ok", "version": "1.0.0", "api_version": "1", "now": "…", "uptime": 12.3 }
+```
+
+### 4.2 `GET /api/meta`
+```json
+{
+  "app": "Cos 画廊", "version": "1.0.0", "api_version": "1",
+  "providers": [{
+    "id": "miyoushe", "name": "米游社",
+    "games": [{ "id": "原神", "name": "原神", "aliases": ["OP","原"],
+                "sources": [{ "id": "hot", "label": "热门" }, { "id": "latest", "label": "最新" }] }]
+  }],
+  "limits": { "max_count": 500, "default_count": null }
+}
+```
+
+### 4.3 `GET /api/feed`
+查询参数：
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `provider` | str | 否 | `miyoushe` | 数据源 |
+| `game` | str | 否 | 该源首款游戏 | 游戏名或别名 |
+| `source` | str | 否 | `hot` | source id |
+| `keyword` | str | 条件 | `""` | `source=search` 时必填 |
+| `count` | int | 否 | 省略=全部 | 图片张数；0 视同省略 |
+| `cursor` | str | 否 | 无 | 上页 `next_cursor` |
+| `refresh` | 0/1 | 否 | 0 | 1=跳过缓存 |
+
+响应：
+```json
+{
+  "provider": "miyoushe", "game": "原神", "source": "hot", "keyword": "",
+  "count": null, "cursor": null, "next_cursor": "2", "has_more": true,
+  "fetched_at": "…", "cached": false, "cache": "MISS",
+  "posts": [{
+    "post_id": "80093960", "provider": "miyoushe",
+    "post_url": "https://www.miyoushe.com/ys/article/80093960",
+    "title": "心海兔兔", "author": "白昼泠泠", "created_at": 1796634034,
+    "cover": "https://…jpg",
+    "images": [{ "url": "https://…jpg", "width": 2160, "height": 3840 }],
+    "image_count": 4
+  }],
+  "images": [{
+    "url": "https://…jpg", "post_id": "80093960", "post_url": "https://…",
+    "title": "心海兔兔", "author": "白昼泠泠", "provider": "miyoushe",
+    "index": 1, "total": 4, "width": 2160, "height": 3840
+  }]
+}
+```
+- `images` 是 `posts[].images` 按 `count` 截断后的扁平列表（画廊主视图用）。
+- `count` 省略/0 = 本页全部，不截断。
+- `has_more=false` 表示到底。
+
+### 4.4 `GET /api/posts/{post_id}`
+查询：`provider`（默认 `miyoushe`）、`refresh`（0/1）
+```json
+{
+  "post_id": "6546680", "provider": "skland",
+  "post_url": "https://www.skland.com/article?id=6546680",
+  "title": "…", "author": "…", "created_at": 1796634034,
+  "content": [{ "type": "text", "text": "…" }, { "type": "image", "url": "https://…", "width": 8144, "height": 5424 }],
+  "images": [{ "url": "https://…", "width": 8144, "height": 5424 }],
+  "stats": { "likes": 1, "comments": 0, "views": 0 },
+  "cached": true, "cache": "HIT"
+}
+```
+不存在 → 404 `not_found`。
+
+### 4.5 `GET /api/image?url=<encoded>`
+流式透传到实名白名单内图片（`image/*`）。用于客户端无法直连的场景。
+- 白名单按 provider 分组；拒绝 非 https / 非白名单 / 带 userinfo / 超 2048 字符 / 非 443 端口。
+- `follow_redirects=False`（或逐跳校验，最多 3 跳）。
+- 响应：`Cache-Control: public, max-age=86400`。
+
+### 4.6 `GET /api/download?url=<encoded>`
+同白名单校验，返回 `Content-Disposition: attachment`，供无 CORS 的源（森空岛）下载。
+上限 20 MB。
+
+### 4.7 文档
+`GET /api/openapi.json` · `GET /api/docs.md`
+
+## 5. 缓存契约（服务端）
+- 键：`sha256(provider|feed|source|game|keyword|cursor)` 与 `sha256(provider|post|post_id)`
+- TTL：feed 600s、post 1800s、meta 86400s
+- 过期后先返回旧值（`X-Cache: STALE`）并后台刷新（SWR）
+- 同键并发 miss 只回源一次
+- 上游失败且已有旧值 → 返回旧值 `X-Cache: STALE-ERROR`
+- 只缓存 JSON（帖子元数据 + 图片直链），**绝不缓存图片字节**
+
+## 6. 图片域名白名单
+| provider | hosts |
+|---|---|
+| miyoushe | `upload-bbs.miyoushe.com` `upload-bbs.mihoyo.com` `*.miyoushe.com` `*.mihoyo.com` |
+| skland | `bbs.hycdn.cn` `*.hycdn.cn` `assets.skland.com` |
+| kuro | `prod-alicdn-community.kurobbs.com` `*.kurobbs.com` |
+
+各源图片 CORS 实测：米游社 `*`、库街区 `*`、森空岛**无**（故森空岛下载走 `/api/download`）。

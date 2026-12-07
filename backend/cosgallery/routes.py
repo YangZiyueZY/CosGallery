@@ -166,7 +166,8 @@ async def openapi_alias(request: Request) -> JSONResponse:
     description="返回仓库 docs/API.md 的原文（text/markdown），便于离线阅读或镜像到别的知识库。",
 )
 async def docs_markdown() -> FileResponse:
-    path = Path(__file__).resolve().parents[1] / "docs" / "API.md"
+    # 文档在仓库根 docs/（backend/cosgallery/routes.py -> 上溯 3 级）
+    path = Path(__file__).resolve().parents[2] / "docs" / "API.md"
     if not path.is_file():
         raise ApiError(404, "文档未找到", code=ErrorCode.NOT_FOUND)
     return FileResponse(path, media_type="text/markdown; charset=utf-8")
