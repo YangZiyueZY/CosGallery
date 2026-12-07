@@ -1,86 +1,114 @@
-"""SPEC 8.1（v2）：/api/health 与 /api/meta 字段契约（无图片上限、含 image_mode）。"""
+"""基础接口契约：health / meta / 文档 / 统一响应头 / 裁剪后的 404。"""
 
 from __future__ import annotations
 
-import re
-from datetime import datetime
+import json
 
-ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$")
-
-EXPECTED_GAMES = ["原神", "崩坏3", "星穹铁道", "大别野", "绝区零"]
-EXPECTED_SOURCES = ["热门", "最新", "日榜", "周榜", "月榜", "精品"]
-
-CONFIG_KEYS = {"proxy", "timeout", "cache_ttl", "concurrency", "image_mode", "download_dir"}
+import pytest
 
 
-async def test_health_fields(api):
+async def test_health(api):
     response = await api.client.get("/api/health")
     assert response.status_code == 200
-    assert response.headers["content-type"].startswith("application/json")
     body = response.json()
     assert body["status"] == "ok"
-    assert body["version"] == "1.0.0"
-    assert ISO_RE.match(body["now"]), body["now"]
-    assert datetime.fromisoformat(body["now"]).tzinfo is not None
-    # /api/health 不应触发任何上游请求
-    assert api.upstream.feed_count == 0
+    assert body["api_version"] == "1"
+    assert set(body) == {"status", "version", "api_version", "now", "uptime"}
+    assert isinstance(body["uptime"], float | int)
 
 
-async def test_meta_fields(api):
+async def test_meta_shape(api):
     response = await api.client.get("/api/meta")
     assert response.status_code == 200
     body = response.json()
+    assert set(body) == {"app", "version", "api_version", "providers", "limits"}
+    assert body["api_version"] == "1"
+    assert body["limits"] == {"max_count": 500, "default_count": None}
 
-    assert body["app"] == "米游社 Cos 画廊"
-    assert body["version"] == "1.0.0"
-    assert body["games"] == EXPECTED_GAMES
-    assert body["sources"] == EXPECTED_SOURCES
-    assert body["search_source"] == "搜索"
+    providers = {item["id"]: item for item in body["providers"]}
+    assert list(providers) == ["miyoushe", "skland", "kuro"]
+    assert providers["miyoushe"]["name"] == "米游社"
+    assert providers["skland"]["name"] == "森空岛"
+    assert providers["kuro"]["name"] == "库街区"
 
-    # v2：不再有图片数量上限（max_images 恒为 null，unlimited=true）
-    assert body["limits"] == {"max_images": None, "unlimited": True}
+    miyoushe_games = [game["id"] for game in providers["miyoushe"]["games"]]
+    assert miyoushe_games == ["原神", "崩坏3", "星穹铁道", "大别野", "绝区零"]
+    assert [game["id"] for game in providers["skland"]["games"]] == ["明日方舟", "终末地"]
+    assert [game["id"] for game in providers["kuro"]["games"]] == ["鸣潮"]
 
-    config = body["config"]
-    assert set(config) == CONFIG_KEYS
-    # 旧版 max_images / cache_dir 必须已从 meta 配置中消失
-    assert "max_images" not in config
-    assert "cache_dir" not in config
-    assert config["proxy"] == ""  # 测试显式直连
-    assert config["timeout"] == 5.0
-    assert config["cache_ttl"] == 600
-    assert config["concurrency"] == 4
-    assert config["image_mode"] == "direct"
-    # 目录必须解析成 tmp_path 下的绝对路径（隔离证明）
-    assert config["download_dir"] == str(api.tmp_path / "data" / "downloads")
-    assert api.upstream.feed_count == 0
+    genshin = providers["miyoushe"]["games"][0]
+    assert genshin["name"] == "原神"
+    assert "OP" in genshin["aliases"]
+    source_ids = [source["id"] for source in genshin["sources"]]
+    assert source_ids == ["hot", "latest", "daily", "weekly", "monthly", "search"]
+    assert all({"id", "label"} <= set(source) for source in genshin["sources"])
 
-
-async def test_meta_reflects_settings_override(api_factory):
-    """Settings 覆盖后 meta/config 同步（不读真实 data/），image_mode 透出。"""
-
-    env = await api_factory(image_mode="proxy", cache_ttl=120)
-    meta = (await env.client.get("/api/meta")).json()
-    assert meta["limits"] == {"max_images": None, "unlimited": True}
-    assert meta["config"]["image_mode"] == "proxy"
-    assert meta["config"]["cache_ttl"] == 120
-    assert meta["config"]["download_dir"] == str(env.tmp_path / "data" / "downloads")
-    assert "cache_dir" not in meta["config"]
+    # 各游戏只暴露自己支持的 source：原神没有精品
+    bh3 = providers["miyoushe"]["games"][1]
+    assert "curated" in [source["id"] for source in bh3["sources"]]
+    # 森空岛 / 库街区只有热门 + 最新
+    skland_sources = providers["skland"]["games"][0]["sources"]
+    assert [source["id"] for source in skland_sources] == ["hot", "latest"]
 
 
-async def test_unknown_api_path_returns_chinese_detail(api):
-    response = await api.client.get("/api/does-not-exist")
+async def test_standard_headers(api):
+    response = await api.client.get("/api/health", headers={"X-Request-ID": "abc123"})
+    assert response.headers["X-Request-ID"] == "abc123"
+    assert response.headers["X-API-Version"] == "1"
+    assert response.headers["X-Cache"] == "BYPASS"
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response.headers["Referrer-Policy"] == "no-referrer"
+    assert "default-src 'none'" in response.headers["Content-Security-Policy"]
+    assert response.headers["X-Frame-Options"] == "DENY"
+
+
+async def test_openapi_and_docs(api):
+    openapi = await api.client.get("/api/openapi.json")
+    assert openapi.status_code == 200
+    spec = openapi.json()
+    paths = set(spec["paths"])
+    assert {
+        "/api/health",
+        "/api/meta",
+        "/api/feed",
+        "/api/posts/{post_id}",
+        "/api/image",
+        "/api/download",
+    } <= paths
+    # 旧功能的接口不应再出现在规范里
+    for legacy in ("/api/favorites", "/api/tasks", "/api/downloads", "/api/schedules", "/api/config"):
+        assert legacy not in paths
+
+    docs = await api.client.get("/api/docs.md")
+    assert docs.status_code == 200
+    assert docs.headers["content-type"].startswith("text/markdown")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/favorites",
+        "/api/downloads",
+        "/api/tasks",
+        "/api/schedules",
+        "/api/config",
+        "/api/stats",
+        "/media/anything.jpg",
+    ],
+)
+async def test_removed_endpoints_are_404(api, path):
+    response = await api.client.get(path)
     assert response.status_code == 404
     body = response.json()
-    assert body["detail"] == "接口不存在"
     assert body["code"] == "not_found"
     assert body["request_id"]
 
 
-async def test_validation_error_is_chinese(api):
-    """请求体类型错误统一返回中文 detail（JSON 而非 HTML）。"""
+async def test_cors_whitelist(api):
+    allowed = await api.client.get(
+        "/api/health", headers={"Origin": "http://localhost:5173"}
+    )
+    assert allowed.headers.get("access-control-allow-origin") == "http://localhost:5173"
 
-    response = await api.client.post("/api/favorites", json={"image_url": 123})
-    assert response.status_code == 422
-    body = response.json()
-    assert body["detail"] == "请求参数校验失败"
-    assert body["code"] == "validation_error"
+    denied = await api.client.get("/api/health", headers={"Origin": "http://evil.example"})
+    assert "access-control-allow-origin" not in denied.headers

@@ -1,11 +1,4 @@
-"""统一错误模型：稳定错误码 + 结构化错误响应。
-
-对外约定（v1）：
-- 所有失败响应都是 `{"detail": 中文说明, "code": 机器可读错误码, "request_id": 请求 ID}`；
-- `detail` 的文案与历史版本保持一致（老调用方按文案分支不受影响）；
-- `code` 才是新增的、供程序分支判断的稳定标识；
-- `request_id` 与响应头 `X-Request-ID` 相同，便于双方对日志。
-"""
+"""统一错误模型：稳定错误码、结构化错误响应与上游异常类型（契约 §2）。"""
 
 from __future__ import annotations
 
@@ -19,30 +12,21 @@ class ErrorCode:
     """稳定的错误码枚举（v1 内不会改名）。"""
 
     BAD_REQUEST: Final[str] = "bad_request"
-    UNAUTHORIZED: Final[str] = "unauthorized"
-    FORBIDDEN: Final[str] = "forbidden"
     NOT_FOUND: Final[str] = "not_found"
-    METHOD_NOT_ALLOWED: Final[str] = "method_not_allowed"
-    VALIDATION_ERROR: Final[str] = "validation_error"
     RATE_LIMITED: Final[str] = "rate_limited"
-    INTERNAL_ERROR: Final[str] = "internal_error"
     UPSTREAM_ERROR: Final[str] = "upstream_error"
+    UPSTREAM_UNAVAILABLE: Final[str] = "upstream_unavailable"
+    INTERNAL_ERROR: Final[str] = "internal_error"
 
 
 #: HTTP 状态码 -> 默认错误码（业务层没指定时的兜底）
 STATUS_TO_CODE: Final[dict[int, str]] = {
     400: ErrorCode.BAD_REQUEST,
-    401: ErrorCode.UNAUTHORIZED,
-    403: ErrorCode.FORBIDDEN,
     404: ErrorCode.NOT_FOUND,
-    405: ErrorCode.METHOD_NOT_ALLOWED,
-    409: "conflict",
-    422: ErrorCode.VALIDATION_ERROR,
     429: ErrorCode.RATE_LIMITED,
     500: ErrorCode.INTERNAL_ERROR,
     502: ErrorCode.UPSTREAM_ERROR,
-    503: "upstream_unavailable",
-    504: "upstream_timeout",
+    503: ErrorCode.UPSTREAM_UNAVAILABLE,
 }
 
 
@@ -67,11 +51,11 @@ class ErrorResponse(BaseModel):
 #: 给路由用的默认错误响应声明（让 /docs 里每个接口都带错误结构）
 ERROR_RESPONSES: Final[dict[int | str, dict[str, Any]]] = {
     400: {"model": ErrorResponse, "description": "参数不合法 / 业务校验失败"},
-    401: {"model": ErrorResponse, "description": "缺少或错误的 API 令牌（服务端开启鉴权时）"},
     404: {"model": ErrorResponse, "description": "资源不存在"},
-    422: {"model": ErrorResponse, "description": "请求参数校验失败"},
+    429: {"model": ErrorResponse, "description": "触发限流（带 Retry-After 与 X-RateLimit-*）"},
     500: {"model": ErrorResponse, "description": "服务器内部错误"},
-    502: {"model": ErrorResponse, "description": "上游（米游社）请求失败"},
+    502: {"model": ErrorResponse, "description": "上游（米游社 / 森空岛 / 库街区）请求失败"},
+    503: {"model": ErrorResponse, "description": "上游连续失败，正在降级"},
 }
 
 
@@ -88,3 +72,19 @@ class ApiError(HTTPException):
     ) -> None:
         super().__init__(status_code=status_code, detail=detail, headers=headers)
         self.code = code or STATUS_TO_CODE.get(status_code, ErrorCode.BAD_REQUEST)
+
+
+class UpstreamError(RuntimeError):
+    """上游（三个数据源）请求失败；路由层映射为 502 upstream_error。"""
+
+    def __init__(self, detail: str = "上游请求失败，请稍后重试", *, status: int = 502) -> None:
+        super().__init__(detail)
+        self.detail = detail
+        self.status = status
+
+
+class UpstreamUnavailable(UpstreamError):
+    """上游连续失败、正在降级；映射为 503 upstream_unavailable。"""
+
+    def __init__(self, detail: str = "上游暂时不可用，请稍后重试") -> None:
+        super().__init__(detail, status=503)

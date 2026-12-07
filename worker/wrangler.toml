@@ -1,0 +1,46 @@
+# cosgallery Worker 配置（Cloudflare Workers + D1 + Cache API）
+# 部署前：1) pnpm db:create 拿到真实 database_id 替换下面占位值
+#         2) pnpm db:migrate:remote 建表
+name = "cosgallery"
+main = "src/index.ts"
+compatibility_date = "2024-11-01"
+workers_dev = true
+
+# 静态资源 / 前端构建产物可后续接入（当前前端由 Pages/CDN 托管，Worker 只出 JSON）
+# [assets]
+# directory = "../frontend/dist"
+# binding = "ASSETS"
+
+[[d1_databases]]
+binding = "DB"                                # 代码里 c.env.DB
+database_name = "cosgallery"
+database_id = "00000000-0000-0000-0000-000000000000"   # 占位：wrangler d1 create cosgallery 后替换
+migrations_dir = "migrations"
+
+# 每天 03:10 清理过期超过 7 天的 D1 缓存行（Cron 只做清理，不承担业务定时任务）
+[triggers]
+crons = ["10 3 * * *"]
+
+[vars]
+APP_NAME = "Cos 画廊"
+APP_VERSION = "1.0.0"
+API_VERSION = "1"
+
+# 缓存 TTL（秒），见 docs/API-CONTRACT.md 第 5 节
+FEED_TTL = "600"
+POST_TTL = "1800"
+META_TTL = "86400"
+
+# CORS：逗号分隔的来源白名单，"*" 表示允许任意来源
+CORS_ORIGINS = "*"
+
+# 限流：每个 IP 每窗口允许的请求数（令牌桶，窗口即注满时间）
+RATE_LIMIT_MAX = "120"
+RATE_LIMIT_WINDOW = "60"
+
+# 上游与下载上限
+UPSTREAM_TIMEOUT_MS = "15000"
+IMAGE_MAX_BYTES = "20971520"      # /api/download 20 MB
+
+# 可选：预置森空岛游客 token（不填则自动向 /web/v1/auth/refresh 申请并缓存）
+# SKLAND_TOKEN = ""

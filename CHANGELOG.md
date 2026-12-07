@@ -1,6 +1,56 @@
 # 更新记录
 
-## 0.4.0 — 2026-10-18
+## 1.0.0 — 2026-12-08 · 公开只读站点（三端重构）
+
+> 从「个人后台」改为「公开 Cos 浏览站」：无账号、无写入、无服务端状态。
+
+### 新增
+
+- **三源接入**：米游社（原神 / 崩坏3 / 星穹铁道 / 大别野 / 绝区零）、森空岛（明日方舟 / 终末地，游客 token + HMAC/MD5 签名，`pageSize<=10`）、库街区（鸣潮，随机 `devCode`），共 8 款游戏。
+- **Provider 适配器**：`backend/cosgallery/providers/` 与 `worker/src/providers/` 同构；每源自带游戏目录、可用 source、图片域名白名单。
+- **两级持久缓存**：Cache API（Worker L1）+ D1/SQLite `api_cache`（L2），另有 isolate/进程内 L0 快取；TTL feed 600s / post 1800s / meta 86400s；SWR + 单键并发去重 + `STALE-ERROR` 降级；**只缓存 JSON，不缓存图片字节**。
+- **Vue 3 前端**（`frontend/`）：画廊 / 灯箱 / 收藏 / 设置；收藏用 IndexedDB（含导出/导入/清空），设置用 localStorage（默认游戏、默认来源、每页张数、图片来源）。
+- **Cloudflare Worker API**（`worker/`）：Hono + D1，与 FastAPI 同一份契约；`/api/download` 中转森空岛图片（`attachment`，20 MB 上限）。
+- **限流**：per-IP 令牌桶，429 + `Retry-After` + `X-RateLimit-*`；`refresh=1` 更严格。
+- **文档**：`docs/API-CONTRACT.md`（冻结）、`docs/API.md`、`docs/ARCHITECTURE.md`、`docs/DEPLOY.md`、`docs/cloudflare-worker.md`。
+
+### 变更
+
+- 包名 / 入口统一为 `cosgallery`（`python -m cosgallery`）；仓库拆为 `backend/`、`frontend/`、`worker/`、`docs/` 单仓多端。
+- 后端不再挂载静态站点（`StaticFiles` 与 `backend/web/` 依赖移除），只服务 `/api/*`；CORS 收紧为站点域名白名单。
+- 错误模型统一为 `{detail, code, request_id}`，错误码稳定；响应头统一 `X-Request-ID` / `X-API-Version` / `X-Cache`。
+- OpenAPI 改为**生成物**（运行时 `/api/openapi.json`），不再手写提交。
+
+### 移除
+
+- 多图下载 / 下载任务队列 / 归档 / `/media`（含 `DownloadManager`、downloads 表、相关接口与页面）。
+- 定时任务（`Scheduler`、schedules 表、`/api/schedules` ×5）。
+- 服务端收藏（favorites 表、`/api/favorites` ×4）→ 迁移到浏览器 IndexedDB。
+- 服务端设置写接口 `PUT /api/config` 与 `/api/stats`。
+- 服务端令牌鉴权（`COS_API_TOKEN`）——公开只读站点改为限流防滥用。
+
+### 安全
+
+- 修复图片代理 SSRF：仅 https、白名单主机、仅 443、拒绝 userinfo、URL ≤2048、逐跳校验重定向（≤3 跳）、响应必须 `image/*`。
+- `/api/download` 增加 20 MB 上限；图片字节不落盘。
+- 增加安全响应头（CSP / `X-Content-Type-Options` / `Referrer-Policy`）；移除 `/media` 未鉴权目录。
+
+### 验证
+
+- 后端：`python3 -m pytest -q`（重构前基线 127 项，本次用例随裁剪同步重写）。
+- Worker：`pnpm test` + `pnpm typecheck`。
+- 前端：`pnpm typecheck` + `pnpm build`，并用 `tests/ui_check.mjs`（CDP）回归交互。
+- 三源接口均已实测可用（详见 `REFORM-PLAN.md` 附录 C/D/E）。
+
+### 已知限制
+
+- 森空岛图片 CDN 无 `Access-Control-Allow-Origin`，单图下载必须经服务端 `/api/download`。
+- 逆向接口可能变更或加签，属长期维护成本；平台风控可能限制服务器 IP。
+- Cloudflare 免费档 CPU 10 ms 对冷缓存请求偏紧，生产建议 Workers Paid（$5/月）。
+
+---
+
+## 0.4.0 — 2026-10-18 · NoneBot 插件时期（历史）
 
 - 使用 Alconna 统一命令解析，兼容无前缀、配置前缀、旧搜索格式、游戏别名和数量参数。
 - 使用 LocalStore 管理默认下载目录和订阅，自动迁移旧订阅配置，保留原文件。

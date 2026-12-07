@@ -1,0 +1,19 @@
+/** Worker 绑定与 vars（见 wrangler.toml）。 */
+
+export interface Env {
+  /** D1 绑定（api_cache 表）。 */
+  DB?: D1Database;
+  APP_NAME?: string;
+  APP_VERSION?: string;
+  API_VERSION?: string;
+  FEED_TTL?: string;
+  POST_TTL?: string;
+  META_TTL?: string;
+  CORS_ORIGINS?: string;
+  RATE_LIMIT_MAX?: string;
+  RATE_LIMIT_WINDOW?: string;
+  UPSTREAM_TIMEOUT_MS?: string;
+  IMAGE_MAX_BYTES?: string;
+  /** 可选的森空岛预置游客 token。 */
+  SKLAND_TOKEN?: string;
+}

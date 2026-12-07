@@ -1,5 +1,6 @@
-# 运行时数据（收藏、下载、图片缓存、SQLite、配置）
+# 运行时数据（SQLite 缓存、配置）
 data/
+
 # Python
 __pycache__/
 *.py[cod]
@@ -8,9 +9,20 @@ __pycache__/
 venv/
 .pytest_cache/
 .ruff_cache/
+
+# Node / 前端
+node_modules/
+dist/
+dist-ssr/
+.vite/
+*.local
+
+# Cloudflare Worker
+.wrangler/
+.dev.vars
+
 # 本地杂项
 .DS_Store
 *.log
 *.part
-# 截图/临时产物
 /tmp/

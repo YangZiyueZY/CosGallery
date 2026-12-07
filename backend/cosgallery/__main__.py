@@ -1,4 +1,4 @@
-"""python -m cosgallery 入口。"""
+"""python -m cosgallery 入口（启动 ASGI 服务）。"""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ from typing import Sequence
 import uvicorn
 
 from . import __version__
-from .app import create_app
 from .config import Settings
 from .constants import APP_NAME
 
@@ -18,7 +17,7 @@ from .constants import APP_NAME
 def build_parser(defaults: Settings) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cosgallery",
-        description=f"{APP_NAME}（v{__version__}）独立 Web 服务",
+        description=f"{APP_NAME}（v{__version__}）公开只读 API 服务",
     )
     parser.add_argument("--host", default=defaults.host, help=f"监听地址（默认 {defaults.host}）")
     parser.add_argument(
@@ -42,12 +41,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     settings.host = args.host
     settings.port = int(args.port)
     settings.ensure_dirs()
-    if not settings.config_path.exists():
-        settings.save()
     logger = logging.getLogger("cosgallery")
     logger.info("启动 %s v%s：http://%s:%s", APP_NAME, __version__, settings.host, settings.port)
+    os.environ["COS_HOST"] = settings.host
+    os.environ["COS_PORT"] = str(settings.port)
     uvicorn.run(
-        create_app(settings),
+        "cosgallery.app:create_app",
+        factory=True,
         host=settings.host,
         port=settings.port,
         log_level=str(args.log_level).lower(),

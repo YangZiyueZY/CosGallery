@@ -13,6 +13,13 @@ dependencies = [
     "pydantic>=2.5",
 ]
 
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "ruff>=0.5",
+]
+
 [project.scripts]
 cosgallery = "cosgallery.__main__:main"
 
@@ -21,9 +28,10 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 pythonpath = ["."]
+filterwarnings = ["error::RuntimeWarning"]
 
 [tool.ruff]
-line-length = 88
+line-length = 100
 target-version = "py310"
 
 [tool.ruff.lint]

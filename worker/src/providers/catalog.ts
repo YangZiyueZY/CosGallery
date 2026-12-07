@@ -1,0 +1,98 @@
+/** provider 注册表 + /api/meta 载荷构建。 */
+
+import { CacheApiStringCache, LayeredStringCache, MemoryStringCache, type StringCache } from "../lib/stringcache";
+import type { FeedPage, GameDescriptor, PostDetail, Provider, ProviderContext } from "./base";
+import { KuroProvider } from "./kuro";
+import { MiyousheProvider } from "./miyoushe";
+import { SklandProvider } from "./skland";
+
+export const MAX_COUNT = 500;
+
+export interface ProviderOptions {
+  /** 共享的字符串缓存（Cache API + 内存）；测试可注入内存实现。 */
+  stringCache?: StringCache;
+  /** 森空岛预置 token（env SKLAND_TOKEN）。 */
+  sklandToken?: string;
+}
+
+export function createProviders(options: ProviderOptions = {}): Provider[] {
+  const cache = options.stringCache ?? defaultStringCache();
+  return [
+    new MiyousheProvider(),
+    new SklandProvider({ store: cache, seedToken: options.sklandToken ?? "" }),
+    new KuroProvider({ store: cache })
+  ];
+}
+
+let sharedStringCache: StringCache | null = null;
+
+/** 生产默认：内存 L0 + Cache API L1（同一 isolate 内复用）。 */
+export function defaultStringCache(): StringCache {
+  if (sharedStringCache) return sharedStringCache;
+  const layers: StringCache[] = [new MemoryStringCache()];
+  const cachesApi = (globalThis as { caches?: CacheStorage }).caches;
+  if (cachesApi && cachesApi.default) {
+    layers.push(new CacheApiStringCache(cachesApi.default));
+  }
+  sharedStringCache = new LayeredStringCache(layers);
+  return sharedStringCache;
+}
+
+export function providerMap(providers: Provider[]): Map<string, Provider> {
+  return new Map(providers.map((provider) => [provider.id, provider]));
+}
+
+export function getProvider(providers: Provider[], id: string): Provider | undefined {
+  return providers.find((provider) => provider.id === id);
+}
+
+export function defaultGame(provider: Provider): GameDescriptor {
+  const first = provider.games[0];
+  if (!first) throw new Error(`provider ${provider.id} 未配置游戏`);
+  return first;
+}
+
+export interface MetaGame {
+  id: string;
+  name: string;
+  aliases: string[];
+  sources: { id: string; label: string }[];
+}
+
+export interface MetaProvider {
+  id: string;
+  name: string;
+  games: MetaGame[];
+}
+
+export interface MetaPayload {
+  app: string;
+  version: string;
+  api_version: string;
+  providers: MetaProvider[];
+  limits: { max_count: number; default_count: number | null };
+}
+
+export function buildMetaPayload(
+  providers: Provider[],
+  options: { app?: string; version?: string; apiVersion?: string } = {}
+): MetaPayload {
+  return {
+    app: options.app ?? "Cos 画廊",
+    version: options.version ?? "1.0.0",
+    api_version: options.apiVersion ?? "1",
+    providers: providers.map((provider) => ({
+      id: provider.id,
+      name: provider.name,
+      games: provider.games.map((game) => ({
+        id: game.id,
+        name: game.name,
+        aliases: [...game.aliases],
+        sources: game.sources.map((source) => ({ id: source.id, label: source.label }))
+      }))
+    })),
+    limits: { max_count: MAX_COUNT, default_count: null }
+  };
+}
+
+export type { FeedPage, PostDetail, ProviderContext };

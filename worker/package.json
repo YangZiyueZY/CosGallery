@@ -1,0 +1,28 @@
+{
+  "name": "cosgallery-worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "cosgallery 公开只读 API（Cloudflare Worker + Hono + D1）",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "dry-run": "wrangler deploy --dry-run --outdir dist",
+    "db:create": "wrangler d1 create cosgallery",
+    "db:migrate:local": "wrangler d1 migrations apply cosgallery --local",
+    "db:migrate:remote": "wrangler d1 migrations apply cosgallery --remote",
+    "cache:prune": "wrangler d1 execute cosgallery --command \"DELETE FROM api_cache WHERE expires_at < strftime('%s','now') - 604800\""
+  },
+  "dependencies": {
+    "hono": "^4.13.23"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261203.1",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.171.0"
+  }
+}

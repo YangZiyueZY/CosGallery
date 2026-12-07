@@ -1,0 +1,72 @@
+/** GET /api/feed：按「数据源 + 游戏 + 来源」取一页帖子并展开图片。 */
+
+import type { Hono } from "hono";
+import { feedCacheKey, normalizeCursor, normalizeKeyword } from "../lib/cachekeys";
+import { CacheService } from "../lib/cache";
+import { jsonResponse } from "../lib/http";
+import { parseCount, parseFlag, parseProviderId } from "../lib/query";
+import { badRequest } from "../lib/errors";
+import type { FeedPage } from "../providers/base";
+import type { AppEnv } from "../types";
+import {
+  ensureSource,
+  flattenImages,
+  resolveProvider,
+  resolveRequestedGame,
+  toUpstreamApiError
+} from "./shared";
+
+export function registerFeedRoutes(app: Hono<AppEnv>): void {
+  app.get("/api/feed", async (c) => {
+    const services = c.get("services");
+    const provider = resolveProvider(services, parseProviderId(c.req.query("provider")));
+    const game = resolveRequestedGame(provider, c.req.query("game"));
+    const source = (c.req.query("source") ?? "hot").trim() || "hot";
+    ensureSource(game, source);
+
+    const keyword = normalizeKeyword(c.req.query("keyword"));
+    if (source === "search" && !keyword) {
+      throw badRequest("搜索需要提供 keyword");
+    }
+    const count = parseCount(c.req.query("count"));
+    const cursor = normalizeCursor(c.req.query("cursor"));
+    const refresh = parseFlag(c.req.query("refresh"));
+
+    const key = await feedCacheKey({ provider: provider.id, source, game: game.id, keyword, cursor });
+    const context = { fetch: services.fetcher, timeoutMs: services.timeoutMs, now: services.now };
+
+    let result;
+    try {
+      result = await services.cache.load<FeedPage>(
+        key,
+        services.ttl.feed,
+        async () => {
+          const page = await provider.fetchFeed(context, { game, source, keyword, cursor });
+          services.health.recordSuccess(provider.id);
+          return page;
+        },
+        { refresh }
+      );
+    } catch (error) {
+      throw toUpstreamApiError(services, provider, error);
+    }
+
+    c.set("cacheState", result.state);
+    const page = result.payload;
+    return jsonResponse({
+      provider: provider.id,
+      game: game.id,
+      source,
+      keyword,
+      count,
+      cursor,
+      next_cursor: page.next_cursor,
+      has_more: page.has_more,
+      fetched_at: CacheService.fetchedAt(result.entry),
+      cached: result.cached,
+      cache: result.state,
+      posts: page.posts,
+      images: flattenImages(page.posts, count)
+    });
+  });
+}
