@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#F4F0E8">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="COS 档案 · 米游社 Cos 画廊，浏览、收藏、下载与定时抓取">
+  <title>COS 档案 · 米游社 Cos 画廊</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <!-- 内联图标精灵：无外链、无第三方图标库 -->
+  <svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5"/><rect x="13.5" y="4" width="6.5" height="6.5"/><rect x="4" y="13.5" width="6.5" height="6.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5"/></symbol>
+    <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20.2 5.5 13.8a4.3 4.3 0 0 1 6.1-6.1l.4.4.4-.4a4.3 4.3 0 0 1 6.1 6.1Z"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v10.4m0 0 4-4m-4 4-4-4M5 19h14"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.2"/><path d="M12 7.4V12l3.2 1.9"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h8M16 7h4M4 12h4M12 12h8M4 17h10M18 17h2"/><circle cx="14" cy="7" r="1.6"/><circle cx="10" cy="12" r="1.6"/><circle cx="16" cy="17" r="1.6"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M16.4 16.4 21 21"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7M20 4v5h-5"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5H5V6h5"/></symbol>
+    <symbol id="i-post" viewBox="0 0 24 24"><path d="M5 5h14v11H12l-4 3v-3H5Z"/><path d="M8.5 9h7M8.5 12.5h4.5"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V5h5v2M6.5 7l.8 13h9.4l.8-13M10 11v6M14 11v6"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 13l4 4L19 6"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14"/><path d="M4 15.5 8.5 11l3 3 3.5-3.5L20 15"/><circle cx="9.2" cy="9.4" r="1.1"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4.5 21 20H3Z"/><path d="M12 10v4.4M12 17.4v.3"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M4 12h15m0 0-5.5-5.5M19 12l-5.5 5.5"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M4 6h5l2 2.5h9V19H4Z"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></symbol>
+  </svg>
+
+  <div class="app">
+    <!-- 固定 masthead：永不参与滚动 -->
+    <header class="masthead" id="masthead">
+      <div class="masthead__inner">
+        <a class="brand" href="#/gallery" aria-label="COS 档案 · 返回画廊">
+          <span class="brand__mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.1">
+              <rect x="3.2" y="3.2" width="17.6" height="17.6"/>
+              <circle cx="12" cy="12" r="4.3"/>
+              <path d="M12 3.2v4.5M12 16.3v4.5M3.2 12h4.5M16.3 12h4.5"/>
+            </svg>
+          </span>
+          <span class="brand__text">
+            <span class="brand__name">COS 档案</span>
+            <span class="brand__sub">MIYOUSHE ARCHIVE</span>
+          </span>
+        </a>
+
+        <nav class="nav" aria-label="主导航">
+          <a class="nav__link" href="#/gallery" data-route="gallery"><span class="nav__num">01</span><span>画廊</span></a>
+          <a class="nav__link" href="#/favorites" data-route="favorites"><span class="nav__num">02</span><span>收藏</span></a>
+          <a class="nav__link" href="#/downloads" data-route="downloads"><span class="nav__num">03</span><span>下载</span></a>
+          <a class="nav__link" href="#/schedules" data-route="schedules"><span class="nav__num">04</span><span>定时任务</span></a>
+          <a class="nav__link" href="#/settings" data-route="settings"><span class="nav__num">05</span><span>设置</span></a>
+        </nav>
+
+        <p class="masthead__status" aria-live="polite">
+          <span class="status-dot" id="healthDot" aria-hidden="true"></span>
+          <span class="masthead__status-text" id="healthText">连接中</span>
+        </p>
+
+        <div class="masthead__mobile">
+          <span class="masthead__page" id="mobilePage">画廊</span>
+          <button class="menu-btn" id="menuBtn" type="button" aria-label="打开导航菜单" aria-expanded="false" aria-controls="drawer">
+            <span class="menu-btn__lines" aria-hidden="true"><i></i><i></i></span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- 唯一的滚动容器：页面内容只在这里滚动 -->
+    <div class="scroll-area" id="scrollArea">
+      <main class="page" id="page" tabindex="-1">
+        <div class="boot">
+          <p class="eyebrow">GALLERY / 载入中</p>
+          <h1 class="page-title">画廊</h1>
+          <div class="masonry" aria-hidden="true">
+            <div class="sk-card"><div class="sk-frame"><div class="sk-img sk-img--a"></div><div class="sk-line"></div><div class="sk-line sk-line--short"></div></div></div>
+            <div class="sk-card"><div class="sk-frame"><div class="sk-img sk-img--b"></div><div class="sk-line"></div><div class="sk-line sk-line--short"></div></div></div>
+            <div class="sk-card"><div class="sk-frame"><div class="sk-img sk-img--c"></div><div class="sk-line"></div><div class="sk-line sk-line--short"></div></div></div>
+            <div class="sk-card"><div class="sk-frame"><div class="sk-img sk-img--d"></div><div class="sk-line"></div><div class="sk-line sk-line--short"></div></div></div>
+            <div class="sk-card"><div class="sk-frame"><div class="sk-img sk-img--e"></div><div class="sk-line"></div><div class="sk-line sk-line--short"></div></div></div>
+            <div class="sk-card"><div class="sk-frame"><div class="sk-img sk-img--f"></div><div class="sk-line"></div><div class="sk-line sk-line--short"></div></div></div>
+            <div class="sk-card"><div class="sk-frame"><div class="sk-img sk-img--c"></div><div class="sk-line"></div><div class="sk-line sk-line--short"></div></div></div>
+            <div class="sk-card"><div class="sk-frame"><div class="sk-img sk-img--a"></div><div class="sk-line"></div><div class="sk-line sk-line--short"></div></div></div>
+          </div>
+        </div>
+      </main>
+
+      <footer class="site-foot">
+        <div class="site-foot__inner">
+          <p class="site-foot__copy">COS 档案 · 米游社 Cos 画廊 <span class="mono" id="footVer">v1.0.0</span></p>
+          <p class="site-foot__note">图像版权归原作者所有 · 数据来自米游社公开接口</p>
+          <p class="site-foot__hint mono">← → 切换 · ESC 关闭 · 点击作品查看大图</p>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <!-- 移动端全屏抽屉导航 -->
+  <div class="drawer" id="drawer" role="dialog" aria-modal="true" aria-label="导航菜单" aria-hidden="true">
+    <div class="drawer__head">
+      <span class="drawer__label">MENU / 导航</span>
+      <button class="menu-btn" id="drawerClose" type="button" aria-label="关闭导航菜单" aria-expanded="true">
+        <span class="menu-btn__lines menu-btn__lines--close" aria-hidden="true"><i></i><i></i></span>
+      </button>
+    </div>
+    <nav class="drawer__nav" aria-label="移动端主导航">
+      <a class="dnav" href="#/gallery" data-route="gallery"><span class="dnav__no">01</span><span class="dnav__cn">画廊</span><span class="dnav__en">GALLERY</span></a>
+      <a class="dnav" href="#/favorites" data-route="favorites"><span class="dnav__no">02</span><span class="dnav__cn">收藏</span><span class="dnav__en">FAVORITES</span></a>
+      <a class="dnav" href="#/downloads" data-route="downloads"><span class="dnav__no">03</span><span class="dnav__cn">下载</span><span class="dnav__en">DOWNLOADS</span></a>
+      <a class="dnav" href="#/schedules" data-route="schedules"><span class="dnav__no">04</span><span class="dnav__cn">定时任务</span><span class="dnav__en">SCHEDULES</span></a>
+      <a class="dnav" href="#/settings" data-route="settings"><span class="dnav__no">05</span><span class="dnav__cn">设置</span><span class="dnav__en">SETTINGS</span></a>
+    </nav>
+    <div class="drawer__foot">
+      <span class="status-dot" id="drawerDot" aria-hidden="true"></span>
+      <span id="drawerStatus">服务连接中</span>
+      <span class="drawer__ver mono" id="drawerVer">v1.0.0</span>
+    </div>
+  </div>
+
+  <div class="toasts" id="toasts" role="status" aria-live="polite" aria-atomic="false"></div>
+
+  <!-- 灯箱：fixed，打开时锁定 .scroll-area -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="图片查看器" aria-hidden="true">
+    <div class="lb__top">
+      <p class="lb__crumb mono"><span id="lbCounter">001 / 001</span><span class="lb__sep">/</span><span id="lbCrumb">原神 · 热门</span></p>
+      <button class="lb__icon-btn" id="lbClose" type="button" aria-label="关闭（Esc）"><svg class="ic"><use href="#i-x"></use></svg></button>
+    </div>
+    <div class="lb__stage" id="lbStage">
+      <button class="lb__nav lb__nav--prev" id="lbPrev" type="button" aria-label="上一张（←）"><svg class="ic"><use href="#i-chevron-left"></use></svg></button>
+      <figure class="lb__figure">
+        <img class="lb__img" id="lbImg" alt="" decoding="async" referrerpolicy="no-referrer">
+        <p class="lb__loading mono" id="lbLoading" hidden>LOADING…</p>
+        <p class="lb__broken mono" id="lbBroken" hidden>图片加载失败 · 可尝试「原图」</p>
+      </figure>
+      <button class="lb__nav lb__nav--next" id="lbNext" type="button" aria-label="下一张（→）"><svg class="ic"><use href="#i-chevron-right"></use></svg></button>
+    </div>
+    <div class="lb__bar">
+      <div class="lb__caption">
+        <h2 class="lb__title" id="lbTitle">—</h2>
+        <p class="lb__meta mono" id="lbMeta">—</p>
+      </div>
+      <div class="lb__actions">
+        <button class="lb__btn" id="lbFav" type="button" aria-pressed="false"><svg class="ic"><use href="#i-heart"></use></svg><span>收藏</span></button>
+        <button class="lb__btn" id="lbDl" type="button"><svg class="ic"><use href="#i-download"></use></svg><span>下载</span></button>
+        <a class="lb__btn" id="lbPost" href="#" target="_blank" rel="noopener noreferrer" title="在米游社打开原帖（O）"><svg class="ic"><use href="#i-post"></use></svg><span>原帖</span></a>
+        <a class="lb__btn" id="lbOpen" href="#" target="_blank" rel="noopener noreferrer"><svg class="ic"><use href="#i-external"></use></svg><span>原图</span></a>
+      </div>
+    </div>
+  </div>
+
+  <!-- 极简确认对话框 -->
+  <div class="modal" id="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle" aria-hidden="true">
+    <div class="modal__panel">
+      <p class="eyebrow">CONFIRM</p>
+      <h2 class="modal__title" id="modalTitle">确认操作</h2>
+      <p class="modal__msg" id="modalMsg"></p>
+      <div class="modal__actions">
+        <button class="btn btn--ghost" id="modalCancel" type="button">取消</button>
+        <button class="btn btn--accent" id="modalOk" type="button">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <noscript><div class="noscript">需要启用 JavaScript 才能使用 COS 档案。</div></noscript>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

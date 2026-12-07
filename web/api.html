@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>API 参考 · 米游社 Cos 画廊</title>
+  <style>
+    :root { --paper: #fbf8f2; --ink: #22201c; --ink2: #5b554c; --line: #d8d2c4; --accent: #b8342a; --mono: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 40px 20px 80px; background: var(--paper); color: var(--ink);
+           font: 15px/1.7 -apple-system, 'Segoe UI', 'Noto Sans SC', sans-serif; }
+    main { max-width: 960px; margin: 0 auto; }
+    h1 { font: 600 30px/1.25 'Songti SC', 'Noto Serif SC', serif; margin: 0 0 6px; }
+    .sub { color: var(--ink2); font-size: 13px; letter-spacing: .04em; }
+    .sub code, code { font-family: var(--mono); font-size: .92em; background: rgba(0,0,0,.045); padding: 1px 5px; }
+    h2 { font: 600 18px/1.4 'Songti SC', serif; margin: 36px 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+    p { margin: 8px 0; }
+    .note { border-left: 3px solid var(--accent); padding: 8px 0 8px 14px; color: var(--ink2); font-size: 13.5px; background: rgba(184,52,42,.04); }
+    table { width: 100%; border-collapse: collapse; margin: 10px 0 4px; font-size: 13.5px; }
+    th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { font-weight: 600; color: var(--ink2); font-size: 12px; letter-spacing: .06em; }
+    td.path code { background: none; padding: 0; font-size: 12.5px; }
+    .method { font-family: var(--mono); font-size: 11px; letter-spacing: .04em; padding: 2px 6px; border: 1px solid var(--line);
+              display: inline-block; min-width: 58px; text-align: center; }
+    .m-get { color: #1f6b45; border-color: #1f6b45; }
+    .m-post { color: #7a4a12; border-color: #7a4a12; }
+    .m-put, .m-patch { color: #5a3d8a; border-color: #5a3d8a; }
+    .m-delete { color: var(--accent); border-color: var(--accent); }
+    .need { color: var(--accent); font-size: 12px; }
+    .open { color: var(--ink2); font-size: 12px; }
+    .links { margin-top: 14px; display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px; }
+    .links a { color: var(--accent); }
+    .err { color: var(--accent); }
+    footer { margin-top: 48px; color: var(--ink2); font-size: 12px; }
+    @media (max-width: 640px) { body { padding: 24px 14px 60px; } h1 { font-size: 24px; } }
+  </style>
+</head>
+<body>
+<main>
+  <h1>API 参考</h1>
+  <p class="sub">米游社 Cos 画廊 · HTTP API <span id="apiVersion">v1</span> · 本页离线可用，数据直接读 <code>/openapi.json</code></p>
+
+  <div class="note" id="authNote">鉴权：正在读取 /api/meta…</div>
+
+  <div class="links">
+    <a href="/api/docs.md">完整中文文档（Markdown）</a>
+    <a href="/openapi.json">OpenAPI JSON</a>
+    <a href="/docs">Swagger UI（需联网加载 CDN）</a>
+    <a href="/redoc">ReDoc（需联网）</a>
+    <a href="/">返回画廊</a>
+  </div>
+
+  <h2>错误模型</h2>
+  <p>所有失败响应：<code>{"detail": 中文说明, "code": 机器可读错误码, "request_id": 追踪 ID}</code>；响应头带 <code>X-Request-ID</code> 与 <code>X-API-Version</code>。</p>
+  <table><thead><tr><th>HTTP</th><th>code</th><th>含义</th></tr></thead><tbody>
+    <tr><td>400</td><td><code>bad_request</code></td><td>参数/业务校验失败</td></tr>
+    <tr><td>401</td><td><code>unauthorized</code></td><td>缺少或错误的令牌</td></tr>
+    <tr><td>404</td><td><code>not_found</code></td><td>资源不存在</td></tr>
+    <tr><td>422</td><td><code>validation_error</code></td><td>参数类型/格式错误</td></tr>
+    <tr><td>500</td><td><code>internal_error</code></td><td>服务器内部错误</td></tr>
+    <tr><td>502</td><td><code>upstream_error</code></td><td>上游米游社请求失败</td></tr>
+  </tbody></table>
+
+  <div id="groups"><p class="sub">正在加载接口清单…</p></div>
+
+  <footer>规范由服务自动生成；若字段与 <a href="/api/docs.md">docs/API.md</a> 冲突，以文档为准并请提 issue。</footer>
+</main>
+<script>
+(async function () {
+  var groupsEl = document.getElementById('groups');
+  var authEl = document.getElementById('authNote');
+  var authRequired = true; // 读不到 meta 时按「已开启」保守显示
+  var PUBLIC_PATHS = ['/api/health', '/api/version', '/api/docs.md', '/api/openapi.json'];
+  try {
+    var meta = await (await fetch('/api/meta')).json();
+    authRequired = !!meta.auth_required;
+    document.getElementById('apiVersion').textContent = 'v' + (meta.api_version || '1');
+    authEl.textContent = authRequired
+      ? '鉴权：已开启。请求需带 Authorization: Bearer <token> 或 X-API-Key: <token>（/api/health、/api/version、文档接口除外）。'
+      : '鉴权：未开启（服务端设置 COS_API_TOKEN 可启用），下表「鉴权」列全部为公开。CORS 默认允许任意来源。';
+  } catch (err) {
+    authEl.textContent = '鉴权：无法读取 /api/meta（很可能已开启鉴权）。带令牌后刷新即可看到完整信息。';
+  }
+  var spec, openapi;
+  try {
+    spec = await (await fetch('/openapi.json')).json();
+    openapi = spec.openapi || '';
+  } catch (err) {
+    groupsEl.innerHTML = '<p class="err">OpenAPI 规范加载失败：' + err + '</p>';
+    return;
+  }
+  var tagOrder = (spec.tags || []).map(function (t) { return t.name; });
+  var tagDesc = {};
+  (spec.tags || []).forEach(function (t) { tagDesc[t.name] = t.description || ''; });
+  var groups = {};
+  Object.keys(spec.paths || {}).forEach(function (path) {
+    Object.keys(spec.paths[path]).forEach(function (method) {
+      var op = spec.paths[path][method];
+      var tag = (op.tags && op.tags[0]) || '其他';
+      (groups[tag] = groups[tag] || []).push({ path: path, method: method.toUpperCase(), op: op });
+    });
+  });
+  var order = tagOrder.concat(Object.keys(groups).filter(function (t) { return tagOrder.indexOf(t) < 0; }));
+  var html = '';
+  order.forEach(function (tag) {
+    var rows = groups[tag];
+    if (!rows) return;
+    html += '<h2>' + esc(tag) + (tagDesc[tag] ? ' <span class="sub">' + esc(tagDesc[tag]) + '</span>' : '') + '</h2>';
+    html += '<table><thead><tr><th style="width:90px">方法</th><th>路径</th><th>说明</th><th style="width:88px">鉴权</th></tr></thead><tbody>';
+    rows.forEach(function (row) {
+      var needAuth = authRequired && PUBLIC_PATHS.indexOf(row.path) < 0;
+      html += '<tr>' +
+        '<td><span class="method m-' + row.method.toLowerCase() + '">' + row.method + '</span></td>' +
+        '<td class="path"><code>' + esc(row.path) + '</code></td>' +
+        '<td>' + esc(row.op.summary || row.op.description || '') + '</td>' +
+        '<td>' + (needAuth ? '<span class="need">需令牌</span>' : '<span class="open">公开</span>') + '</td>' +
+      '</tr>';
+    });
+    html += '</tbody></table>';
+  });
+  var total = Object.keys(groups).reduce(function (n, tag) { return n + groups[tag].length; }, 0);
+  groupsEl.innerHTML = '<p class="sub">' + esc(openapi) + ' · 共 ' + total + ' 个操作 / ' + Object.keys(groups).length + ' 个分组</p>' + html;
+
+  function esc(text) {
+    return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+})();
+</script>
+</body>
+</html>
