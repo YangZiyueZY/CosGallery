@@ -1,58 +1,111 @@
-# Cos 画廊 · cosgallery
+# Cos 画廊 · CosGallery
 
-> 一个**公开、只读、无账号**的 Cos 作品浏览站：聚合**米游社 / 森空岛 / 库街区**三家社区，覆盖 **8 款游戏**的 Cos 图，浏览器打开就能看、能收藏、能单图下载。
->
-> 本项目由 [nonebot-plugin-genshin-cos](https://github.com/Cvandia/nonebot-plugin-genshin-cos) 重构而来——脱掉了 NoneBot / OneBot / QQ，变成一个独立的 Web 站点。
+> 一个**公开、只读、无账号**的 Cos 作品浏览站：聚合 **米游社 / 森空岛 / 库街区** 三家社区，覆盖 **8 款游戏**，浏览器打开就能看、能收藏、能单图下载。
 
-![API](https://img.shields.io/badge/API-v1-2f6f5e) ![License](https://img.shields.io/badge/license-MIT-2f6f5e) ![Python](https://img.shields.io/badge/python-3.10%2B-2f6f5e) ![Vue](https://img.shields.io/badge/vue-3-2f6f5e)
+[![API](https://img.shields.io/badge/API-v1-2f6f5e?style=flat-square)](docs/API-CONTRACT.md)
+[![License](https://img.shields.io/badge/license-MIT-2f6f5e?style=flat-square)](LICENSE)
+[![Vue](https://img.shields.io/badge/Vue-3-2f6f5e?style=flat-square)](frontend)
+[![Cloudflare Workers](https://img.shields.io/badge/Workers-Hono-f38020?style=flat-square)](worker)
+[![Tests](https://img.shields.io/badge/tests-100%20%2B%2091%20%2B%2047-2f6f5e?style=flat-square)](#-测试)
+
+**在线体验**：部署完成后填入（Cloudflare Pages + Workers）
+
+---
+
+## 📸 界面
+
+| 画廊（桌面） | 画廊（手机） |
+|---|---|
+| ![画廊](docs/screenshots/gallery-1440.png) | ![画廊手机](docs/screenshots/gallery-390.png) |
+
+| 灯箱 | 收藏 |
+|---|---|
+| ![灯箱](docs/screenshots/lightbox-1440.png) | ![收藏](docs/screenshots/favorites-1440.png) |
+
+| 设置 | 站内 API 文档 |
+|---|---|
+| ![设置](docs/screenshots/settings-1440.png) | ![API 文档](docs/screenshots/api-doc-1440.png) |
+
+---
+
+## 目录
+
+- [特性](#-特性)
+- [数据源](#-数据源)
+- [架构](#-架构)
+- [快速开始](#-快速开始)
+- [API](#-api)
+- [测试](#-测试)
+- [常见问题](#-常见问题)
+- [文档](#-文档)
 
 ---
 
 ## ✨ 特性
 
-- **三源八游**：米游社（原神 / 崩坏3 / 星穹铁道 / 大别野 / 绝区零）、森空岛（明日方舟 / 终末地）、库街区（鸣潮）。
-- **画廊即页面**：热门 / 最新 / 日榜 / 周榜 / 月榜 / 精品 / 搜索；游标翻页，边滚边加载；每款游戏只显示它真正支持的来源（由 `/api/meta` 决定）。
-- **图片直连 CDN**：服务端只搬运 JSON（帖子元数据 + 图片直链），**不缓存图片字节**；列表与灯箱都直接加载源站图片，不经过后端、不落盘。
-- **缩略图按需缩放**：米游社 / 库街区的 CDN 支持 OSS 图片处理，画廊网格按 640px 取 webp 缩略图（原图 1.0~1.6 MB → 约 30~38 KB，**一页下载量从约 50 MB 降到约 1.3 MB**），灯箱与下载仍取原图；森空岛 CDN 不支持缩放，保持原图。
-- **站内 API 文档**：设置页「04 API 参考」直接渲染后端 `/api/docs.md`（左侧目录 + 可滚动正文），并给出 `/api/openapi.json` 与 Markdown 原文入口，接其他项目时不用翻仓库。
-- **单图下载**：米游社 / 库街区 CDN 带 `ACAO:*`，前端 `fetch → blob` 直接下载；森空岛无 CORS，走 `/api/download` 中转（`attachment`，20 MB 上限）。
-- **收藏在浏览器**：IndexedDB 持久化，无账号、不上传、换设备不互通（这是公开站点的取舍）。
-- **设置纯前端**：默认游戏、默认来源、每页张数、图片来源（直连/代理）存在 localStorage；「收藏管理」（导出/导入/清空）在收藏页操作，数据在 IndexedDB。
-- **只读 API + 服务端缓存**：feed 600s / post 1800s / meta 86400s，SWR（先返回旧值、后台刷新）+ 上游故障降级（`STALE-ERROR`）。
-- **限流**：per-IP 令牌桶，429 带 `Retry-After` 与 `X-RateLimit-*`。
-- **两种后端，一份契约**：FastAPI（参考实现 / 自托管）与 Cloudflare Worker + Hono（生产）。
+### 浏览
 
-> 已删除（v2 裁剪，不再提供）：多图下载 / 下载队列 / 归档 / `/media`、定时任务、服务端收藏、服务端设置写接口、`/api/stats`。
+- **三源八游**：米游社（原神 / 崩坏3 / 星穹铁道 / 大别野 / 绝区零）、森空岛（明日方舟 / 终末地）、库街区（鸣潮）。
+- **来源按游戏自适应**：热门 / 最新 / 日榜 / 周榜 / 月榜 / 精品 / 搜索。每款游戏只显示它真正支持的来源，由 `/api/meta` 决定，前端不硬编码。
+- **行优先网格**：相邻帖子左右并排；≥1200px 三列、≥640px 两列、手机上仍保持两列。
+- **灯箱**：原图查看、方向键切换、Esc 关闭、原帖入口。
+
+### 性能
+
+- **CDN 缩略图**：网格按 640px 取 webp 缩略图（原图 1.0~1.6 MB → 30~38 KB），**一页下载量从约 50 MB 降到约 1.3 MB**；灯箱与下载仍取原图。
+- **服务端只搬 JSON**：图片字节不经过后端、不落盘、不缓存，全部由浏览器直连 CDN。
+- **两级缓存**：Worker 用 Cache API（L1）+ D1（L2），后端用 SQLite；SWR（先返回旧值、后台刷新）+ 上游故障降级（`STALE-ERROR`）。
+- **屏外跳过渲染**：`content-visibility: auto`。
+
+### 隐私
+
+- **零账号、零上传**：收藏存浏览器 IndexedDB，设置存 localStorage；服务端不保存任何用户数据。
+- **无写接口**：整个 API 只有 GET，没有"服务器替你下载"的能力。
 
 ---
 
 ## 🎮 数据源
 
-| provider | 展示名 | 游戏 | 匿名可用 | 图片 CORS | 单图下载 |
+| provider | 展示名 | 游戏 | 游客态方案 | 图片 CORS | 单图下载 |
 |---|---|---|---|---|---|
-| `miyoushe` | 米游社 | 原神、崩坏3、星穹铁道、大别野、绝区零 | ✅ 公开接口 | `*` | 前端直下 |
-| `skland` | 森空岛 | 明日方舟、终末地 | ✅ 游客 token + 签名 | **无** | `/api/download` 中转 |
-| `kuro` | 库街区 | 鸣潮 | ✅ 随机 `devCode` | `*` | 前端直下 |
+| `miyoushe` | 米游社 | 原神、崩坏3、星穹铁道、大别野、绝区零 | 公开接口 | `*` | 前端直下 |
+| `skland` | 森空岛 | 明日方舟、终末地 | 游客 token + HMAC 签名 | **无** | `/api/download` 中转 |
+| `kuro` | 库街区 | 鸣潮 | 随机 `devCode` | `*` | 前端直下 |
 
-榜单来源统一 id：`hot` / `latest` / `daily` / `weekly` / `monthly` / `curated` / `search`。**各游戏实际支持哪些，一律以 `/api/meta` 返回为准**，前端不硬编码。
+来源统一 id：`hot` / `latest` / `daily` / `weekly` / `monthly` / `curated` / `search`。**实际支持哪些以 `/api/meta` 为准。**
+
+> 三家都**不需要登录**：森空岛走匿名 token 接口拿签名密钥，库街区的 `devCode` 由客户端随机生成即可。
 
 ---
 
-## 🏗 三端结构
+## 🏗 架构
+
+```
+浏览器（Vue 3 静态站）
+   │  只发 GET /api/*
+   ▼
+边缘 API（Cloudflare Worker + Hono）─── 或 ─── 自托管 API（FastAPI）
+   │  ├─ 缓存：Cache API + D1          └─ 缓存：SQLite
+   │  └─ 限流：per-IP 令牌桶
+   ▼
+上游社区接口（米游社 / 森空岛 / 库街区）
+   │
+   └── 图片：浏览器直连 CDN（不经过任何后端）
+```
 
 ```
 cosgallery/
-├── backend/      FastAPI + Python 3.13   参考实现 / 自托管 API（pytest 契约测试）
-├── frontend/     Vue 3 + Vite + TS       静态站（唯一前端；构建产物上 Pages/任意静态托管）
-├── worker/       Hono + TypeScript       生产 API（Cloudflare Worker + D1 + Cache API）
+├── backend/      FastAPI + Python 3.13   参考实现 / 自托管 API
+├── frontend/     Vue 3 + Vite + TS       静态站（构建产物上 Pages / 任意静态托管）
+├── worker/       Hono + TypeScript       生产 API（Worker + D1 + Cache API）
 └── docs/         API 契约、接口文档、架构、部署、CF 评估
 ```
 
-| 端 | 职责 | 技术 |
-|---|---|---|
-| `backend/` | 同一份契约的 Python 实现；本地开发与自托管 | FastAPI · httpx · pydantic |
-| `frontend/` | 全部 UI；收藏/设置落浏览器；不直连上游 | Vue 3 · Pinia · Vue Router · Vite |
-| `worker/` | 生产 API：转发 + 整形 + 缓存 + 限流 | Hono · D1 · Cache API |
+| 端 | 职责 | 技术 | 测试 |
+|---|---|---|---|
+| `backend/` | 同一份契约的 Python 实现，本地开发与自托管 | FastAPI · httpx · pydantic | pytest 100 项 |
+| `frontend/` | 全部 UI；收藏/设置落浏览器 | Vue 3 · Pinia · Router · Vite | CDP 断言 47 项 |
+| `worker/` | 生产 API：转发 + 整形 + 缓存 + 限流 | Hono · D1 · Cache API | vitest 91 项 |
 
 三端共用一份冻结契约：[docs/API-CONTRACT.md](docs/API-CONTRACT.md)。
 
@@ -60,9 +113,9 @@ cosgallery/
 
 ## 🚀 快速开始
 
-### 本地跑起来（后端 + 前端）
+**要求**：Python 3.10+、Node 18+、pnpm。
 
-要求：Python 3.10+、Node 18+、pnpm。
+### 本地跑起来
 
 ```bash
 # ① 后端 API → http://127.0.0.1:8973
@@ -80,7 +133,7 @@ pnpm dev
 
 ```bash
 curl -s http://127.0.0.1:8973/api/health
-curl -s "http://127.0.0.1:8973/api/feed?provider=miyoushe&game=%E5%8E%9F%E7%A5%9E&source=hot&count=4" | head -c 200
+curl -s "http://127.0.0.1:8973/api/feed?provider=skland&game=%E7%BB%88%E6%9C%AB%E5%9C%B0&source=latest" | head -c 200
 ```
 
 ### 本地验证 Worker（可选）
@@ -90,82 +143,89 @@ cd worker
 pnpm install
 pnpm db:migrate:local
 pnpm dev            # http://127.0.0.1:8787
-pnpm test           # vitest
+pnpm test
 ```
 
-前端切到 Worker：
-
-```bash
-cd frontend
-API_TARGET=http://127.0.0.1:8787 pnpm dev
-```
-
-### 生产（Cloudflare）
+### 部署到 Cloudflare
 
 ```bash
 # API
-cd worker && pnpm db:create && pnpm db:migrate:remote && pnpm deploy
+cd worker
+pnpm db:create            # 建 D1，把返回的 database_id 填进 wrangler.toml
+pnpm db:migrate:remote
+pnpm deploy
 
-# 前端（跨域部署时先设 VITE_API_BASE=<Worker 地址>；同域部署不用设）
-cd frontend && pnpm build
+# 前端（跨域部署时先设 VITE_API_BASE=<Worker 地址>）
+cd ../frontend && pnpm build
 cd ../worker && pnpm exec wrangler pages deploy ../frontend/dist --project-name cosgallery
 ```
 
-完整步骤见 [docs/DEPLOY.md](docs/DEPLOY.md)；成本与限制见 [docs/cloudflare-worker.md](docs/cloudflare-worker.md)。
+完整步骤见 [docs/DEPLOY.md](docs/DEPLOY.md)，成本与限制见 [docs/cloudflare-worker.md](docs/cloudflare-worker.md)。
 
 ---
 
-## 📚 目录说明
+## 🔌 API
 
-| 路径 | 说明 |
-|---|---|
-| `backend/cosgallery/` | FastAPI 应用：`app.py`（工厂 + 中间件）、`routes.py`、`providers/`（三源适配器）、`store.py`（缓存）、`security.py`、`ratelimit.py` |
-| `backend/tests/` | pytest 用例（契约、缓存、SSRF、限流） |
-| `frontend/src/` | `api/` 客户端、`stores/`（收藏/设置）、`views/` 页面、`components/` 组件、`styles/` 设计系统 |
-| `frontend/tests/ui_check.mjs` | CDP 驱动的 UI 断言（与框架无关，迁移护栏） |
-| `worker/src/` | `index.ts` 入口、`app.ts`、`routes/`、`providers/`、`lib/`（缓存/MD5/HMAC/限流/图片校验） |
-| `worker/migrations/` | D1 建表 SQL |
-| `docs/` | [API 契约](docs/API-CONTRACT.md)、[接口文档](docs/API.md)、[架构](docs/ARCHITECTURE.md)、[部署](docs/DEPLOY.md)、[CF 评估](docs/cloudflare-worker.md) |
-| `SPEC.md` | 重构前的设计草案（历史参考，部分内容已过时） |
+公开只读、无需鉴权、按 IP 限流。基地址 `https://<你的域名>/api`。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/health` | 健康检查（探针，不访问上游） |
+| GET | `/api/meta` | 数据源 / 游戏 / 可用来源（前端选项来源） |
+| GET | `/api/feed` | 帖子与图片列表（游标分页） |
+| GET | `/api/posts/{post_id}` | 单帖详情 |
+| GET | `/api/image` | 图片流式代理（白名单） |
+| GET | `/api/download` | 单图下载中转（`attachment`，20 MB 上限） |
+| GET | `/api/openapi.json` · `/api/docs.md` | OpenAPI 3.1 / 中文文档 |
+
+```bash
+# 取一页森空岛「终末地」最新，前 12 张
+curl -s "https://<你的域名>/api/feed?provider=skland&game=%E7%BB%88%E6%9C%AB%E5%9C%B0&source=latest&count=12"
+```
+
+响应头：`X-Request-ID` · `X-API-Version: 1` · `X-Cache: HIT|MISS|STALE|BYPASS` · `X-RateLimit-*`。
+错误统一为 `{detail, code, request_id}`，错误码见 [docs/API.md](docs/API.md)。
+
+> 站点内也有文档：**设置页 → 04 API 参考**，直接渲染 `/api/docs.md`，不用翻仓库。
 
 ---
 
-## 🧪 开发与测试
+## 🧪 测试
 
-| 命令 | 作用 |
+| 命令 | 覆盖 |
 |---|---|
-| `cd backend && python3 -m pytest -q` | 后端测试 |
-| `cd frontend && pnpm typecheck` | 前端类型检查 |
-| `cd frontend && pnpm build` | 前端构建（`dist/`） |
-| `cd worker && pnpm test` | Worker 单测 |
-| `cd worker && pnpm typecheck` | Worker 类型检查 |
+| `cd backend && python3 -m pytest -q` | 100 项：契约、三源解析、缓存 SWR、限流、SSRF 白名单 |
+| `cd frontend && pnpm typecheck && pnpm build` | 类型检查 + 构建 |
+| `cd frontend && node tests/ui_check.mjs --base http://127.0.0.1:4173` | 47 项 CDP 断言：导航定身、无横向溢出、相邻帖子并排、灯箱、收藏 IndexedDB、设置持久化、三源出图、下载 |
+| `cd worker && pnpm typecheck && pnpm test` | 91 项：路由、缓存、限流、图片校验、签名向量 |
+| `cd worker && LIVE=1 pnpm exec vitest run tests/live.manual.test.ts` | 4 项真实上游联调（默认跳过） |
 
 ---
 
 ## ❓ 常见问题
 
 **为什么森空岛的图不能像米游社那样直接下载？**
-因为图片 CDN `bbs.hycdn.cn` 不返回 `Access-Control-Allow-Origin`。浏览器能显示（`<img>` 跨域不需要 CORS），但 JS 读不到字节；所以森空岛下载必须经 `/api/download` 中转。
+图片 CDN `bbs.hycdn.cn` 不返回 `Access-Control-Allow-Origin`。浏览器能显示（`<img>` 跨域不需要 CORS），但 JS 读不到字节，所以森空岛下载必须经 `/api/download` 中转。
 
-**有账号吗？收藏会同步吗？**
-没有账号，也没有服务端收藏。收藏存在你的浏览器 IndexedDB 里，清缓存/换设备就没了——这是"公开只读、零账号"的代价。
+**收藏会同步吗？**
+不会。没有账号，收藏存在浏览器 IndexedDB，清缓存或换设备就没了——这是"公开只读、零账号"的取舍。设置页支持导出/导入 JSON 做迁移。
 
 **图片会存到服务器吗？**
-不会。服务端只缓存 JSON 元数据与图片直链，图片由浏览器直连 CDN；`/api/download` 也是流式透传、不落盘。
+不会。服务端只缓存 JSON（帖子元数据 + 图片直链），图片由浏览器直连 CDN；`/api/download` 也是流式透传、不落盘。
 
-**会不会被平台风控？**
-会存在。缓解手段：服务端缓存（把上游请求压到"每键每 TTL 一次"）、per-IP 限流、每个数据源独立开关。逆向接口的 ToS/风控风险由部署者自担。
+**为什么没有定时抓取 / 下载队列？**
+公开站点不该有"服务器替你下载"的能力。单图下载改为浏览器直下，或经中转一次。
 
-**为什么没有定时抓取 / 下载队列了？**
-公开站点不该有"服务器替你下载"的能力（也没有账号来区分是谁的）。单图下载改为浏览器直下或中转一次。
+**会被平台风控吗？**
+存在风险。缓解：服务端缓存把上游请求压到「每键每 TTL 一次」、per-IP 限流、每个数据源独立健康状态。逆向接口的 ToS/风控风险由部署者自担。
 
 ---
 
-## 📄 文档
+## 📚 文档
 
 - [API 契约（唯一真源，冻结）](docs/API-CONTRACT.md)
-- [接口文档（中文，含 curl 示例 / 错误码 / 限流）](docs/API.md)
-- [架构说明（provider、两层缓存、图片策略）](docs/ARCHITECTURE.md)
+- [接口文档（中文，含 curl / 错误码 / 限流）](docs/API.md)
+- [架构说明（provider、两层缓存、图片策略、排版）](docs/ARCHITECTURE.md)
 - [部署与运行（本地 / Docker / Cloudflare）](docs/DEPLOY.md)
 - [Cloudflare Worker 迁移可行性评估](docs/cloudflare-worker.md)
 - [更新记录](CHANGELOG.md)
@@ -175,5 +235,5 @@ cd ../worker && pnpm exec wrangler pages deploy ../frontend/dist --project-name 
 ## 致谢与许可
 
 - 由 [nonebot-plugin-genshin-cos](https://github.com/Cvandia/nonebot-plugin-genshin-cos) 重构而来，感谢原作者与贡献者。
-- 数据来源：米游社、森空岛、库街区社区；所有图片与内容版权归原作者，本站仅展示直链与原帖入口。
+- 数据来源：米游社、森空岛、库街区社区。所有图片与内容版权归原作者，本站仅展示直链与原帖入口。
 - [MIT License](LICENSE)
