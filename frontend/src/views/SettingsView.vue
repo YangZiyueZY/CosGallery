@@ -8,6 +8,7 @@ import { useGalleryStore } from '@/stores/gallery'
 import { useSettingsStore, PAGE_SIZE_OPTIONS, SETTINGS_KEY } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import ApiReference from '@/components/ApiReference.vue'
 
 const settings = useSettingsStore()
 const gallery = useGalleryStore()
@@ -291,6 +292,19 @@ onMounted(async () => {
         <p class="settings-note">
           站内不下载整帖、不做定时抓取、不保存服务端设置：画廊、收藏、设置全部发生在浏览器侧。
         </p>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section__head">
+        <span class="section__no">04</span>
+        <h2 class="section__title">API 参考</h2>
+      </div>
+      <div class="section__body">
+        <p class="settings-note">
+          本站的公开只读接口（v1）：全部为 GET、无需鉴权、按 IP 限流。可直接用于接入其他项目。
+        </p>
+        <ApiReference />
       </div>
     </section>
   </div>

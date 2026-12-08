@@ -1269,6 +1269,26 @@ async function interactionChecks(cdp) {
   });
   await sleep(600);
 
+  /* ---- 6b) 设置页 API 参考（04） ---- */
+  const apiDoc = await evaluate(cdp, function readApiDoc() {
+    const body = document.querySelector('.api-doc__body');
+    const titles = [...document.querySelectorAll('.section__title')].map(function (el) {
+      return el.textContent.trim();
+    });
+    return {
+      hasSection: titles.indexOf('API 参考') >= 0,
+      toc: document.querySelectorAll('.api-doc__toc-item').length,
+      tables: body ? body.querySelectorAll('table').length : 0,
+      scripts: body ? body.querySelectorAll('script').length : -1,
+      textLen: body ? body.textContent.length : 0
+    };
+  });
+  check(
+    '设置页展示 API 参考（目录 + 表格 + 无脚本残留）',
+    apiDoc.hasSection && apiDoc.toc > 10 && apiDoc.tables > 5 && apiDoc.scripts === 0 && apiDoc.textLen > 3000,
+    JSON.stringify(apiDoc)
+  );
+
   /* ---- 7) 收藏（IndexedDB）流程 ---- */
   setStage('favorites');
   await navigate(cdp, 'gallery', 'fav');

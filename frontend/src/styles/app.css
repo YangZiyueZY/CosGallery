@@ -91,3 +91,188 @@
 .photo-card__media img {
   content-visibility: auto;
 }
+
+/* ---------------------------------------------------------------------------
+   API 参考（设置页 04）：左侧目录 + 右侧可滚动正文
+   正文由 marked 渲染，样式对齐纸感设计（细线表格、宋体标题、等宽代码）
+   --------------------------------------------------------------------------- */
+.api-doc {
+  margin-top: 6px;
+}
+
+.api-doc__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.api-doc__hint {
+  margin-left: auto;
+  font-size: 10.5px;
+  letter-spacing: .04em;
+  color: var(--muted);
+}
+
+.api-doc__layout {
+  display: grid;
+  grid-template-columns: 210px minmax(0, 1fr);
+  gap: 26px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.api-doc__toc {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 70vh;
+  overflow: auto;
+  padding-right: 10px;
+  border-right: 1px solid var(--line);
+}
+
+.api-doc__toc-item {
+  padding: 4px 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  text-align: left;
+  color: var(--ink-2);
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.api-doc__toc-item:hover {
+  color: var(--accent);
+}
+
+.api-doc__toc-item--sub {
+  padding-left: 12px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.api-doc__body {
+  max-height: 70vh;
+  overflow: auto;
+  padding-right: 12px;
+  font-size: 13px;
+  line-height: 1.75;
+  color: var(--ink-2);
+}
+
+.api-doc__body h2 {
+  margin: 26px 0 8px;
+  font-size: 16px;
+  color: var(--ink);
+}
+
+.api-doc__body h3 {
+  margin: 18px 0 6px;
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+.api-doc__body h4 {
+  margin: 14px 0 4px;
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.api-doc__body p {
+  margin: 8px 0;
+}
+
+.api-doc__body ul,
+.api-doc__body ol {
+  margin: 8px 0 8px 18px;
+}
+
+.api-doc__body li {
+  margin: 3px 0;
+}
+
+.api-doc__body code {
+  padding: 1px 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: .92em;
+  background: rgba(0, 0, 0, .045);
+}
+
+.api-doc__body pre {
+  margin: 10px 0;
+  padding: 10px 12px;
+  overflow: auto;
+  background: rgba(0, 0, 0, .035);
+  border: 1px solid var(--line);
+}
+
+.api-doc__body pre code {
+  padding: 0;
+  background: none;
+}
+
+.api-doc__body table {
+  width: 100%;
+  margin: 10px 0;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.api-doc__body th,
+.api-doc__body td {
+  padding: 6px 8px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--line);
+}
+
+.api-doc__body th {
+  font-weight: 600;
+  color: var(--ink);
+  background: rgba(0, 0, 0, .02);
+}
+
+.api-doc__body blockquote {
+  margin: 10px 0;
+  padding: 8px 12px;
+  color: var(--ink-2);
+  background: rgba(184, 52, 42, .04);
+  border-left: 2px solid var(--accent);
+}
+
+.api-doc__body hr {
+  margin: 18px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+.api-doc__body a {
+  color: var(--accent);
+  text-decoration: none;
+  border-bottom: 1px solid rgba(184, 52, 42, .3);
+}
+
+.api-doc__deadlink {
+  color: var(--ink-2);
+  border-bottom: 1px dotted var(--line);
+}
+
+@media (max-width: 900px) {
+  .api-doc__layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .api-doc__toc {
+    display: none;
+  }
+
+  .api-doc__hint {
+    margin-left: 0;
+  }
+}
