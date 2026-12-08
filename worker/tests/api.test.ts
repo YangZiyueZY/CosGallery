@@ -477,7 +477,9 @@ describe("文档接口", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("Content-Type")).toContain("text/markdown");
     const text = await response.text();
-    expect(text).toContain("# cosgallery API");
+    // 线上文档由 docs/API.md 同步而来（scripts/sync-docs.mjs），断言真实标题与规模
+    expect(text).toContain("Cos 画廊 API");
+    expect(text.length).toBeGreaterThan(5000);
     expect(text).toContain("/api/feed");
   });
 });

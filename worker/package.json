@@ -6,7 +6,8 @@
   "description": "cosgallery 公开只读 API（Cloudflare Worker + Hono + D1）",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
+    "docs:sync": "node scripts/sync-docs.mjs",
+    "deploy": "node scripts/sync-docs.mjs && wrangler deploy",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",

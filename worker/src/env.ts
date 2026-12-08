@@ -16,4 +16,6 @@ export interface Env {
   IMAGE_MAX_BYTES?: string;
   /** 可选的森空岛预置游客 token。 */
   SKLAND_TOKEN?: string;
+  /** 静态资源绑定（wrangler.toml 的 [assets]），用于 SPA 深链接回退。 */
+  ASSETS?: Fetcher;
 }

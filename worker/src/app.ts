@@ -166,15 +166,21 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
   registerMediaRoutes(app);
   registerDocsRoutes(app);
 
-  app.notFound((c) =>
-    finalize(
+  app.notFound(async (c) => {
+    const path = new URL(c.req.url).pathname;
+    // 非 /api 路径：交给静态资源绑定（SPA 深链接回退到 index.html）
+    const assets = c.env?.ASSETS;
+    if (!path.startsWith("/api") && assets) {
+      return assets.fetch(new Request(new URL("/", c.req.url), c.req.raw));
+    }
+    return finalize(
       c,
       jsonResponse(
         { detail: "接口不存在", code: "not_found", request_id: c.get("requestId") ?? randomHex(8) },
         { status: 404 }
       )
-    )
-  );
+    );
+  });
 
   app.onError((error, c) => errorResponse(c, error));
 

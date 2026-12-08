@@ -1,6 +1,7 @@
 /** GET /api/openapi.json 与 GET /api/docs.md（手写，形状与 docs/API-CONTRACT.md 一致）。 */
 
 import type { Hono } from "hono";
+import { API_DOC_MD } from "../generated/api-doc";
 import { jsonResponse } from "../lib/http";
 import type { AppEnv } from "../types";
 
@@ -365,7 +366,8 @@ export function registerDocsRoutes(app: Hono<AppEnv>): void {
 
   app.get("/api/docs.md", (c) => {
     c.set("cacheState", "BYPASS");
-    return new Response(DOCS_MARKDOWN, {
+    // 优先用同步自 docs/API.md 的完整文档；兜底内置简版
+    return new Response(API_DOC_MD || DOCS_MARKDOWN, {
       status: 200,
       headers: {
         "Content-Type": "text/markdown; charset=utf-8",

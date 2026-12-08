@@ -8,7 +8,9 @@
 [![Cloudflare Workers](https://img.shields.io/badge/Workers-Hono-f38020?style=flat-square)](worker)
 [![Tests](https://img.shields.io/badge/tests-100%20%2B%2091%20%2B%2047-2f6f5e?style=flat-square)](#-测试)
 
-**在线体验**：部署完成后填入（Cloudflare Pages + Workers）
+**在线体验**：**<https://cos.ailian.kdns.fr>**
+
+> 部署形态：单个 Cloudflare Worker 同时托管前端静态资源与 `/api/*`（同源、免 CORS），数据缓存在 D1 + Cache API。
 
 ---
 
@@ -146,19 +148,26 @@ pnpm dev            # http://127.0.0.1:8787
 pnpm test
 ```
 
-### 部署到 Cloudflare
+### 部署到 Cloudflare（本站的线上形态）
+
+单个 Worker 同时提供静态站与 API，**同源、免 CORS**：
 
 ```bash
-# API
+# 1) 建 D1 并建表
 cd worker
-pnpm db:create            # 建 D1，把返回的 database_id 填进 wrangler.toml
+pnpm db:create                    # 把返回的 database_id 填进 wrangler.toml
 pnpm db:migrate:remote
-pnpm deploy
 
-# 前端（跨域部署时先设 VITE_API_BASE=<Worker 地址>）
+# 2) 构建前端（同源部署不需要 VITE_API_BASE）
 cd ../frontend && pnpm build
-cd ../worker && pnpm exec wrangler pages deploy ../frontend/dist --project-name cosgallery
+
+# 3) 部署（会自动把 docs/API.md 同步进 Worker 再上传）
+cd ../worker && CLOUDFLARE_API_TOKEN=xxx pnpm deploy
 ```
+
+`wrangler.toml` 里用 `[assets]` 指向 `../frontend/dist`，用 `routes` 绑自定义域名（`custom_domain = true`）。
+
+> 也可以拆成 Pages（前端）+ Worker（API）两个项目，此时需要设 `VITE_API_BASE` 与 `CORS_ORIGINS`。
 
 完整步骤见 [docs/DEPLOY.md](docs/DEPLOY.md)，成本与限制见 [docs/cloudflare-worker.md](docs/cloudflare-worker.md)。
 
