@@ -390,3 +390,24 @@ if (provider === "skland") {
 - 屏外卡片加 `content-visibility: auto` + `contain-intrinsic-size`，跳过布局/绘制/解码。
 
 实测结果：米游社一页 **1.30 MB**、库街区 **1.27 MB**（优化前同量级约 50 MB / 60 MB）。
+
+## 附：画廊排版（行优先网格）
+
+早期实现用 CSS 多列（`columns: 3`）做瀑布流。多列是**列优先**填充：先填满第一列再填第二列，于是第一行显示的是 Post 01 / 09 / 16，而 Post 01 与 Post 02 上下相邻——阅读顺序不符合预期，窄屏还会退化成单列。
+
+现改为 CSS Grid **行优先**：
+
+```css
+.masonry--posts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  column-gap: 32px;
+  row-gap: 28px;
+  align-items: start;   /* 卡片保持自身高度，不被拉伸 */
+  column-count: auto;   /* 覆盖 style.css 遗留的多列声明 */
+}
+```
+
+- ≥1200px 三列、≥640px 两列、<640px 仍两列（手机上也保持左右并排）；
+- `align-items: start` 让每张卡片按自身高度排版，行内底部允许参差（真正的瀑布流需要 JS 测高或 CSS `grid-template-rows: masonry`，后者尚未进入稳定版）；
+- `ui_check` 增加断言：Post 01 与 Post 02 必须同一行且 x 不同，防止回退成上下堆叠。

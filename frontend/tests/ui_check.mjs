@@ -1008,6 +1008,24 @@ async function interactionChecks(cdp) {
     'cards=' + metrics.cards + ' feed.images=' + allImages + ' query=' + JSON.stringify(query)
   );
 
+  /* ---- 2b) 排版：相邻帖子必须左右并排（行优先），不能上下堆叠 ---- */
+  const rowLayout = await evaluate(cdp, function readRowLayout() {
+    const cards = [...document.querySelectorAll('#feedGrid > .post-card')].slice(0, 2);
+    if (cards.length < 2) return { ok: false, reason: '帖子不足 2 个' };
+    const first = cards[0].getBoundingClientRect();
+    const second = cards[1].getBoundingClientRect();
+    return {
+      ok: Math.abs(first.y - second.y) < 4 && second.x > first.x + 10,
+      first: [Math.round(first.x), Math.round(first.y)],
+      second: [Math.round(second.x), Math.round(second.y)]
+    };
+  });
+  check(
+    '相邻帖子（Post 01 / Post 02）左右并排而非上下堆叠',
+    rowLayout.ok === true,
+    JSON.stringify(rowLayout)
+  );
+
   /* ---- 3) 灯箱（1440）：需要真实解码，放开图片 ---- */
   setStage('lightbox');
   await setImagesBlocked(cdp, false);

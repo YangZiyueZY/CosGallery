@@ -276,3 +276,59 @@
     margin-left: 0;
   }
 }
+
+/* ---------------------------------------------------------------------------
+   画廊 / 收藏：多列 -> Grid
+   CSS 多列（columns）是「列优先」填充：先填满第一列再填第二列，
+   于是 Post 01 与 Post 02 上下相邻、第一行反而是 01/09/16，不符合阅读顺序。
+   改用 Grid 的「行优先」：01、02、03 左右并排。
+   align-items: start 让卡片保持自身高度（不被拉伸）。
+   --------------------------------------------------------------------------- */
+.masonry,
+.masonry--posts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  column-gap: 32px;
+  row-gap: 28px;
+  align-items: start;
+  /* 覆盖 style.css 里的多列声明，避免两套布局同时生效 */
+  column-count: auto;
+  column-width: auto;
+}
+
+.masonry {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+/* 画廊是帖子卡片（更宽），固定 3 列；必须排在 .masonry 之后才能覆盖它的 4 列 */
+.masonry--posts {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+/* 卡片自带的下边距在 grid 里会与 row-gap 叠加 */
+.masonry > .photo-card,
+.masonry--posts > .post-card {
+  margin-bottom: 0;
+}
+
+@media (max-width: 1439px) {
+  .masonry {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 1199px) {
+  .masonry,
+  .masonry--posts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 639px) {
+  .masonry,
+  .masonry--posts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 12px;
+    row-gap: 16px;
+  }
+}

@@ -85,7 +85,7 @@ API_TARGET=http://127.0.0.1:8974 pnpm preview --host 127.0.0.1 --port 4173 &
 node tests/ui_check.mjs --base http://127.0.0.1:4173 --out tests/screenshots
 ```
 
-`ui_check.mjs` 断言：导航定身、无横向溢出、瀑布流卡片数 = feed images 数、
+`ui_check.mjs` 断言：导航定身、无横向溢出、相邻帖子左右并排、卡片数 = feed images 数、
 灯箱开关/切换/原图、390 抽屉、筛选行横向滚动、设置项 localStorage 持久化、
 图片来源 direct/proxy、收藏 IndexedDB 增删。截图与 `report.json` 输出到 `tests/screenshots/`。
 
