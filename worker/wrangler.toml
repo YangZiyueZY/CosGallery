@@ -37,8 +37,11 @@ FEED_TTL = "600"
 POST_TTL = "1800"
 META_TTL = "86400"
 
-# 前后端同源部署，这里只需放行本站域名
-CORS_ORIGINS = "https://cos.ailian.kdns.fr"
+# CORS 白名单：除了本站前端，还要放行个人博客 ZZZBlog 的各个部署域名，
+# 否则博客里的「Cos 画廊」页签直接 fetch /api/* 会被浏览器按跨域拦掉。
+# 具体域名：Cloudflare Pages 自定义域（ailian.kdns.fr / sumuxi.cfd）、Pages 默认域、
+# GitHub Pages、Firebase Hosting。
+CORS_ORIGINS = "https://cos.ailian.kdns.fr,https://blog.ailian.kdns.fr,https://zzzblog.pages.dev,https://blog.sumuxi.cfd,https://zzzblog.sumuxi.cfd,https://yangziyuezy.github.io,https://yangziyue.web.app,https://yangziyue.firebaseapp.com"
 
 # 限流：每个 IP 每窗口允许的请求数
 RATE_LIMIT_MAX = "120"
