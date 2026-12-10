@@ -1,0 +1,8 @@
+# pnpm 12 的依赖构建白名单：默认 strict-dep-builds，
+# 未放行的 postinstall 会直接让 install 失败（ERR_PNPM_IGNORED_BUILDS）。
+# - esbuild：wrangler 打包 Worker 需要它的原生二进制
+# - workerd：wrangler 的运行时二进制（dev / 本地校验用）
+# 与 frontend/pnpm-workspace.yaml 保持同一写法，Workers Builds 的 CI 才能装完依赖。
+allowBuilds:
+  esbuild: true
+  workerd: true
