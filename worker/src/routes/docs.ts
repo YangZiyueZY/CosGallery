@@ -28,6 +28,29 @@ const IMAGE_SCHEMA = {
   }
 };
 
+/** 列表里的视频帖元信息（不含播放直链，直链只在详情里）。 */
+const VIDEO_SCHEMA = {
+  type: "object",
+  required: ["id", "cover", "width", "height"],
+  properties: {
+    id: { type: "string" },
+    cover: { type: "string" },
+    width: { type: "integer", nullable: true },
+    height: { type: "integer", nullable: true }
+  }
+};
+
+/** 详情里的视频信息：多了播放直链与时长。 */
+const POST_VIDEO_SCHEMA = {
+  ...VIDEO_SCHEMA,
+  required: ["id", "cover", "width", "height", "duration", "url"],
+  properties: {
+    ...VIDEO_SCHEMA.properties,
+    duration: { type: "number", nullable: true },
+    url: { type: "string", description: "可播放直链（mp4；仅 HLS 转码时为 m3u8）；空串 = 上游暂未解析出" }
+  }
+};
+
 const POST_SCHEMA = {
   type: "object",
   required: ["post_id", "provider", "post_url", "title", "author", "created_at", "cover", "images", "image_count"],
@@ -40,7 +63,9 @@ const POST_SCHEMA = {
     created_at: { type: "integer", description: "秒级 Unix 时间戳" },
     cover: { type: "string" },
     images: { type: "array", items: IMAGE_SCHEMA },
-    image_count: { type: "integer" }
+    image_count: { type: "integer" },
+    post_type: { type: "integer", description: "0 = 图文，2 = 视频（兼容加字段）" },
+    video: { ...VIDEO_SCHEMA, nullable: true }
   }
 };
 
@@ -57,7 +82,9 @@ const FLAT_IMAGE_SCHEMA = {
     index: { type: "integer", description: "本帖内序号（1 起）" },
     total: { type: "integer", description: "本帖图片总数" },
     width: { type: "integer", nullable: true },
-    height: { type: "integer", nullable: true }
+    height: { type: "integer", nullable: true },
+    video_id: { type: "string", nullable: true, description: "非 null = 视频帖封面" },
+    post_type: { type: "integer", description: "0 = 图文，2 = 视频" }
   }
 };
 
@@ -97,6 +124,18 @@ const CONTENT_BLOCK_SCHEMA = {
         width: { type: "integer", nullable: true },
         height: { type: "integer", nullable: true }
       }
+    },
+    {
+      type: "object",
+      required: ["type", "url", "cover", "width", "height", "duration"],
+      properties: {
+        type: { type: "string", enum: ["video"] },
+        url: { type: "string", description: "可播放直链（mp4；仅 HLS 转码时为 m3u8）；空串 = 上游暂未解析出" },
+        cover: { type: "string" },
+        width: { type: "integer", nullable: true },
+        height: { type: "integer", nullable: true },
+        duration: { type: "number", nullable: true }
+      }
     }
   ]
 };
@@ -121,6 +160,7 @@ const POST_DETAIL_SCHEMA = {
         views: { type: "integer" }
       }
     },
+    video: { ...POST_VIDEO_SCHEMA, nullable: true },
     fetched_at: { type: "string" },
     cached: { type: "boolean" },
     cache: { type: "string" }

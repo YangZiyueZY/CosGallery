@@ -23,5 +23,11 @@
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M4 6h5l2 2.5h9V19H4Z" /></symbol>
     <symbol id="i-list" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10" /></symbol>
     <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 20V9.6m0 0 4 4m-4-4-4 4M5 5h14" /></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8.6 5.6 18 12l-9.4 6.4Z" /></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 5.5v13M15 5.5v13" /></symbol>
+    <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 9.5h3L11 6v12l-4-3.5H4Z" /><path d="M14.5 9.2a4 4 0 0 1 0 5.6M17 6.8a7.4 7.4 0 0 1 0 10.4" /></symbol>
+    <symbol id="i-volume-x" viewBox="0 0 24 24"><path d="M4 9.5h3L11 6v12l-4-3.5H4Z" /><path d="M15 10l4 4M19 10l-4 4" /></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></symbol>
+    <symbol id="i-contract" viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" /></symbol>
   </svg>
 </template>

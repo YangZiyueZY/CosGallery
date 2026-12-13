@@ -7,15 +7,27 @@
   searchType=3 最新，=1 推荐（热门）；
 - 详情 POST /forum/getPostDetail 表单 postId/isOnlyPublisher/showOrderType；
 - 图片：列表 imgContent[]，详情 postContent[] 里 contentType==2 的条目。
+- 视频帖：列表 postType=2 且 imgContent 为空（只有 coverImages），详情带 videoId
+  但没有播放地址。播放地址要两步取：
+    1. POST /forum/video/refreshPlayCode 表单 videoId → data.playAuth（base64 的 STS 凭证）；
+    2. 用 STS 凭证签名调阿里云 VOD GetPlayInfo（HMAC-SHA1，见 video_signature）。
+  任何一步失败都只降级为「没有播放地址」，绝不让详情接口 5xx。
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
+import hmac
+import json
 import logging
 import random
 import string
+import uuid
+from datetime import datetime, timezone
 from typing import Any, Final
+from urllib.parse import quote
 
 import httpx
 
@@ -31,6 +43,8 @@ from .base import (
     make_detail,
     make_image,
     make_post,
+    make_video,
+    make_video_detail,
 )
 
 logger = logging.getLogger(__name__)
@@ -38,6 +52,14 @@ logger = logging.getLogger(__name__)
 HOST: Final[str] = "https://api.kurobbs.com"
 LIST_PATH: Final[str] = "/forum/list"
 DETAIL_PATH: Final[str] = "/forum/getPostDetail"
+VIDEO_REFRESH_PATH: Final[str] = "/forum/video/refreshPlayCode"
+
+#: 阿里云 VOD 录制/播放信息接口（区域来自 playAuth 的 Region）
+VOD_HOST_TEMPLATE: Final[str] = "https://vod.{region}.aliyuncs.com/"
+VOD_API_VERSION: Final[str] = "2017-03-21"
+
+#: 视频帖的 postType（图文帖为 0）
+VIDEO_POST_TYPE: Final[int] = 2
 
 #: 上游单页条数（最新流实测 10~20 均可）
 PAGE_SIZE: Final[int] = 20
@@ -75,6 +97,46 @@ def post_url(post_id: str) -> str:
 def _random_dev_code() -> str:
     alphabet = string.ascii_letters + string.digits
     return "".join(random.choices(alphabet, k=32))
+
+
+def video_signature(params: dict[str, Any], access_key_secret: str) -> str:
+    """阿里云 RPC 签名（HMAC-SHA1 / SignatureVersion=1.0，附录实测）。"""
+
+    canonical = "&".join(
+        f"{quote(str(key), safe='~')}={quote(str(value), safe='~')}"
+        for key, value in sorted(params.items())
+    )
+    string_to_sign = "GET&%2F&" + quote(canonical, safe="~")
+    digest = hmac.new(
+        (str(access_key_secret) + "&").encode("utf-8"),
+        string_to_sign.encode("utf-8"),
+        hashlib.sha1,
+    ).digest()
+    return base64.b64encode(digest).decode("ascii")
+
+
+def decode_play_auth(play_auth: Any) -> dict[str, Any] | None:
+    """base64 解码 refreshPlayCode 的 playAuth（可缺 padding），失败返回 None。"""
+
+    text = str(play_auth or "").strip()
+    if not text:
+        return None
+    padded = text + "=" * (-len(text) % 4)
+    try:
+        raw = base64.b64decode(padded)
+        meta = json.loads(raw.decode("utf-8"))
+    except ValueError:  # binascii.Error / JSONDecodeError / UnicodeDecodeError 都是 ValueError
+        return None
+    return meta if isinstance(meta, dict) else None
+
+
+def _vod_region(meta: dict[str, Any]) -> str | None:
+    """校验 playAuth 里的 Region（只允许字母数字与连字符，防主机名注入）。"""
+
+    region = str(meta.get("Region") or "").strip().lower()
+    if not region or not region.replace("-", "").isalnum():
+        return None
+    return region
 
 
 class KuroProvider:
@@ -141,7 +203,7 @@ class KuroProvider:
         detail = data.get("postDetail")
         if not isinstance(detail, dict):
             return None
-        return self._normalize_detail(detail, post_id)
+        return await self._normalize_detail(detail, post_id)
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -206,6 +268,99 @@ class KuroProvider:
             body = {}
         return response.status_code, body if isinstance(body, dict) else {}
 
+    # ---- 内部：视频播放地址（两步取，全程降级不抛错）--------------------
+    async def _play_auth_meta(self, video_id: str) -> dict[str, Any] | None:
+        """第 1 步：refreshPlayCode 换 playAuth 并解码出 STS 凭证。"""
+
+        try:
+            async with self._semaphore:
+                response = await self._client.post(
+                    HOST + VIDEO_REFRESH_PATH, data={"videoId": video_id}
+                )
+        except httpx.HTTPError as exc:
+            logger.warning("库街区取播放凭证异常 %s：%s", video_id, exc)
+            return None
+        if response.status_code != 200:
+            logger.warning("库街区取播放凭证失败 %s：HTTP %s", video_id, response.status_code)
+            return None
+        try:
+            body = response.json()
+        except ValueError:
+            body = {}
+        if not isinstance(body, dict) or body.get("code") != 200:
+            code = body.get("code") if isinstance(body, dict) else None
+            logger.warning("库街区取播放凭证失败 %s：code=%s", video_id, code)
+            return None
+        data = body.get("data")
+        play_auth = data.get("playAuth") if isinstance(data, dict) else None
+        meta = decode_play_auth(play_auth)
+        if meta is None:
+            logger.warning("库街区播放凭证解析失败 %s", video_id)
+        return meta
+
+    async def _play_info(self, video_id: str) -> dict[str, Any] | None:
+        """取播放信息：先要 mp4 直链，没有（仅转码出 HLS 的帖）再退 m3u8。"""
+
+        if not video_id:
+            return None
+        meta = await self._play_auth_meta(video_id)
+        if meta is None:
+            return None
+        info = await self._query_vod(video_id, meta, "mp4")
+        if info is None:
+            info = await self._query_vod(video_id, meta, "hls")
+        if info is None:
+            logger.warning("库街区视频没有可用播放地址 %s", video_id)
+        return info
+
+    async def _query_vod(
+        self, video_id: str, meta: dict[str, Any], formats: str = "mp4"
+    ) -> dict[str, Any] | None:
+        """第 2 步：用 STS 凭证调阿里云 VOD GetPlayInfo。"""
+
+        region = _vod_region(meta)
+        access_key_id = _text(meta.get("AccessKeyId"))
+        access_key_secret = _text(meta.get("AccessKeySecret"))
+        security_token = _text(meta.get("SecurityToken"))
+        if not region or not access_key_id or not access_key_secret or not security_token:
+            logger.warning("库街区播放凭证字段不全 %s", video_id)
+            return None
+        params: dict[str, Any] = {
+            "Action": "GetPlayInfo",
+            "Version": VOD_API_VERSION,
+            "Format": "JSON",
+            "SignatureMethod": "HMAC-SHA1",
+            "SignatureVersion": "1.0",
+            "SignatureNonce": str(uuid.uuid4()),
+            "Timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "VideoId": video_id,
+            "SecurityToken": security_token,
+            "AccessKeyId": access_key_id,
+            "ResultType": "Multiple",
+            "Formats": formats,
+            "StreamType": "video",
+        }
+        params["Signature"] = video_signature(params, access_key_secret)
+        url = VOD_HOST_TEMPLATE.format(region=region)
+        try:
+            async with self._semaphore:
+                response = await self._client.get(url, params=params)
+        except httpx.HTTPError as exc:
+            logger.warning("阿里云 VOD 请求异常 %s：%s", video_id, exc)
+            return None
+        if response.status_code != 200:
+            logger.warning("阿里云 VOD 返回 HTTP %s：%s", response.status_code, video_id)
+            return None
+        try:
+            body = response.json()
+        except ValueError:
+            body = {}
+        if not isinstance(body, dict) or body.get("Code"):
+            code = body.get("Code") if isinstance(body, dict) else None
+            logger.warning("阿里云 VOD 返回错误 %s：code=%s formats=%s", video_id, code, formats)
+            return None
+        return _pick_play_info(body.get("PlayInfoList"), formats)
+
     # ---- 归一化 ---------------------------------------------------------
     @staticmethod
     def _normalize_post(item: Any) -> dict[str, Any] | None:
@@ -214,7 +369,25 @@ class KuroProvider:
         post_id = str(item.get("postId") or "").strip()
         if not post_id:
             return None
+        post_type = _post_type_of(item)
         images = _images(item.get("imgContent"))
+        covers = _images(item.get("coverImages"))
+        video_id = _text(item.get("videoId"))
+        video = None
+        cover = images[0]["url"] if images else ""
+        if post_type == VIDEO_POST_TYPE or video_id:
+            # 视频帖列表里 imgContent 为空：用封面兜底一张图，画廊才不会整帖消失
+            if not images and covers:
+                images = [covers[0]]
+            cover_image = covers[0] if covers else (images[0] if images else None)
+            if cover_image is not None:
+                cover = cover_image["url"]
+            video = make_video(
+                video_id=video_id,
+                cover=cover,
+                width=cover_image["width"] if cover_image is not None else None,
+                height=cover_image["height"] if cover_image is not None else None,
+            )
         created_ms = item.get("createTimestamp")
         try:
             created_at = int(created_ms) // 1000 if created_ms is not None else 0
@@ -227,12 +400,15 @@ class KuroProvider:
             title=item.get("postTitle"),
             author=item.get("userName"),
             created_at=created_at,
-            cover=images[0]["url"] if images else "",
+            cover=cover,
             images=images,
+            post_type=post_type,
+            video=video,
         )
 
-    @staticmethod
-    def _normalize_detail(detail: dict[str, Any], post_id: str) -> dict[str, Any]:
+    async def _normalize_detail(
+        self, detail: dict[str, Any], post_id: str
+    ) -> dict[str, Any]:
         raw_content = detail.get("postContent")
         content: list[dict[str, Any]] = []
         images: list[dict[str, Any]] = []
@@ -267,6 +443,7 @@ class KuroProvider:
             created_at = int(created_ms) // 1000 if created_ms is not None else 0
         except (TypeError, ValueError):
             created_at = 0
+        video = await self._detail_video(detail)
         return make_detail(
             provider="kuro",
             post_id=post_id,
@@ -281,6 +458,35 @@ class KuroProvider:
                 "comments": detail.get("commentCount"),
                 "views": detail.get("browseCount"),
             },
+            video=video,
+        )
+
+    async def _detail_video(self, detail: dict[str, Any]) -> dict[str, Any] | None:
+        """详情里的 video 对象：宽高优先用播放信息，取不到播放地址则 url 为空串。"""
+
+        video_id = _text(detail.get("videoId"))
+        if not video_id:
+            return None
+        covers = _images(detail.get("coverImages"))
+        cover = covers[0] if covers else None
+        play = await self._play_info(video_id)
+        width = _first_int(
+            play.get("width") if play else None,
+            cover["width"] if cover else None,
+            detail.get("videoWidth"),
+        )
+        height = _first_int(
+            play.get("height") if play else None,
+            cover["height"] if cover else None,
+            detail.get("videoHeight"),
+        )
+        return make_video_detail(
+            video_id=video_id,
+            cover=cover["url"] if cover else "",
+            width=width,
+            height=height,
+            duration=play.get("duration") if play else None,
+            url=play.get("url") if play else "",
         )
 
 
@@ -312,3 +518,81 @@ def _images(raw: Any) -> list[dict[str, Any]]:
             for entry in raw
         ]
     )
+
+
+def _text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _post_type_of(item: dict[str, Any]) -> int:
+    """上游 postType（0=图文，2=视频）；脏值一律按 0 处理。"""
+
+    try:
+        return int(item.get("postType") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _int_of(value: Any) -> int | None:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number >= 0 else None
+
+
+def _first_int(*values: Any) -> int | None:
+    for value in values:
+        number = _int_of(value)
+        if number is not None:
+            return number
+    return None
+
+
+def _seconds(value: Any) -> int | None:
+    """时长（上游是 "12.345" 这类字符串）→ 整数秒。"""
+
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number < 0 or number != number:  # NaN
+        return None
+    return int(round(number))
+
+
+def _pick_play_info(listing: Any, formats: str = "mp4") -> dict[str, Any] | None:
+    """从 VOD PlayInfoList 里挑分辨率最大的目标格式（mp4 / m3u8）；没有就返回 None。"""
+
+    expected = "m3u8" if formats == "hls" else formats
+    entries: Any = None
+    if isinstance(listing, dict):
+        entries = listing.get("PlayInfo")
+    elif isinstance(listing, list):
+        entries = listing
+    if isinstance(entries, dict):
+        entries = [entries]
+    if not isinstance(entries, list):
+        return None
+
+    best: dict[str, Any] | None = None
+    best_area = -1
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        url = _text(entry.get("PlayURL"))
+        fmt = _text(entry.get("Format")).lower()
+        if not url or (fmt and fmt != expected):
+            continue
+        width = _int_of(entry.get("Width"))
+        height = _int_of(entry.get("Height"))
+        area = (width or 0) * (height or 0)
+        if best is None or area > best_area:
+            best = {
+                "url": url,
+                "width": width,
+                "height": height,
+                "duration": _seconds(entry.get("Duration")),
+            }
+            best_area = area
+    return best

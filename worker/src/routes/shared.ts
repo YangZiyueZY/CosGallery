@@ -18,6 +18,10 @@ export interface FlatImage {
   total: number;
   width: number | null;
   height: number | null;
+  /** 视频帖标记：非 null 表示这张"图"其实是视频封面，点开走视频播放。 */
+  video_id: string | null;
+  /** 上游帖子类型：0 = 图文，2 = 视频。 */
+  post_type: number;
 }
 
 export function resolveProvider(services: Services, providerId: string): Provider {
@@ -63,6 +67,7 @@ export function flattenImages(posts: FeedPost[], limit: number | null): FlatImag
   const images: FlatImage[] = [];
   for (const post of posts) {
     const total = post.images.length;
+    const videoId = post.video?.id ? post.video.id : null;
     for (let index = 0; index < total; index += 1) {
       const image = post.images[index]!;
       if (seen.has(image.url)) continue;
@@ -77,7 +82,9 @@ export function flattenImages(posts: FeedPost[], limit: number | null): FlatImag
         index: index + 1,
         total,
         width: image.width,
-        height: image.height
+        height: image.height,
+        video_id: videoId,
+        post_type: post.post_type ?? 0
       });
       if (limit !== null && images.length >= limit) return images;
     }

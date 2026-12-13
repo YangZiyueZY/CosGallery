@@ -47,6 +47,8 @@ function onKeydown(event: KeyboardEvent): void {
     return
   }
   if (!viewer.open) return
+  // 视频帧：←/→ 交给播放器做快退/快进（见 LightboxPane 的键盘处理），不切换帧
+  if (viewer.current?.video_id) return
   if (event.key === 'ArrowRight') {
     event.preventDefault()
     viewer.step(1)

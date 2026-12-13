@@ -38,6 +38,20 @@ export interface ImageRef {
   height: number | null;
 }
 
+/** 视频元信息（列表里的视频帖只有封面与 id，直链只在单帖详情里解析）。 */
+export interface FeedVideo {
+  id: string;
+  cover: string;
+  width: number | null;
+  height: number | null;
+}
+
+/** 详情里的视频块：url 为空串表示上游暂未解析出可播放直链。 */
+export interface PostVideo extends FeedVideo {
+  url: string;
+  duration: number | null;
+}
+
 export interface FeedPost {
   post_id: string;
   provider: string;
@@ -49,11 +63,23 @@ export interface FeedPost {
   cover: string;
   images: ImageRef[];
   image_count: number;
+  /** 上游帖子类型：0 = 图文，2 = 视频（缺省按 0 处理）。 */
+  post_type?: number;
+  /** 视频帖的元信息；非视频帖为 null。 */
+  video?: FeedVideo | null;
 }
 
 export type ContentBlock =
   | { type: "text"; text: string }
-  | { type: "image"; url: string; width: number | null; height: number | null };
+  | { type: "image"; url: string; width: number | null; height: number | null }
+  | {
+      type: "video";
+      url: string;
+      cover: string;
+      width: number | null;
+      height: number | null;
+      duration: number | null;
+    };
 
 export interface PostStats {
   likes: number;
@@ -71,6 +97,8 @@ export interface PostDetail {
   content: ContentBlock[];
   images: ImageRef[];
   stats: PostStats;
+  /** 视频帖的播放信息；非视频帖为 null。 */
+  video?: PostVideo | null;
 }
 
 export interface FeedQuery {
@@ -123,6 +151,21 @@ export function asNumber(value: unknown, fallback = 0): number {
     if (Number.isFinite(parsed)) return parsed;
   }
   return fallback;
+}
+
+/**
+ * 上游布尔字段归一化：true / 1 / "1" / "true" 视为真，其余（含 0 / "0" / false）视为假。
+ * 各站上游对 hasNext / hasMore 这类字段并不统一（库街区实测返回数字 1），
+ * 直接写 === true 会把"还有下一页"误判成到底。
+ */
+export function asBoolean(value: unknown): boolean {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") return Number.isFinite(value) && value !== 0;
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    return normalized === "1" || normalized === "true" || normalized === "yes";
+  }
+  return false;
 }
 
 export function toDimension(value: unknown): number | null {

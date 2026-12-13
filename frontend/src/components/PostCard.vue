@@ -85,6 +85,7 @@ function seqLabel(position: number): string {
         in-post
         mode="post"
         :faved="favedKeys.has(image.url)"
+        :video="Boolean(image.video_id)"
         @open="emit('open', image.url)"
         @download="emit('download', image.url)"
         @favorite="emit('favorite', image.url)"

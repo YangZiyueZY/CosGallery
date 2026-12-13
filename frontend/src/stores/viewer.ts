@@ -17,6 +17,8 @@ export interface ViewerItem {
   total: number
   /** 灯箱副标题：游戏 · 来源 */
   crumb: string
+  /** 非空 = 这一帧是视频帖的封面，灯箱需按 video_id 懒加载详情取播放直链 */
+  video_id?: string | null
 }
 
 export const useViewerStore = defineStore('viewer', () => {

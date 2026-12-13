@@ -106,6 +106,13 @@ def _int_or_none(value: Any) -> int | None:
     return number if number >= 0 else None
 
 
+def _int_or_zero(value: Any) -> int:
+    """转 int，失败回退 0（post_type 这类必须非 None 的字段用）。"""
+
+    number = _int_or_none(value)
+    return number if number is not None else 0
+
+
 def make_image(url: Any, width: Any = None, height: Any = None) -> dict[str, Any] | None:
     """构造一个图片对象；非 http(s) 地址返回 None。"""
 
@@ -121,6 +128,47 @@ def clean_images(items: list[dict[str, Any] | None]) -> list[dict[str, Any]]:
     return [item for item in items if item is not None]
 
 
+def make_video(
+    *,
+    video_id: Any,
+    cover: Any = None,
+    width: Any = None,
+    height: Any = None,
+) -> dict[str, Any] | None:
+    """构造 feed 里的 video 对象（契约 §4.3）；无 videoId 时返回 None。"""
+
+    vid = str(video_id or "").strip()
+    if not vid:
+        return None
+    return {
+        "id": vid,
+        "cover": cover.strip() if isinstance(cover, str) else "",
+        "width": _int_or_none(width),
+        "height": _int_or_none(height),
+    }
+
+
+def make_video_detail(
+    *,
+    video_id: Any,
+    cover: Any = None,
+    width: Any = None,
+    height: Any = None,
+    duration: Any = None,
+    url: Any = "",
+) -> dict[str, Any] | None:
+    """构造详情里的 video 对象（契约 §4.4）；url 取不到时为空串。"""
+
+    base = make_video(video_id=video_id, cover=cover, width=width, height=height)
+    if base is None:
+        return None
+    return {
+        **base,
+        "duration": _int_or_none(duration),
+        "url": url.strip() if isinstance(url, str) else "",
+    }
+
+
 def make_post(
     *,
     provider: str,
@@ -131,8 +179,14 @@ def make_post(
     created_at: Any,
     cover: Any,
     images: list[dict[str, Any]],
+    post_type: Any = 0,
+    video: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """构造 feed 里的一条帖子（契约 §4.3 的 posts[] 元素）。"""
+    """构造 feed 里的一条帖子（契约 §4.3 的 posts[] 元素）。
+
+    post_type：0=普通图文帖，2=视频帖（仅库街区目前会上报）；
+    video：视频帖的 {"id","cover","width","height"}，非视频帖为 None。
+    """
 
     pid = str(post_id or "").strip()
     cover_url = cover.strip() if isinstance(cover, str) else ""
@@ -148,6 +202,8 @@ def make_post(
         "cover": cover_url,
         "images": images,
         "image_count": len(images),
+        "post_type": _int_or_zero(post_type),
+        "video": video if isinstance(video, dict) else None,
     }
 
 
@@ -183,10 +239,28 @@ def make_detail(
     content: list[dict[str, Any]],
     images: list[dict[str, Any]],
     stats: dict[str, Any] | None = None,
+    video: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """构造单帖详情（契约 §4.4）。"""
+    """构造单帖详情（契约 §4.4）。
+
+    video 非空时：详情多一个 video 字段，并在 content 末尾追加一个
+    {"type":"video", ...} 块（url 取不到时为空串，前端回退到封面 + 原帖链接）。
+    """
 
     raw_stats = stats or {}
+    video_obj = video if isinstance(video, dict) else None
+    blocks: list[dict[str, Any]] = list(content)
+    if video_obj is not None:
+        blocks.append(
+            {
+                "type": "video",
+                "url": video_obj.get("url") or "",
+                "cover": video_obj.get("cover") or "",
+                "width": video_obj.get("width"),
+                "height": video_obj.get("height"),
+                "duration": video_obj.get("duration"),
+            }
+        )
     return {
         "post_id": str(post_id or "").strip(),
         "provider": provider,
@@ -194,8 +268,9 @@ def make_detail(
         "title": str(title or ""),
         "author": str(author or ""),
         "created_at": _int_or_none(created_at) or 0,
-        "content": content,
+        "content": blocks,
         "images": images,
+        "video": video_obj,
         "stats": {
             "likes": _int_or_none(raw_stats.get("likes")) or 0,
             "comments": _int_or_none(raw_stats.get("comments")) or 0,
@@ -214,6 +289,10 @@ def flatten_images(
     for post in posts:
         items = post.get("images") or []
         total = len(items)
+        video = post.get("video") if isinstance(post.get("video"), dict) else {}
+        video_id = video.get("id")
+        video_id = video_id if isinstance(video_id, str) and video_id else None
+        post_type = _int_or_zero(post.get("post_type"))
         for index, image in enumerate(items, start=1):
             url = image.get("url")
             if not isinstance(url, str) or not url or url in seen:
@@ -231,6 +310,8 @@ def flatten_images(
                     "total": total,
                     "width": image.get("width"),
                     "height": image.get("height"),
+                    "video_id": video_id,
+                    "post_type": post_type,
                 }
             )
             if limit is not None and len(images) >= limit:

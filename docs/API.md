@@ -208,7 +208,9 @@ Content-Type: application/json; charset=utf-8
   "created_at": 1796634034,
   "cover": "https://upload-bbs.miyoushe.com/...jpg",
   "images": [{ "url": "https://...jpg", "width": 2160, "height": 3840 }],
-  "image_count": 4
+  "image_count": 4,
+  "post_type": 0,
+  "video": null
 }
 ```
 
@@ -223,6 +225,10 @@ Content-Type: application/json; charset=utf-8
 | `cover` | string | 封面图直链（通常等于 `images[0].url`） |
 | `images` | ImageItem[] | 该帖全部图片（顺序即作者上传顺序） |
 | `image_count` | int | 图片总数（可能大于 `images.length`，表示上游截断） |
+| `post_type` | int? | 上游帖子类型：`0` = 图文，`2` = 视频。旧客户端可忽略 |
+| `video` | object \| null? | 视频帖元信息：`{ id, cover, width, height }`；**列表里没有播放直链**，直链只在 §4.6 详情里给 |
+
+> 视频帖（目前仅库街区）：上游 `imgContent` 为空、只有 `coverImages`，服务端会把封面放进 `images`（单张），所以画廊照常出现，不会整帖丢失。
 
 ### 4.5 ImageItem（一张图）
 
@@ -251,6 +257,12 @@ Content-Type: application/json; charset=utf-8
   ],
   "images": [{ "url": "https://...webp", "width": 8144, "height": 5424 }],
   "stats": { "likes": 1, "comments": 0, "views": 0 },
+  "video": {
+    "id": "00d9067ff63971f1816ce7e6d47b0102",
+    "cover": "https://prod-alicdn-community.kurobbs.com/forum/cover.jpg",
+    "width": 1080, "height": 1920, "duration": 17,
+    "url": "https://prod-community-vod.kurobbs.com/vod-xxx/sv/xxx/xxx.mp4"
+  },
   "cached": true,
   "cache": "HIT"
 }
@@ -263,6 +275,7 @@ Content-Type: application/json; charset=utf-8
 | `content` | ContentBlock[] | 正文流（文本与图片按原顺序） |
 | `images` | ImageItem[] | 正文中的全部图片（扁平） |
 | `stats` | object | `likes` / `comments` / `views`（缺失时为 0） |
+| `video` | object \| null? | 视频帖：`{ id, cover, width, height, duration, url }`；`duration` 为整数秒；`url` 是可直接播放的直链 —— 优先 mp4，只有 HLS 转码时给 m3u8（客户端用 hls.js 播放） |
 | `fetched_at` | string? | 数据抓取时刻（实现可能附加，前端可忽略） |
 | `cached` | bool | 本次是否命中服务端缓存 |
 | `cache` | string | 同响应头 `X-Cache` |
@@ -273,6 +286,9 @@ Content-Type: application/json; charset=utf-8
 |---|---|---|
 | `text` | `text` | 一段文本 |
 | `image` | `url`, `width`, `height` | 一张图 |
+| `video` | `url`, `cover`, `width`, `height`, `duration` | 视频（仅库街区视频帖）。`duration` 为整数秒；`url` 为空串表示上游暂未解析出可播放直链，客户端应回退到封面 + 原帖链接 |
+
+> 视频直链是服务端用视频帖的 playAuth（含 STS 临时凭证）向阿里云 VOD 换取后缓存的，可能偶尔取不到；取不到时详情照常返回（`video.url` 为空串），不会 502。
 
 ### 4.7 FeedResponse（列表响应）
 
@@ -306,7 +322,8 @@ Content-Type: application/json; charset=utf-8
 {
   "url": "https://...jpg", "post_id": "80093960", "post_url": "https://...",
   "title": "心海兔兔", "author": "白昼泠泠", "provider": "miyoushe",
-  "index": 1, "total": 4, "width": 2160, "height": 3840
+  "index": 1, "total": 4, "width": 2160, "height": 3840,
+  "video_id": null, "post_type": 0
 }
 ```
 
@@ -318,6 +335,8 @@ Content-Type: application/json; charset=utf-8
 | `index` | int | 该图在帖子内的序号（1 起） |
 | `total` | int | 该帖图片总数 |
 | `width` / `height` | int | 尺寸 |
+| `video_id` | string \| null | 非 `null` 表示这张"图"其实是视频封面，点开应走视频播放（拉 §4.6 详情拿直链） |
+| `post_type` | int | 上游帖子类型：`0` = 图文，`2` = 视频 |
 
 ---
 

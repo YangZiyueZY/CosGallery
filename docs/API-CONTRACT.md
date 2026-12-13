@@ -99,6 +99,7 @@
 - `images` 是 `posts[].images` 按 `count` 截断后的扁平列表（画廊主视图用）。
 - `count` 省略/0 = 本页全部，不截断。
 - `has_more=false` 表示到底。
+- **v1.1 兼容加字段**（旧客户端忽略即可）：`posts[]` 可带 `post_type`（0 图文 / 2 视频）与 `video: {id, cover, width, height} | null`；`images[]` 可带 `video_id`（非 null = 视频封面）与 `post_type`。视频帖上游没有图片，服务端用封面补一张，避免整帖丢失。
 
 ### 4.4 `GET /api/posts/{post_id}`
 查询：`provider`（默认 `miyoushe`）、`refresh`（0/1）
@@ -113,6 +114,8 @@
   "cached": true, "cache": "HIT"
 }
 ```
+**v1.1 兼容加字段**：视频帖额外返回 `video: { id, cover, width, height, duration, url } | null`，并在 `content` 里追加一个 `{ "type": "video", "url", "cover", "width", "height", "duration" }` 块。`video.url` 是可直接播放的直链（优先 mp4；只有 HLS 转码的视频给 m3u8，客户端用 hls.js 或原生 HLS 播放）；为空串表示上游暂未解析出直链（客户端回退封面 + 原帖链接），**此时接口仍是 200，不报 502**。
+
 不存在 → 404 `not_found`。
 
 ### 4.5 `GET /api/image?url=<encoded>`

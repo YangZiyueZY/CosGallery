@@ -47,6 +47,14 @@ export interface PostImage {
   height?: number | null
 }
 
+/** 视频帖的封面元信息（feed 里没有播放直链，直链只在详情里） */
+export interface FeedVideo {
+  id: string
+  cover?: string | null
+  width?: number | null
+  height?: number | null
+}
+
 export interface FeedPost {
   post_id: string
   provider: string
@@ -57,6 +65,10 @@ export interface FeedPost {
   cover: string
   images: PostImage[]
   image_count: number
+  /** 0 = 图文帖，2 = 视频帖（老接口可能没有该字段） */
+  post_type?: number
+  /** 视频帖的封面元信息；非视频帖为 null / 缺失 */
+  video?: FeedVideo | null
 }
 
 export interface FeedImage {
@@ -70,6 +82,9 @@ export interface FeedImage {
   total: number
   width?: number | null
   height?: number | null
+  /** 非空 = 这张「封面图」属于视频帖，值是视频 id */
+  video_id?: string | null
+  post_type?: number
 }
 
 export interface FeedResponse {
@@ -100,12 +115,31 @@ export interface PostContentImage {
   height?: number | null
 }
 
-export type PostContent = PostContentText | PostContentImage
+export interface PostContentVideoBlock {
+  type: 'video'
+  url: string
+  cover?: string | null
+  width?: number | null
+  height?: number | null
+  duration?: number | null
+}
+
+export type PostContent = PostContentText | PostContentImage | PostContentVideoBlock
 
 export interface PostStats {
   likes: number
   comments: number
   views: number
+}
+
+/** 详情里的视频：url 是可直接播放的直链（mp4 或 m3u8），空串表示上游解析失败 */
+export interface PostContentVideo {
+  id?: string
+  url: string
+  cover?: string | null
+  width?: number | null
+  height?: number | null
+  duration?: number | null
 }
 
 export interface PostDetailResponse {
@@ -120,6 +154,8 @@ export interface PostDetailResponse {
   stats: PostStats
   cached: boolean
   cache: string
+  /** 视频帖才有；图文帖为 null / 缺失 */
+  video?: PostContentVideo | null
 }
 
 /** 统一错误体：{ detail, code, request_id } */

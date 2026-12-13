@@ -19,6 +19,8 @@ withDefaults(
     faved?: boolean
     meta?: string
     postUrl?: string
+    /** 视频帖封面：角标「▶ 视频」 */
+    video?: boolean
   }>(),
   {
     author: '',
@@ -30,7 +32,8 @@ withDefaults(
     mode: 'post',
     faved: false,
     meta: '',
-    postUrl: ''
+    postUrl: '',
+    video: false
   }
 )
 
@@ -80,6 +83,7 @@ function onOpen(): void {
         </button>
         <span v-if="no" class="photo-card__no">{{ no }}</span>
         <span v-if="seq" class="photo-card__seq" aria-hidden="true">{{ seq }}</span>
+        <span v-if="video" class="photo-card__video">▶ 视频</span>
         <span v-if="mode === 'fav'" class="photo-card__remove">
           <button
             class="act"

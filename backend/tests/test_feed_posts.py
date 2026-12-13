@@ -4,6 +4,15 @@ from __future__ import annotations
 
 import pytest
 
+from conftest import (
+    KURO_VIDEO_COVER,
+    KURO_VIDEO_ID,
+    KURO_VIDEO_POST_ID,
+    VOD_PLAY_URL,
+    kuro_video_detail_payload,
+    kuro_video_list_payload,
+)
+
 
 REQUIRED_FEED_KEYS = {
     "provider",
@@ -31,6 +40,9 @@ REQUIRED_POST_KEYS = {
     "cover",
     "images",
     "image_count",
+    # 视频帖支持（kuro）：普通帖固定 post_type=0 / video=None
+    "post_type",
+    "video",
 }
 
 REQUIRED_FLAT_IMAGE_KEYS = {
@@ -44,6 +56,8 @@ REQUIRED_FLAT_IMAGE_KEYS = {
     "total",
     "width",
     "height",
+    "video_id",
+    "post_type",
 }
 
 
@@ -70,6 +84,9 @@ async def test_feed_miyoushe_contract(api):
     assert post["provider"] == "miyoushe"
     assert post["post_url"] == "https://www.miyoushe.com/ys/article/80000000"
     assert post["image_count"] == 2
+    # 非库街区源：形状一致但永远 post_type=0 / video=None
+    assert post["post_type"] == 0
+    assert post["video"] is None
 
     # count=3 只截断扁平图片列表，posts 仍是整页
     assert len(body["images"]) == 3
@@ -79,6 +96,8 @@ async def test_feed_miyoushe_contract(api):
     assert image["post_id"] == "80000000"
     assert image["index"] == 1
     assert image["total"] == 2
+    assert image["video_id"] is None
+    assert image["post_type"] == 0
 
     # 第二次请求命中缓存，不再打上游
     calls = len(api.upstream.miyoushe_requests)
@@ -123,6 +142,8 @@ async def test_feed_skland_contract(api):
     assert body["has_more"] is True
     post = body["posts"][0]
     assert post["post_url"] == "https://www.skland.com/article?id=6540000"
+    assert post["post_type"] == 0
+    assert post["video"] is None
     assert post["images"][0]["width"] == 8144
     assert post["images"][0]["height"] == 5424
     # 上游收到的 gameId/cateId 是终末地的映射
@@ -144,6 +165,40 @@ async def test_feed_kuro_contract(api):
     post = body["posts"][0]
     assert post["post_url"].startswith("https://www.kurobbs.com/mc/post/")
     assert post["created_at"] == 1796000000
+
+
+async def test_feed_kuro_video_post_contract(api):
+    api.upstream.kuro_list = kuro_video_list_payload()
+    response = await api.client.get(
+        "/api/feed", params={"provider": "kuro", "game": "鸣潮", "source": "latest"}
+    )
+    assert response.status_code == 200
+    body = response.json()
+
+    video_post = body["posts"][0]
+    assert set(video_post) == REQUIRED_POST_KEYS
+    assert video_post["post_type"] == 2
+    assert video_post["video"] == {
+        "id": KURO_VIDEO_ID,
+        "cover": KURO_VIDEO_COVER,
+        "width": 720,
+        "height": 1280,
+    }
+    # 视频帖 imgContent 为空 → 封面补齐成唯一一张图，画廊里不会消失
+    assert [image["url"] for image in video_post["images"]] == [KURO_VIDEO_COVER]
+
+    normal_post = body["posts"][1]
+    assert normal_post["post_type"] == 0
+    assert normal_post["video"] is None
+
+    first = body["images"][0]
+    assert set(first) == REQUIRED_FLAT_IMAGE_KEYS
+    assert first["url"] == KURO_VIDEO_COVER
+    assert first["video_id"] == KURO_VIDEO_ID
+    assert first["post_type"] == 2
+    second = body["images"][1]
+    assert second["video_id"] is None
+    assert second["post_type"] == 0
 
 
 async def test_feed_search_keyword(api):
@@ -251,6 +306,47 @@ async def test_post_detail_kuro(api):
     assert body["stats"] == {"likes": 19054, "comments": 325, "views": 38388}
     assert body["content"][0]["type"] == "image"
     assert body["content"][1] == {"type": "text", "text": "库街区详情正文"}
+
+
+async def test_post_detail_kuro_video(api):
+    api.upstream.kuro_detail = kuro_video_detail_payload()
+    response = await api.client.get(
+        f"/api/posts/{KURO_VIDEO_POST_ID}", params={"provider": "kuro"}
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["video"] == {
+        "id": KURO_VIDEO_ID,
+        "cover": KURO_VIDEO_COVER,
+        "width": 1080,
+        "height": 1920,
+        "duration": 12,
+        "url": VOD_PLAY_URL,
+    }
+    assert body["content"][-1]["type"] == "video"
+    assert body["content"][-1]["url"] == VOD_PLAY_URL
+
+
+async def test_post_detail_kuro_video_degrades_to_empty_url(api):
+    """取播放地址失败时详情仍 200，video.url 为空串（前端回退封面 + 原帖链接）。"""
+
+    api.upstream.kuro_detail = kuro_video_detail_payload()
+    api.upstream.vod_mode = "error"
+    response = await api.client.get(
+        f"/api/posts/{KURO_VIDEO_POST_ID}", params={"provider": "kuro"}
+    )
+    assert response.status_code == 200  # 绝不能 500 / 502
+    body = response.json()
+    assert body["video"]["id"] == KURO_VIDEO_ID
+    assert body["video"]["url"] == ""
+    assert body["content"][-1] == {
+        "type": "video",
+        "url": "",
+        "cover": KURO_VIDEO_COVER,
+        "width": 720,
+        "height": 1280,
+        "duration": None,
+    }
 
 
 async def test_post_missing_is_404(api, fake_upstream):

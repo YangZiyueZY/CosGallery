@@ -51,7 +51,8 @@ function viewerItems(): ViewerItem[] {
     height: image.height ?? null,
     index: image.index,
     total: image.total,
-    crumb: gallery.crumb
+    crumb: gallery.crumb,
+    video_id: image.video_id ?? null
   }))
 }
 

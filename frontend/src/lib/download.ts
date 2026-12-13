@@ -1,6 +1,7 @@
 import { API_BASE } from '@/api/client'
 
-const EXT_RE = /\.(jpe?g|png|webp|gif|avif|bmp)$/i
+/** 已知扩展名：图片 + 视频（视频帖的 mp4 直链也会走这里下载，别被补成 .jpg） */
+const EXT_RE = /\.(jpe?g|png|webp|gif|avif|bmp|mp4|m4v|mov|webm)$/i
 const SAFE_NAME_RE = /[^\w.\u4e00-\u9fa5-]+/g
 
 /** 文件名取 URL 末段，保证带扩展名 */
@@ -60,7 +61,7 @@ export async function downloadImage(url: string, provider: string): Promise<Down
       })
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
       const blob = await response.blob()
-      if (!blob.size) throw new Error('图片内容为空')
+      if (!blob.size) throw new Error('内容为空')
       saveBlob(blob, fileName)
       return 'blob'
     } catch {
