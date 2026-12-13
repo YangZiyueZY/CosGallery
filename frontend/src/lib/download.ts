@@ -45,14 +45,22 @@ export function saveHref(href: string, fileName: string): void {
 export type DownloadMode = 'blob' | 'relay'
 
 /**
+ * 图片 CDN 不带 Access-Control-Allow-Origin 的 provider：
+ *   - skland：bbs.hycdn.cn 无 ACAO
+ *   - hoyolab：upload-os-bbs.hoyolab.com 无 ACAO（浏览器 fetch 会被 CORS 拦掉）
+ * 这些直接走中转，省掉一次必然失败的 fetch。
+ */
+const RELAY_ONLY_PROVIDERS: ReadonlySet<string> = new Set(['skland', 'hoyolab'])
+
+/**
  * 单图下载：
  *   - miyoushe / kuro 图片 CDN 带 ACAO:* → fetch → blob → a[download]
- *   - skland 图片无 ACAO → 走 ${API_BASE}/api/download?url= 直接 a 标签（服务端 attachment）
+ *   - skland / hoyolab 图片无 ACAO → 走 ${API_BASE}/api/download?url= 直接 a 标签（服务端 attachment）
  * 直连失败时自动回落到服务端中转，保证「点了就能下」。
  */
 export async function downloadImage(url: string, provider: string): Promise<DownloadMode> {
   const fileName = fileNameFromUrl(url)
-  if (provider !== 'skland') {
+  if (!RELAY_ONLY_PROVIDERS.has(provider)) {
     try {
       const response = await fetch(url, {
         mode: 'cors',

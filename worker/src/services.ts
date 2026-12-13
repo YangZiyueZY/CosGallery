@@ -36,9 +36,13 @@ let sharedLimiterKey = "";
 export function resolveProviders(env: Env, deps: AppDeps): Provider[] {
   if (deps.providers) return deps.providers;
   const token = envStr(env.SKLAND_TOKEN, "");
-  if (!sharedProviders || sharedProvidersToken !== token) {
-    sharedProviders = createProviders({ sklandToken: token });
-    sharedProvidersToken = token;
+  // X-Proxy 基址也是装配参数：改了就得重建 provider，否则 isolate 会一直用旧地址。
+  const xProxyBase = envStr(env.X_PROXY_BASE, "");
+  const xMediaBase = envStr(env.X_MEDIA_BASE, "");
+  const key = `${token}|${xProxyBase}|${xMediaBase}`;
+  if (!sharedProviders || sharedProvidersToken !== key) {
+    sharedProviders = createProviders({ sklandToken: token, xProxyBase, xMediaBase });
+    sharedProvidersToken = key;
   }
   return sharedProviders;
 }

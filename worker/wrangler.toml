@@ -53,3 +53,9 @@ IMAGE_MAX_BYTES = "20971520"
 
 # 可选：预置森空岛游客 token（不填则自动申请并缓存）
 # SKLAND_TOKEN = ""
+
+# X（Twitter）provider 统一走自建 X-Proxy（搜索/详情/媒体），Worker 不直连 x.com、不保存 X Cookie。
+# 本地开发可改成 http://127.0.0.1:8787（X-Proxy 的 wrangler dev / scripts/dev.mjs）。
+X_PROXY_BASE = "https://x.ailian.kdns.fr"
+# 浏览器加载图片/视频用的公开基址；本地开发也可指向线上，避免本地 8787 只对本机可见
+X_MEDIA_BASE = "https://x.ailian.kdns.fr"

@@ -50,7 +50,8 @@ cosgallery 公开只读 API（v{version}）。
 - 响应头：X-Request-ID、X-API-Version、X-Cache(HIT|MISS|STALE|STALE-ERROR|BYPASS)、
   X-RateLimit-Limit/Remaining/Reset（限流）。
 - 错误模型：失败统一返回 detail / code / request_id 三个字段。
-- 数据源：米游社（miyoushe）、森空岛（skland）、库街区（kuro），游戏与来源以 /api/meta 为准。
+- 数据源：米游社（miyoushe）、森空岛（skland）、库街区（kuro）、HoYoLAB（hoyolab），
+  游戏与来源以 /api/meta 为准。
 - 缓存：feed 600s、帖子 1800s、meta 86400s；过期先返回旧值并后台刷新。
 """.format(version=__version__, api_version=API_VERSION)
 

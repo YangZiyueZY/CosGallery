@@ -10,7 +10,7 @@ export function registerMetaRoutes(app: Hono<AppEnv>): void {
   app.get("/api/meta", async (c) => {
     const services = c.get("services");
     const env = c.env ?? ({} as AppEnv["Bindings"]);
-    const key = await metaCacheKey();
+    const key = await metaCacheKey(services.providers.map((provider) => provider.id).join(","));
     const result = await services.cache.load<MetaPayload>(key, services.ttl.meta, async () =>
       buildMetaPayload(services.providers, {
         app: envStr(env.APP_NAME, "Cos 画廊"),

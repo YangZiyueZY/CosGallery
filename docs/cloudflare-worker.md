@@ -14,7 +14,7 @@
 
 | 问题 | 回答 |
 |---|---|
-| 能上 Cloudflare 吗 | 能。API 是纯转发 + JSON 整形。参考实现 `worker/src` **约 3.5k 行 TS**（HTTP 路由 ~0.42k、三源适配器 ~1.25k、基础设施 ~1.1k、装配 ~0.37k），其中 ~0.38k 是内联 OpenAPI 文档 |
+| 能上 Cloudflare 吗 | 能。API 是纯转发 + JSON 整形。参考实现 `worker/src` **约 3.5k 行 TS**（HTTP 路由 ~0.42k、五源适配器 ~1.55k、基础设施 ~1.1k、装配 ~0.37k），其中 ~0.38k 是内联 OpenAPI 文档 |
 | 能直接跑现有 FastAPI 吗 | **不能**。Python Workers 是 Pyodide（CPython→WebAssembly），入口是 `fetch` handler，不是 uvicorn 的 socket 监听；`httpx` 没有原始 socket 可建连；文件系统随 isolate 销毁即丢（不能当持久 SQLite 用） |
 | 用什么落地 | **A：Hono Worker（API）+ Pages/静态站（前端）** |
 | 要数据库吗 | 不需要业务库。只有一张缓存表 `api_cache` 放 D1（可选的 L2） |
@@ -39,13 +39,15 @@
 | `GET /api/download?url=` | 1 次上游图片，`attachment` | 低 | 否（一次性） |
 | `GET /api/openapi.json` / `/api/docs.md` | 无（FastAPI 运行时生成 / Worker 内联维护） | 无 | 是（长 TTL） |
 
-上游共三家（配方与实测记录见工作区文档 REFORM-PLAN.md 附录 C/D/E）：
+上游共五家（配方与实测记录见 REFORM-PLAN.md 附录 C/D/E；X 经 X-Proxy）：
 
 | provider | 认证方式 | 图片 CDN CORS | 单图下载 |
 |---|---|---|---|
 | 米游社 | 无（公开接口） | `ACAO: *`（实测） | 前端 blob 直下 |
 | 森空岛 | 游客 token + HMAC-SHA256→MD5 签名，`pageSize<=10` | **无 ACAO**（实测） | **必须走 `/api/download` 中转** |
 | 库街区 | 随机 `devCode`（驼峰 header），无需登录 | `ACAO: *`（实测） | 前端 blob 直下 |
+| HoYoLAB | 公开社区接口；**API 国内被地区封锁**，Worker 境外边缘可直连 | **无 ACAO**（实测） | **必须走 `/api/download` 中转** |
+| X (Twitter) | 经 X-Proxy（搜索需其服务端 Cookie；cosgallery 不保存） | `ACAO: *`（X-Proxy `/media/*`） | 前端 blob 直下 |
 
 ---
 
@@ -140,7 +142,7 @@ CREATE INDEX IF NOT EXISTS idx_api_cache_expires ON api_cache (expires_at);
 
 | 方案 | 做法 | 后端改动量 | 成本 | 主要限制 | 结论 |
 |---|---|---|---|---|---|
-| **A. Hono + Pages（推荐）** | Worker 重写 API（实测 ~3.5k 行 TS，含三源适配器），前端 Vue 构建后上 Pages | 重写（无 Python） | 前端静态请求免费不限量；API 按 Workers 计费，实际 **$5/月** | Free 档 10ms CPU 很紧；需重写 + 维护 TS 版三源适配 | ✅ **采用** |
+| **A. Hono + Pages（推荐）** | Worker 重写 API（实测 ~3.8k 行 TS，含五源适配器），前端 Vue 构建后上 Pages | 重写（无 Python） | 前端静态请求免费不限量；API 按 Workers 计费，实际 **$5/月** | Free 档 10ms CPU 很紧；需重写 + 维护 TS 版五源适配 | ✅ **采用** |
 | B. Python Workers | 用 `pywrangler` 把 FastAPI 搬上去 | 大（适配层重写） | 同 Workers，但 CPU 里程更贵（Wasm） | 无 socket→httpx 改 fetch；无持久盘；`threading` 不可用；包体大、冷启动慢 | ❌ 不选（见 §2） |
 | C. Containers | Docker 跑现有 FastAPI 镜像 | 几乎为 0 | $5/月起 + vCPU/内存用量（含 375 vCPU-min、25 GiB-h/月） | 冷启动 1~3s（经验值）；需 Durable Object 承载、要镜像仓库；常驻成本高于纯 Worker | ⚠️ 备选（想"零改造"时） |
 | D. Worker 只做代理，Python 后端留 VPS | Worker 转发到自建 FastAPI | 低（保留后端） | VPS $3~5/月 + Worker 免费档 | 两处部署/两套日志/证书/续期，运维翻倍；Worker 只做代理价值低 | ⚠️ 迁移期过渡可用 |
@@ -149,7 +151,7 @@ CREATE INDEX IF NOT EXISTS idx_api_cache_expires ON api_cache (expires_at);
 ### 4.1 为什么 A 的"改动量很小"
 
 - 接口形状已被 [API-CONTRACT.md](./API-CONTRACT.md) 冻死：5 个 GET + 2 个文档接口，无写操作。
-- 三源适配器在两端是**同构**的：`worker/src/providers/{base,miyoushe,skland,kuro}.ts` 对应后端 `providers/*.py`，字段名、白名单、TTL 全部照抄契约。
+- 五源适配器在两端是**同构**的：`worker/src/providers/{base,miyoushe,skland,kuro,hoyolab,x}.ts` 对应后端 `providers/*.py`，字段名、白名单、TTL 全部照抄契约。
 - 图片不经过 Worker（除森空岛下载），因此**没有大流量、没有存储、没有带宽成本**。
 
 ### 4.2 成本估算【估算】
@@ -432,7 +434,7 @@ pnpm exec wrangler rollback      # 回滚到上一版本
 
 ## 8. 结论与建议
 
-1. **选 A**：Hono API Worker + Pages 静态站。理由：接口面无写操作、无 DB、无磁盘、无定时任务；TS 重写实测 ~3.5k 行（大部分是三源协议差异）；图片流量不计费；$5/月封顶。
+1. **选 A**：Hono API Worker + Pages 静态站。理由：接口面无写操作、无 DB、无磁盘、无定时任务；TS 重写实测 ~3.8k 行（大部分是五源协议差异）；图片流量不计费；$5/月封顶。
 2. **不要选 B**：Python Workers 的 Pyodide 运行时决定了"迁移 = 重写"，而重写用 TS 更便宜、CPU 更低。
 3. **保留 C 作为兜底**：若某天必须跑"原版 Python 逻辑"（例如新增复杂图像处理），可用 Containers 起现成镜像，Worker 做路由。
 4. **上线前必做**：D1 迁移、CORS 白名单、限流规则、`/api/health` 探针、`wrangler tail` 观察 1102。
@@ -452,7 +454,7 @@ pnpm exec wrangler rollback      # 回滚到上一版本
 | D1 限额 / 价格 | <https://developers.cloudflare.com/d1/platform/limits/>、<https://developers.cloudflare.com/d1/platform/pricing/> |
 | Pages 限额 | <https://developers.cloudflare.com/pages/platform/limits/>（2026-11-28） |
 | Containers 价格 | <https://developers.cloudflare.com/containers/pricing/>（2026-11） |
-| 三源可用性 / 图片 CORS | 工作区文档 REFORM-PLAN.md 附录 C/D/E（已实测；该文档在仓库外） |
+| 五源可用性 / 图片 CORS | 工作区文档 REFORM-PLAN.md 附录 C/D/E（已实测；该文档在仓库外） |
 | 米游社接口无 ACAO | 同上（实测：`bbs-api` 响应无 `access-control-allow-origin`） |
 
 **本机实测命令**（用于确认环境与路径，不是部署验证）：

@@ -54,7 +54,10 @@ ERROR_RESPONSES: Final[dict[int | str, dict[str, Any]]] = {
     404: {"model": ErrorResponse, "description": "资源不存在"},
     429: {"model": ErrorResponse, "description": "触发限流（带 Retry-After 与 X-RateLimit-*）"},
     500: {"model": ErrorResponse, "description": "服务器内部错误"},
-    502: {"model": ErrorResponse, "description": "上游（米游社 / 森空岛 / 库街区）请求失败"},
+    502: {
+        "model": ErrorResponse,
+        "description": "上游（米游社 / 森空岛 / 库街区 / HoYoLAB / X-Proxy）请求失败",
+    },
     503: {"model": ErrorResponse, "description": "上游连续失败，正在降级"},
 }
 
@@ -75,7 +78,7 @@ class ApiError(HTTPException):
 
 
 class UpstreamError(RuntimeError):
-    """上游（三个数据源）请求失败；路由层映射为 502 upstream_error。"""
+    """上游（各数据源）请求失败；路由层映射为 502 upstream_error。"""
 
     def __init__(self, detail: str = "上游请求失败，请稍后重试", *, status: int = 502) -> None:
         super().__init__(detail)

@@ -16,6 +16,10 @@ export interface Env {
   IMAGE_MAX_BYTES?: string;
   /** 可选的森空岛预置游客 token。 */
   SKLAND_TOKEN?: string;
+  /** X-Proxy API 基址（搜索/详情）；未配置时 X provider 请求报错。 */
+  X_PROXY_BASE?: string;
+  /** X 媒体（图片/视频）基址；为空时跟随 X_PROXY_BASE。 */
+  X_MEDIA_BASE?: string;
   /** 静态资源绑定（wrangler.toml 的 [assets]），用于 SPA 深链接回退。 */
   ASSETS?: Fetcher;
 }

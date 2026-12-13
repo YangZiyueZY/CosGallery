@@ -1,9 +1,18 @@
 /**
  * Provider 协议（三源统一抽象）。
- * kind/source 在协议层归一化为 latest | hot | daily | weekly | monthly | curated | search。
+ * kind/source 在协议层归一化为 latest | hot | daily | weekly | monthly | curated | search | topic | cos。
  */
 
-export type SourceId = "hot" | "latest" | "daily" | "weekly" | "monthly" | "curated" | "search";
+export type SourceId =
+  | "hot"
+  | "latest"
+  | "daily"
+  | "weekly"
+  | "monthly"
+  | "curated"
+  | "search"
+  | "topic"
+  | "cos";
 
 export const SOURCE_LABELS: Record<SourceId, string> = {
   hot: "热门",
@@ -12,7 +21,10 @@ export const SOURCE_LABELS: Record<SourceId, string> = {
   weekly: "周榜",
   monthly: "月榜",
   curated: "精品",
-  search: "搜索"
+  search: "搜索",
+  // HoYoLAB：话题精选（Cos 话题）与固定关键词 Cos 搜索
+  topic: "Cos 话题",
+  cos: "Cos 搜索"
 };
 
 export function sourceLabel(id: string): string {

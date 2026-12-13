@@ -26,15 +26,28 @@ async def test_meta_shape(api):
     assert body["limits"] == {"max_count": 500, "default_count": None}
 
     providers = {item["id"]: item for item in body["providers"]}
-    assert list(providers) == ["miyoushe", "skland", "kuro"]
+    assert list(providers) == ["miyoushe", "skland", "kuro", "hoyolab", "x"]
     assert providers["miyoushe"]["name"] == "米游社"
     assert providers["skland"]["name"] == "森空岛"
     assert providers["kuro"]["name"] == "库街区"
+    assert providers["hoyolab"]["name"] == "HoYoLAB"
+    assert providers["x"]["name"] == "X (Twitter)"
 
     miyoushe_games = [game["id"] for game in providers["miyoushe"]["games"]]
     assert miyoushe_games == ["原神", "崩坏3", "星穹铁道", "大别野", "绝区零"]
     assert [game["id"] for game in providers["skland"]["games"]] == ["明日方舟", "终末地"]
     assert [game["id"] for game in providers["kuro"]["games"]] == ["鸣潮"]
+    assert [game["id"] for game in providers["x"]["games"]] == [
+        "原神",
+        "绝区零",
+        "星穹铁道",
+        "鸣潮",
+        "终末地",
+        "异环",
+        "蔚蓝档案",
+        "明日方舟",
+        "cosplay",
+    ]
 
     genshin = providers["miyoushe"]["games"][0]
     assert genshin["name"] == "原神"
@@ -46,9 +59,12 @@ async def test_meta_shape(api):
     # 各游戏只暴露自己支持的 source：原神没有精品
     bh3 = providers["miyoushe"]["games"][1]
     assert "curated" in [source["id"] for source in bh3["sources"]]
-    # 森空岛 / 库街区只有热门 + 最新
+    # 森空岛 / 库街区 / X 只有热门 + 最新（hot 是默认来源）
     skland_sources = providers["skland"]["games"][0]["sources"]
     assert [source["id"] for source in skland_sources] == ["hot", "latest"]
+    x_sources = providers["x"]["games"][-1]["sources"]
+    assert [source["id"] for source in x_sources] == ["hot", "latest"]
+    assert [source["label"] for source in x_sources] == ["热门", "最新"]
 
 
 async def test_standard_headers(api):

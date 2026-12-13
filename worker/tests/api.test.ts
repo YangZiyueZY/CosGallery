@@ -6,6 +6,7 @@ import { MemoryCache } from "../src/lib/cache";
 import { TokenBucketLimiter } from "../src/lib/ratelimit";
 import { MemoryStringCache } from "../src/lib/stringcache";
 import { createProviders } from "../src/providers/catalog";
+import { XProvider } from "../src/providers/x";
 import type { FetchLike } from "../src/providers/base";
 import type { Env } from "../src/env";
 
@@ -96,6 +97,33 @@ function miyousheFetcher(overrides: { feed?: () => Response; detail?: () => Resp
   };
 }
 
+/** HoYoLAB 话题列表样本（线上实测形状）。 */
+const HOYOLAB_TOPIC_SAMPLE = {
+  retcode: 0,
+  message: "OK",
+  data: {
+    list: [
+      {
+        post: { post_id: "47065045", subject: "Cos 合集", game_id: 2, view_type: 2, created_at: 1791849283 },
+        user: { nickname: "旅行者" },
+        image_list: [{ url: "https://upload-os-bbs.hoyolab.com/a.webp", width: 2268, height: 3024 }]
+      }
+    ],
+    last_id: "4711",
+    is_last: false
+  }
+};
+
+function hoyolabFetcher(): FetchLike {
+  return async (input) => {
+    const url = new URL(input);
+    if (url.hostname === "bbs-api-os.hoyolab.com" && url.pathname.endsWith("/topic/post/new")) {
+      return json(HOYOLAB_TOPIC_SAMPLE);
+    }
+    throw new Error(`未预期的上游请求：${input}`);
+  };
+}
+
 function buildApp(overrides: Partial<AppDeps> & { limiterLimit?: number; fetcher?: FetchLike } = {}) {
   const { limiterLimit, fetcher, ...deps } = overrides;
   const store = (deps.store as MemoryCache | undefined) ?? new MemoryCache();
@@ -165,7 +193,7 @@ describe("通用响应头与错误模型", () => {
 });
 
 describe("/api/meta", () => {
-  it("暴露三源、游戏与来源，并做缓存", async () => {
+  it("暴露五源、游戏与来源，并做缓存", async () => {
     const { app } = buildApp();
     const first = await get(app, "/api/meta");
     expect(first.status).toBe(200);
@@ -179,7 +207,13 @@ describe("/api/meta", () => {
     };
     expect(meta.app).toBe("Cos 画廊");
     expect(meta.limits).toEqual({ max_count: 500, default_count: null });
-    expect(meta.providers.map((provider) => provider.id)).toEqual(["miyoushe", "skland", "kuro"]);
+    expect(meta.providers.map((provider) => provider.id)).toEqual([
+      "miyoushe",
+      "skland",
+      "kuro",
+      "hoyolab",
+      "x"
+    ]);
 
     const miyoushe = meta.providers[0]!;
     expect(miyoushe.games.map((game) => game.id)).toEqual(["原神", "崩坏3", "星穹铁道", "大别野", "绝区零"]);
@@ -198,6 +232,32 @@ describe("/api/meta", () => {
       expect(game.sources.map((source) => source.id)).toEqual(["hot", "latest"]);
     }
     expect(meta.providers[2]!.games.map((game) => game.id)).toEqual(["鸣潮"]);
+    // HoYoLAB：原神 / 绝区零 / 星穹铁道；绝区零没有 cos 话题，只有 cos 搜索 + 搜索
+    expect(meta.providers[3]!.id).toBe("hoyolab");
+    expect(meta.providers[3]!.name).toBe("HoYoLAB");
+    expect(meta.providers[3]!.games.map((game) => game.id)).toEqual(["原神", "绝区零", "星穹铁道"]);
+    expect(meta.providers[3]!.games[0]!.sources.map((source) => source.id)).toEqual(["topic", "cos", "search"]);
+    expect(meta.providers[3]!.games[1]!.sources.map((source) => source.id)).toEqual(["cos", "search"]);
+    expect(meta.providers[3]!.games[2]!.sources.map((source) => source.id)).toEqual(["topic", "cos", "search"]);
+
+    // X（Twitter）：9 个分区（8 款游戏 + cosplay 综合），每个分区固定 [热门, 最新]
+    expect(meta.providers[4]!.id).toBe("x");
+    expect(meta.providers[4]!.name).toBe("X (Twitter)");
+    expect(meta.providers[4]!.games.map((game) => game.id)).toEqual([
+      "原神",
+      "绝区零",
+      "星穹铁道",
+      "鸣潮",
+      "终末地",
+      "异环",
+      "蔚蓝档案",
+      "明日方舟",
+      "cosplay"
+    ]);
+    for (const game of meta.providers[4]!.games) {
+      expect(game.sources.map((source) => source.id)).toEqual(["hot", "latest"]);
+      expect(game.sources.map((source) => source.label)).toEqual(["热门", "最新"]);
+    }
 
     const second = await get(app, "/api/meta");
     expect(second.headers.get("X-Cache")).toBe("HIT");
@@ -309,6 +369,70 @@ describe("/api/feed", () => {
       lastStatus = (await get(app, "/api/feed?cursor=" + i)).status;
     }
     expect(lastStatus).toBe(503);
+  });
+
+  it("hoyolab 话题源贯通：next_cursor 为 topicIndex:lastId，扁平图带视频字段", async () => {
+    const { app } = buildApp({ fetcher: hoyolabFetcher() });
+    const response = await get(app, "/api/feed?provider=hoyolab&game=%E5%8E%9F%E7%A5%9E&source=topic");
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      provider: "hoyolab",
+      game: "原神",
+      source: "topic",
+      next_cursor: "0:4711",
+      has_more: true
+    });
+    const images = body.images as {
+      url: string;
+      provider: string;
+      post_url: string;
+      video_id: string | null;
+      post_type: number;
+    }[];
+    expect(images[0]).toMatchObject({
+      url: "https://upload-os-bbs.hoyolab.com/a.webp",
+      provider: "hoyolab",
+      post_url: "https://www.hoyolab.com/article/47065045",
+      video_id: null,
+      post_type: 0
+    });
+
+    // 绝区零没有 Cos 话题来源 → 400
+    const rejected = await get(
+      app,
+      "/api/feed?provider=hoyolab&game=%E7%BB%9D%E5%8C%BA%E9%9B%B6&source=topic"
+    );
+    expect(rejected.status).toBe(400);
+  });
+
+  it("x provider：428 字符的长复合游标不会被参数校验拒绝", async () => {
+    const longCursor = "A".repeat(428);
+    const app = createApp({
+      providers: [new XProvider({ base: "https://x-proxy.example.com" })],
+      store: new MemoryCache(),
+      now: () => NOW_MS,
+      limiter: new TokenBucketLimiter({ limit: 1000, windowSeconds: 60 }, () => NOW_MS),
+      fetcher: async (input) => {
+        const url = new URL(input);
+        if (url.hostname === "x-proxy.example.com") {
+          return json({ query: "#cosplay #原神", product: "Top", tweets: [], cursor: longCursor, source: "graphql" });
+        }
+        throw new Error("未预期的上游请求：" + input);
+      }
+    });
+    const cursor = encodeURIComponent("0|" + longCursor);
+    const response = await app.request(
+      "/api/feed?provider=x&game=%E5%8E%9F%E7%A5%9E&source=hot&cursor=" + cursor,
+      undefined,
+      ENV
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(body.provider).toBe("x");
+    expect(body.game).toBe("原神");
+    expect(body.next_cursor).toBe("0|" + longCursor);
+    expect((body.next_cursor as string).length).toBeGreaterThan(128);
   });
 });
 

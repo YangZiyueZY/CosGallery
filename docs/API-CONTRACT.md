@@ -36,11 +36,15 @@
 | `miyoushe` | 米游社 | `原神` `崩坏3` `星穹铁道` `大别野` `绝区零` | 公开接口 |
 | `skland` | 森空岛 | `明日方舟` `终末地` | 游客 token + HMAC 签名，`pageSize<=10` |
 | `kuro` | 库街区 | `鸣潮` | 随机 devCode，无需登录 |
+| `hoyolab` | HoYoLAB | `原神` `绝区零` `星穹铁道` | 公开社区接口；**API 国内需代理**（`COS_HOYOLAB_PROXY`），图片 CDN 可直连 |
+| `x` | X (Twitter) | `原神` `绝区零` `星穹铁道` `鸣潮` `终末地` `异环` `蔚蓝档案` `明日方舟` `cosplay` | 经 **X-Proxy** 只读代理（`COS_X_PROXY_BASE` / Worker `X_PROXY_BASE`）；搜索需 X-Proxy 侧 Cookie，cosgallery 不保存账号 |
 
 ### source（榜单/排序）统一 id
-`hot`（热门/推荐）· `latest`（最新）· `daily` `weekly` `monthly`（米游社榜单）· `curated`（精品）· `search`（搜索，需 `keyword`）
+`hot`（热门/推荐）· `latest`（最新）· `daily` `weekly` `monthly`（米游社榜单）· `curated`（精品）· `search`（搜索，需 `keyword`）· `topic`（话题精选，HoYoLAB）· `cos`（Cos 关键词搜索，HoYoLAB）· X 的 `hot` = 上游 `Top`、`latest` = 上游 `Latest`
 
 > 各游戏**只暴露自己支持的 source**，由 `/api/meta` 决定；前端不得硬编码。
+
+> X（Twitter）的媒体不直连 `pbs.twimg.com` / `video.twimg.com`，而是由 X-Proxy 的 `/media/*` 提供直链（带 `ACAO:*`、支持 Range）。`images[].url` / video `url` 可能是 X-Proxy 域名；客户端按普通 https 图片/视频处理即可。媒体基址可用 `COS_X_MEDIA_BASE` / `X_MEDIA_BASE` 单独配置（本地开发可让 API 走 8787、媒体走线上）。
 
 ## 4. 接口
 
@@ -125,7 +129,7 @@
 - 响应：`Cache-Control: public, max-age=86400`。
 
 ### 4.6 `GET /api/download?url=<encoded>`
-同白名单校验，返回 `Content-Disposition: attachment`，供无 CORS 的源（森空岛）下载。
+同白名单校验，返回 `Content-Disposition: attachment`，供无 CORS 的源（森空岛 / HoYoLAB）下载。
 上限 20 MB。
 
 ### 4.7 文档
@@ -145,5 +149,8 @@
 | miyoushe | `upload-bbs.miyoushe.com` `upload-bbs.mihoyo.com` `*.miyoushe.com` `*.mihoyo.com` |
 | skland | `bbs.hycdn.cn` `*.hycdn.cn` `assets.skland.com` |
 | kuro | `prod-alicdn-community.kurobbs.com` `*.kurobbs.com` |
+| hoyolab | `upload-os-bbs.hoyolab.com` `*.hoyolab.com` |
 
-各源图片 CORS 实测：米游社 `*`、库街区 `*`、森空岛**无**（故森空岛下载走 `/api/download`）。
+> X 的媒体不走 `/api/image` 白名单（X-Proxy 已是图片代理），由浏览器直连 X-Proxy；前端对 provider=`x` 忽略“图片来源=中转”设置。
+
+各源图片 CORS 实测：米游社 `*`、库街区 `*`、森空岛**无**、HoYoLAB**无**（故森空岛 / HoYoLAB 下载走 `/api/download`）。

@@ -8,6 +8,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
 import { useViewerStore } from '@/stores/viewer'
 import { downloadImage } from '@/lib/download'
+import { imageModeFor } from '@/lib/thumb'
 
 const viewer = useViewerStore()
 const settings = useSettingsStore()
@@ -414,7 +415,9 @@ onBeforeUnmount(() => {
 })
 
 const item = computed(() => viewer.current)
-const imgSrc = computed(() => (item.value ? imageUrl(item.value.url, settings.imageMode) : ''))
+const imgSrc = computed(() =>
+  item.value ? imageUrl(item.value.url, imageModeFor(item.value.provider, settings.imageMode)) : ''
+)
 const faved = computed(() => (item.value ? favorites.has(item.value.url) : false))
 /** 视频帖的封面帧：feed 里 video_id 非空（老接口没有该字段 → 一律按图片处理） */
 const isVideo = computed(() => Boolean(item.value?.video_id))

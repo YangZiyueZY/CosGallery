@@ -3,11 +3,13 @@ import { computed } from 'vue'
 import type { PostGroup } from '@/stores/gallery'
 import { pad2, relTime } from '@/lib/format'
 import { thumbUrl } from '@/api/client'
+import { imageModeFor } from '@/lib/thumb'
 import PhotoCard from './PhotoCard.vue'
 
 const props = defineProps<{
   group: PostGroup
   index: number
+  /** 设置里的图片偏好；X 的媒体是 X-Proxy 地址，组件内按 group.provider 强制 direct */
   imageMode: 'direct' | 'proxy'
   favedKeys: Set<string>
 }>()
@@ -77,7 +79,7 @@ function seqLabel(position: number): string {
       <PhotoCard
         v-for="(image, position) in group.images"
         :key="image.url"
-        :src="thumbUrl(image.url, imageMode)"
+        :src="thumbUrl(image.url, imageModeFor(group.provider, imageMode))"
         :title="group.title"
         :post-url="group.post_url"
         :seq="seqLabel(position + 1)"

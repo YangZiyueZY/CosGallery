@@ -2,9 +2,11 @@
 
 import { CacheApiStringCache, LayeredStringCache, MemoryStringCache, type StringCache } from "../lib/stringcache";
 import type { FeedPage, GameDescriptor, PostDetail, Provider, ProviderContext } from "./base";
+import { HoyolabProvider } from "./hoyolab";
 import { KuroProvider } from "./kuro";
 import { MiyousheProvider } from "./miyoushe";
 import { SklandProvider } from "./skland";
+import { XProvider } from "./x";
 
 export const MAX_COUNT = 500;
 
@@ -13,6 +15,10 @@ export interface ProviderOptions {
   stringCache?: StringCache;
   /** 森空岛预置 token（env SKLAND_TOKEN）。 */
   sklandToken?: string;
+  /** X-Proxy 基址（env X_PROXY_BASE）；为空时 X provider 请求抛错，但 meta 里仍然列出。 */
+  xProxyBase?: string;
+  /** X 媒体基址（env X_MEDIA_BASE）；为空时跟随 xProxyBase。 */
+  xMediaBase?: string;
 }
 
 export function createProviders(options: ProviderOptions = {}): Provider[] {
@@ -20,7 +26,9 @@ export function createProviders(options: ProviderOptions = {}): Provider[] {
   return [
     new MiyousheProvider(),
     new SklandProvider({ store: cache, seedToken: options.sklandToken ?? "" }),
-    new KuroProvider({ store: cache })
+    new KuroProvider({ store: cache }),
+    new HoyolabProvider(),
+    new XProvider({ base: options.xProxyBase ?? "", mediaBase: options.xMediaBase ?? "" })
   ];
 }
 

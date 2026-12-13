@@ -16,8 +16,9 @@ MAX_COUNT: Final[int] = 500
 #: 图片代理地址最大长度（SSRF 加固）
 MAX_URL_LENGTH: Final[int] = 2048
 
-#: 翻页游标最大长度（防御异常超长参数）
-MAX_CURSOR_LENGTH: Final[int] = 128
+#: 翻页游标最大长度（防御异常超长参数；X 的 GraphQL cursor 实测 428 字符，
+#: 复合游标 "{queryPoolIndex}|{X cursor}" 会更长，所以留到 2048）
+MAX_CURSOR_LENGTH: Final[int] = 2048
 
 #: /api/download 单文件体积上限：20 MB
 DOWNLOAD_MAX_BYTES: Final[int] = 20 * 1024 * 1024
@@ -40,9 +41,13 @@ IMAGE_WHITELIST: Final[dict[str, tuple[frozenset[str], tuple[str, ...]]]] = {
         frozenset({"prod-alicdn-community.kurobbs.com"}),
         (".kurobbs.com",),
     ),
+    "hoyolab": (
+        frozenset({"upload-os-bbs.hoyolab.com"}),
+        (".hoyolab.com",),
+    ),
 }
 
-#: 上游请求默认 UA（三源通用；森空岛/库街区对空 UA 更敏感）
+#: 上游请求默认 UA（各源通用；森空岛/库街区/HoYoLAB 对空 UA 更敏感）
 DEFAULT_USER_AGENT: Final[str] = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"

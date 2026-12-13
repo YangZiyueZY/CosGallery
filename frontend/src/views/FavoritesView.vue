@@ -198,7 +198,7 @@ onMounted(async () => {
       <PhotoCard
         v-for="(item, index) in favorites.items"
         :key="item.key"
-        :src="favorites.displayUrl(item.url, settings.imageMode)"
+        :src="favorites.displayUrl(item.url, item.provider, settings.imageMode)"
         :title="item.title"
         :author="item.author"
         :provider="item.provider"

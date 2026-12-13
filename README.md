@@ -1,12 +1,12 @@
 # Cos 画廊 · CosGallery
 
-> 一个**公开、只读、无账号**的 Cos 作品浏览站：聚合 **米游社 / 森空岛 / 库街区** 三家社区，覆盖 **8 款游戏**，浏览器打开就能看、能收藏、能单图下载。
+> 一个**公开、只读、无账号**的 Cos 作品浏览站：聚合 **米游社 / 森空岛 / 库街区 / HoYoLAB / X (Twitter)** 五家社区，覆盖 **8 款游戏 + Cosplay 综合**，浏览器打开就能看、能收藏、能单图下载。
 
 [![API](https://img.shields.io/badge/API-v1-2f6f5e?style=flat-square)](docs/API-CONTRACT.md)
 [![License](https://img.shields.io/badge/license-MIT-2f6f5e?style=flat-square)](LICENSE)
 [![Vue](https://img.shields.io/badge/Vue-3-2f6f5e?style=flat-square)](frontend)
 [![Cloudflare Workers](https://img.shields.io/badge/Workers-Hono-f38020?style=flat-square)](worker)
-[![Tests](https://img.shields.io/badge/tests-100%20%2B%2091%20%2B%2047-2f6f5e?style=flat-square)](#-测试)
+[![Tests](https://img.shields.io/badge/tests-216%20%2B%20165%20%2B%2047-2f6f5e?style=flat-square)](#-测试)
 
 **在线体验**：**<https://cos.ailian.kdns.fr>**
 
@@ -47,8 +47,8 @@
 
 ### 浏览
 
-- **三源八游**：米游社（原神 / 崩坏3 / 星穹铁道 / 大别野 / 绝区零）、森空岛（明日方舟 / 终末地）、库街区（鸣潮）。
-- **来源按游戏自适应**：热门 / 最新 / 日榜 / 周榜 / 月榜 / 精品 / 搜索。每款游戏只显示它真正支持的来源，由 `/api/meta` 决定，前端不硬编码。
+- **五源**：米游社（原神 / 崩坏3 / 星穹铁道 / 大别野 / 绝区零）、森空岛（明日方舟 / 终末地）、库街区（鸣潮）、HoYoLAB（原神 / 绝区零 / 星穹铁道）、X（原神 / 绝区零 / 星穹铁道 / 鸣潮 / 终末地 / 异环 / 蔚蓝档案 / 明日方舟 / Cosplay 综合）。
+- **来源按游戏自适应**：热门 / 最新 / 日榜 / 周榜 / 月榜 / 精品 / 搜索 / Cos 话题 / Cos 搜索。每款游戏只显示它真正支持的来源，由 `/api/meta` 决定，前端不硬编码。
 - **行优先网格**：相邻帖子左右并排；≥1200px 三列、≥640px 两列、手机上仍保持两列。
 - **灯箱**：原图查看、方向键切换、Esc 关闭、原帖入口。
 
@@ -73,10 +73,16 @@
 | `miyoushe` | 米游社 | 原神、崩坏3、星穹铁道、大别野、绝区零 | 公开接口 | `*` | 前端直下 |
 | `skland` | 森空岛 | 明日方舟、终末地 | 游客 token + HMAC 签名 | **无** | `/api/download` 中转 |
 | `kuro` | 库街区 | 鸣潮 | 随机 `devCode` | `*` | 前端直下 |
+| `hoyolab` | HoYoLAB | 原神、绝区零、星穹铁道 | 公开接口（API 国内需代理） | **无** | `/api/download` 中转 |
+| `x` | X (Twitter) | 原神、绝区零、星穹铁道、鸣潮、终末地、异环、蔚蓝档案、明日方舟、Cosplay 综合 | 经 X-Proxy（服务端 X Cookie，cosgallery 不保存） | `*`（X-Proxy 媒体） | 前端直下 |
 
-来源统一 id：`hot` / `latest` / `daily` / `weekly` / `monthly` / `curated` / `search`。**实际支持哪些以 `/api/meta` 为准。**
+来源统一 id：`hot` / `latest` / `daily` / `weekly` / `monthly` / `curated` / `search` / `topic` / `cos`。**实际支持哪些以 `/api/meta` 为准。** X 的 `hot` = 上游 `Top`、`latest` = 上游 `Latest`。
 
-> 三家都**不需要登录**：森空岛走匿名 token 接口拿签名密钥，库街区的 `devCode` 由客户端随机生成即可。
+> 五家都**不需要用户登录**：森空岛走匿名 token 接口拿签名密钥，库街区的 `devCode` 由客户端随机生成即可，HoYoLAB 走公开社区接口；X 的搜索由独立的 X-Proxy 用服务端 Cookie 代理，cosgallery 不保存任何 X 账号信息。
+
+> HoYoLAB 的 API（`bbs-api-os.hoyolab.com`）在国内无法直连，后端需配置代理：`COS_HOYOLAB_PROXY=http://127.0.0.1:7897`（未设置时回退 `COS_PROXY`）。图片 CDN `upload-os-bbs.hoyolab.com` 国内可直连。Cloudflare Worker 跑在境外边缘，不需要代理。
+
+> X 的 API 与图片 CDN 在国内都无法直连，统一由 **X-Proxy**（独立项目，Cloudflare Worker 或本地 dev server）代理：后端配 `COS_X_PROXY_BASE`、Worker 配 `X_PROXY_BASE`。X-Proxy 的搜索依赖登录 Cookie，只读用途；Cookie 失效时 X 源会返回 502，不影响其他源。
 
 ---
 
@@ -90,7 +96,7 @@
    │  ├─ 缓存：Cache API + D1          └─ 缓存：SQLite
    │  └─ 限流：per-IP 令牌桶
    ▼
-上游社区接口（米游社 / 森空岛 / 库街区）
+上游社区接口（米游社 / 森空岛 / 库街区 / HoYoLAB / X-Proxy）
    │
    └── 图片：浏览器直连 CDN（不经过任何后端）
 ```
@@ -120,16 +126,28 @@ cosgallery/
 ### 本地跑起来
 
 ```bash
+# ⓪ X 源需要先跑 X-Proxy（独立项目；内部走 127.0.0.1:7897）
+cd ../X-Proxy
+npm install
+npm run dev            # http://127.0.0.1:8787
+
 # ① 后端 API → http://127.0.0.1:8973
-cd backend
+cd ../cosgallery/backend
 python3 -m pip install -r requirements.txt
+# HoYoLAB / X 都需要代理链路：HoYoLAB 直连代理，X 走 X-Proxy
+COS_HOYOLAB_PROXY=http://127.0.0.1:7897 \
+COS_X_PROXY_BASE=http://127.0.0.1:8787 \
+COS_X_MEDIA_BASE=https://x.ailian.kdns.fr \
 python3 -m cosgallery --host 127.0.0.1 --port 8973
 
 # ② 前端 → http://127.0.0.1:5173（/api 自动代理到 8973）
-cd frontend
+cd ../frontend
 pnpm install
 pnpm dev
 ```
+
+> 不跑 X-Proxy 时其余四源正常，X 源会返回 502；X-Proxy 的 Cookie 配置见其 README。
+> 本地 API 走 8787，但 **图片/视频默认仍从线上 `x.ailian.kdns.fr` 加载**（`COS_X_MEDIA_BASE`），避免把本地 8787 地址带进浏览器；全本地联调可把它设成 8787。
 
 验证：
 
@@ -203,9 +221,9 @@ curl -s "https://<你的域名>/api/feed?provider=skland&game=%E7%BB%88%E6%9C%AB
 
 | 命令 | 覆盖 |
 |---|---|
-| `cd backend && python3 -m pytest -q` | 100 项：契约、三源解析、缓存 SWR、限流、SSRF 白名单 |
+| `cd backend && python3 -m pytest -q` | 216 项：契约、五源解析、缓存 SWR、限流、SSRF 白名单 |
 | `cd frontend && pnpm typecheck && pnpm build` | 类型检查 + 构建 |
-| `cd frontend && node tests/ui_check.mjs --base http://127.0.0.1:4173` | 47 项 CDP 断言：导航定身、无横向溢出、相邻帖子并排、灯箱、收藏 IndexedDB、设置持久化、三源出图、下载 |
+| `cd frontend && node tests/ui_check.mjs --base http://127.0.0.1:4173` | 47 项 CDP 断言：导航定身、无横向溢出、相邻帖子并排、灯箱、收藏 IndexedDB、设置持久化、五源出图、下载 |
 | `cd worker && pnpm typecheck && pnpm test` | 91 项：路由、缓存、限流、图片校验、签名向量 |
 | `cd worker && LIVE=1 pnpm exec vitest run tests/live.manual.test.ts` | 4 项真实上游联调（默认跳过） |
 
@@ -214,7 +232,7 @@ curl -s "https://<你的域名>/api/feed?provider=skland&game=%E7%BB%88%E6%9C%AB
 ## ❓ 常见问题
 
 **为什么森空岛的图不能像米游社那样直接下载？**
-图片 CDN `bbs.hycdn.cn` 不返回 `Access-Control-Allow-Origin`。浏览器能显示（`<img>` 跨域不需要 CORS），但 JS 读不到字节，所以森空岛下载必须经 `/api/download` 中转。
+图片 CDN `bbs.hycdn.cn` 与 `upload-os-bbs.hoyolab.com` 都不返回 `Access-Control-Allow-Origin`。浏览器能显示（`<img>` 跨域不需要 CORS），但 JS 读不到字节，所以森空岛与 HoYoLAB 下载必须经 `/api/download` 中转。
 
 **收藏会同步吗？**
 不会。没有账号，收藏存在浏览器 IndexedDB，清缓存或换设备就没了——这是"公开只读、零账号"的取舍。设置页支持导出/导入 JSON 做迁移。
@@ -244,5 +262,5 @@ curl -s "https://<你的域名>/api/feed?provider=skland&game=%E7%BB%88%E6%9C%AB
 ## 致谢与许可
 
 - 由 [nonebot-plugin-genshin-cos](https://github.com/Cvandia/nonebot-plugin-genshin-cos) 重构而来，感谢原作者与贡献者。
-- 数据来源：米游社、森空岛、库街区社区。所有图片与内容版权归原作者，本站仅展示直链与原帖入口。
+- 数据来源：米游社、森空岛、库街区、HoYoLAB 社区。所有图片与内容版权归原作者，本站仅展示直链与原帖入口。
 - [MIT License](LICENSE)

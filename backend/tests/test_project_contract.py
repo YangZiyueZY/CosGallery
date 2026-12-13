@@ -25,7 +25,7 @@ def test_factory_builds_standalone_app(tmp_path):
     assert app.title.startswith("Cos 画廊")
     assert app.state.ctx is not None
     assert hasattr(app.state.ctx, "providers")
-    assert set(app.state.ctx.providers) == {"miyoushe", "skland", "kuro"}
+    assert set(app.state.ctx.providers) == {"miyoushe", "skland", "kuro", "hoyolab", "x"}
 
 
 @pytest.mark.parametrize("module", ["cosgallery.client", "cosgallery.db"])

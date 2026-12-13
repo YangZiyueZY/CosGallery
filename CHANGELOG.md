@@ -1,5 +1,23 @@
 # 更新记录
 
+## 未发布 — 2026-12 · HoYoLAB / X / 视频帖 / 播放器
+
+### 新增
+
+- **HoYoLAB 数据源**（`hoyolab`）：原神 / 绝区零 / 星穹铁道；来源 `topic`（Cos 话题）/ `cos`（固定关键词）/ `search`，支持话题聚合与 `page_num` 分页。
+- **X (Twitter) 数据源**（`x`）：原神 / 绝区零 / 星穹铁道 / 鸣潮 / 终末地 / 异环 / 蔚蓝档案 / 明日方舟 + Cosplay 综合；`hot`（Top）/ `latest`（Latest），多近义/话题查询轮换，服务端按 cos 词 + 游戏别名过滤；图片与视频（mp4）均支持，媒体经 X-Proxy 直连。
+- **库街区视频帖**：列表用封面补图，详情经 `refreshPlayCode` + 阿里云 VOD 换 mp4/HLS 直链；HLS 用 hls.js 懒加载播放。
+- **自绘视频播放器**：灯箱内进度、时间码、音量、全屏、键盘快捷键、控件自动隐藏，不再使用浏览器默认控件。
+- **meta 缓存键带 provider 列表**：新增/下线数据源不会再被旧 meta 缓存挡住。
+
+### 说明
+
+- HoYoLAB API 在国内被地区封锁：FastAPI 需配置 `COS_HOYOLAB_PROXY`（如 `http://127.0.0.1:7897`）；Cloudflare Worker 在境外边缘直连，无需代理。图片 CDN `upload-os-bbs.hoyolab.com` 国内可直连但无 CORS，下载走 `/api/download` 中转。
+- HoYoLAB 的 YouTube 视频帖无法内嵌播放，服务端会跳过无图帖。
+- X (Twitter) 的 API 与媒体均需代理：统一走独立的 X-Proxy（`COS_X_PROXY_BASE` / Worker `X_PROXY_BASE`），cosgallery 不保存 X Cookie；X 的搜索 Cookie 失效时只有 X 源 502。媒体可单独用 `COS_X_MEDIA_BASE` / `X_MEDIA_BASE` 指向公开 X-Proxy（本地开发 API 走 8787、媒体走线上）。
+
+---
+
 ## 1.0.0 — 2026-12-08 · 公开只读站点（三端重构）
 
 > 从「个人后台」改为「公开 Cos 浏览站」：无账号、无写入、无服务端状态。

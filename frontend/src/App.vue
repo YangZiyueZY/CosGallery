@@ -99,10 +99,10 @@ onBeforeUnmount(() => {
       <footer class="site-foot">
         <div class="site-foot__inner">
           <p class="site-foot__copy">
-            COS 档案 · 三源 Cos 画廊 <span class="mono">{{ version }}</span>
+            COS 档案 · 五源 Cos 画廊 <span class="mono">{{ version }}</span>
           </p>
           <p class="site-foot__note">
-            图像版权归原作者所有 · 数据来自米游社 / 森空岛 / 库街区公开接口
+            图像版权归原作者所有 · 数据来自米游社 / 森空岛 / 库街区 / HoYoLAB / X (Twitter) 公开接口
           </p>
           <p class="site-foot__hint mono">← → 切换 · ESC 关闭 · 点击作品查看大图</p>
         </div>

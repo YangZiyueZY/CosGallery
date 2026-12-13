@@ -1,6 +1,6 @@
 # 架构说明（cosgallery）
 
-> 目标：一个**公开、只读、无账号**的 Cos 作品浏览站，聚合米游社 / 森空岛 / 库街区三家社区，覆盖 8 款游戏。
+> 目标：一个**公开、只读、无账号**的 Cos 作品浏览站，聚合米游社 / 森空岛 / 库街区 / HoYoLAB / X (Twitter) 五家社区，覆盖 8 款游戏 + Cosplay 综合。
 > 本文说明**为什么这样拆**、**数据怎么流**、**哪些不变量不能破**。接口字段以 [API-CONTRACT.md](./API-CONTRACT.md) 为准。
 
 ---
@@ -34,6 +34,8 @@ cosgallery/
 │   │   │   ├── miyoushe.py  # 米游社
 │   │   │   ├── skland.py    # 森空岛（游客 token + HMAC/MD5 签名）
 │   │   │   ├── kuro.py      # 库街区（devCode）
+│   │   │   ├── hoyolab.py   # HoYoLAB（公开接口；国内需代理）
+│   │   │   ├── x.py         # X (Twitter)，经 X-Proxy 只读代理
 │   │   │   └── catalog.py   # 游戏/来源目录（meta 的数据来源）
 │   │   ├── store.py         # 缓存存取（SQLite api_cache）+ TTL / SWR / 单飞 / 降级
 │   │   ├── security.py      # 图片 URL 白名单 / SSRF 校验
@@ -61,7 +63,7 @@ cosgallery/
 │   │   ├── index.ts         # 入口：export default { fetch }
 │   │   ├── app.ts           # createApp()：中间件/错误模型/CORS/限流/响应头
 │   │   ├── routes/          # health / meta / feed / posts / media / docs
-│   │   ├── providers/       # 与后端同构的三源适配器
+│   │   ├── providers/       # 与后端同构的五源适配器
 │   │   └── lib/             # cache（L0/L1/L2）、cachekeys、md5、hmac、images、ratelimit、maintenance…
 │   ├── migrations/0001_init.sql
 │   ├── wrangler.toml
@@ -158,23 +160,23 @@ export interface Provider {
 
 **为什么用适配器而不是 if/else**：
 
-1. 三家协议差异极大（GET vs POST、有无签名、游标含义不同），只有"对上层暴露同一形状"才能让路由层保持 10 行。
+1. 五家协议差异极大（GET vs POST、有无签名、游标含义不同），只有"对上层暴露同一形状"才能让路由层保持 10 行。
 2. 新增源 = 新增一个文件 + 在 catalog 注册，不动路由、不动前端。
 3. 每源自带图片白名单，避免全局白名单无限膨胀成 SSRF 缺口。
 
-### 4.2 三源差异（已实测，见 REFORM-PLAN 附录 C/D/E）
+### 4.2 五源差异（已实测，见 REFORM-PLAN 附录 C/D/E 与 X-Proxy）
 
-| 维度 | 米游社 | 森空岛 | 库街区 |
-|---|---|---|---|
-| 列表 | `GET bbs-api.mihoyo.com/post/wapi/getImagePostList` | `GET zonai.skland.com/web/v2/home/index` | `POST api.kurobbs.com/forum/list` |
-| 详情 | `GET …/getImagePostDetail` | `GET /web/v2/item?id=` | `POST /forum/getPostDetail` |
-| 认证 | 无 | 游客 token（`/web/v1/auth/refresh`）+ `sign` 头 | 随机 `devCode`（驼峰）+ `distinct_id`、`source: h5`、`version: 4.0.0` |
-| 签名 | 无 | `md5(hmac_sha256(token, path+query+ts+json))` | 无 |
-| 分页 | 页码 `page` | `pageToken`（`pageSize` 上限 10） | `pageIndex` + `hasNext` |
-| 榜单 | hot/latest/daily/weekly/monthly + curated（原神/星穹铁道不支持）/ search | hot（`sortType=1`）/ latest（`sortType=2`） | hot（searchType=1）/ latest（searchType=3） |
-| 图片字段 | `image_list[].url` | `item.imageList[].url` | `postList[].imgContent[].url` |
-| 图片 CORS | `ACAO: *` | **无** | `ACAO: *` |
-| 游戏 | 原神/崩坏3/星穹铁道/大别野/绝区零 | 明日方舟(gameId=1,cateId=32) / 终末地(3,33) | 鸣潮(gameId=3, forumId=17, Cos topicId=90) |
+| 维度 | 米游社 | 森空岛 | 库街区 | HoYoLAB | X (Twitter) |
+|---|---|---|---|---|---|
+| 列表 | `GET bbs-api.mihoyo.com/post/wapi/getImagePostList` | `GET zonai.skland.com/web/v2/home/index` | `POST api.kurobbs.com/forum/list` | 话题 `GET .../painter/wapi/topic/post/new` / 搜索 `GET .../search/wapi/search/post` | `GET {X-Proxy}/api/search?q=&f=top|latest&cursor=` |
+| 详情 | `GET …/getImagePostDetail` | `GET /web/v2/item?id=` | `POST /forum/getPostDetail` | `GET /community/post/wapi/getPostFull?post_id=` | `GET {X-Proxy}/api/tweet/{id}` |
+| 认证 | 无 | 游客 token（`/web/v1/auth/refresh`）+ `sign` 头 | 随机 `devCode`（驼峰）+ `distinct_id`、`source: h5`、`version: 4.0.0` | 公开接口；**API 国内需代理**（`COS_HOYOLAB_PROXY`） | 经 X-Proxy；搜索 Cookie 在其 Worker secret（cosgallery 不保存） |
+| 签名 | 无 | `md5(hmac_sha256(token, path+query+ts+json))` | 无 | 无 | X-Proxy 内部处理 |
+| 分页 | 页码 `page` | `pageToken`（`pageSize` 上限 10） | `pageIndex` + `hasNext` | 搜索 `page_num` + `next_offset`；话题 `last_id` | `查询序号|上游 cursor`（cursor 约 428 字符） |
+| 榜单 | hot/latest/daily/weekly/monthly + curated（原神/星穹铁道不支持）/ search | hot（`sortType=1`）/ latest（`sortType=2`） | hot（searchType=1）/ latest（searchType=3） | topic（话题聚合）/ cos（固定关键词 cosplay）/ search | hot=Top / latest=Latest；9 个 Cos 分区，多近义 query 轮换 |
+| 图片字段 | `image_list[].url` | `item.imageList[].url` | `postList[].imgContent[].url` | `image_list[].url` | X-Proxy `media[].src/poster` → 绝对 URL |
+| 图片 CORS | `ACAO: *` | **无** | `ACAO: *` | **无** | X-Proxy `/media/*` `ACAO: *` |
+| 游戏 | 原神/崩坏3/星穹铁道/大别野/绝区零 | 明日方舟(gameId=1,cateId=32) / 终末地(3,33) | 鸣潮(gameId=3, forumId=17, Cos topicId=90) | 原神(gameId=2) / 星穹铁道(6) / 绝区零(8) | 原神/绝区零/星穹铁道/鸣潮/终末地/异环/蔚蓝档案/明日方舟/Cosplay 综合 |
 
 ### 4.3 森空岛签名（唯一有状态的部分）
 
@@ -374,13 +376,14 @@ if (provider === "skland") {
 
 画廊一屏要渲染 50+ 张图，若全部取原图，单页下载量可达 **50~120 MB**（实测米游社均 1.8 MB/张、库街区均 2.6 MB/张），弱网与低配设备会明显卡顿。
 
-实测三家 CDN 的缩放能力（2026-12）：
+实测各源 CDN 的缩放能力（2026-12）：
 
 | 平台 | 主机 | `x-oss-process` | 640px webp |
 |---|---|---|---|
 | 米游社 | `upload-bbs.miyoushe.com` | ✅ | 1011 KB → **30 KB** |
 | 库街区 | `prod-alicdn-community.kurobbs.com` | ✅ | 1639 KB → **38 KB** |
 | 森空岛 | `bbs.hycdn.cn` | ❌ 403 | 保持原图（本身 ~150~300 KB webp） |
+| HoYoLAB | `upload-os-bbs.hoyolab.com` | ✅ | 757 KB → **47 KB** |
 
 实现要点：
 

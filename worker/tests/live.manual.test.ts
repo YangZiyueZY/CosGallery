@@ -1,12 +1,14 @@
 /**
  * 真实上游联调（默认跳过）：LIVE=1 pnpm exec vitest run tests/live.manual.test.ts
- * 需要外网可直连 bbs-api.mihoyo.com / zonai.skland.com / api.kurobbs.com。
+ * 需要外网可直连 bbs-api.mihoyo.com / zonai.skland.com / api.kurobbs.com；
+ * X 走自建 X-Proxy（X_PROXY_BASE，缺省用线上部署地址）。
  */
 
 import { describe, expect, it } from "vitest";
 import { KuroProvider, KURO_GAMES } from "../src/providers/kuro";
 import { MiyousheProvider, MIYOUSHE_GAMES } from "../src/providers/miyoushe";
 import { SklandProvider, SKLAND_GAMES } from "../src/providers/skland";
+import { XProvider, X_GAMES } from "../src/providers/x";
 import { MemoryStringCache } from "../src/lib/stringcache";
 
 const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {};
@@ -74,4 +76,26 @@ describe.skipIf(!live)("真实上游联调（手动）", () => {
     expect(page.posts.length).toBeGreaterThan(0);
     expect(page.posts[0]!.post_url).toContain("kurobbs.com");
   }, 30000);
+
+  it("X：原神热门（经 X-Proxy）+ 详情（媒体地址绝对化）", async () => {
+    const proxyBase = env.X_PROXY_BASE ?? "https://x.ailian.kdns.fr";
+    const provider = new XProvider({ base: proxyBase });
+    const page = await provider.fetchFeed(context, {
+      game: X_GAMES.find((item) => item.id === "原神")!,
+      source: "hot",
+      keyword: "",
+      cursor: null
+    });
+    console.log(
+      "[live] x 原神热门:",
+      JSON.stringify({ posts: page.posts.length, cursor: page.next_cursor?.length, first: page.posts[0]?.title })
+    );
+    expect(page.posts.length).toBeGreaterThan(0);
+    expect(page.posts[0]!.post_url).toContain("x.com/");
+    expect(page.posts[0]!.cover.startsWith(proxyBase + "/media/")).toBe(true);
+
+    const detail = await provider.fetchPost(context, page.posts[0]!.post_id);
+    expect(detail).not.toBeNull();
+    expect(detail!.content.length).toBeGreaterThan(0);
+  }, 60000);
 });

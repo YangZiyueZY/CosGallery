@@ -39,6 +39,9 @@ IMAGE_BYTES = base64.b64decode(
 MIYOUSHE_HOST = "bbs-api.mihoyo.com"
 SKLAND_HOST = "zonai.skland.com"
 KURO_HOST = "api.kurobbs.com"
+HOYOLAB_HOST = "bbs-api-os.hoyolab.com"
+X_PROXY_HOST = "x-proxy.test"
+X_PROXY_BASE = f"https://{X_PROXY_HOST}"
 
 SKLAND_TOKEN = "0123456789abcdef0123456789abcdef"
 
@@ -410,9 +413,453 @@ def vod_play_payload_hls_only() -> dict[str, Any]:
     }
 
 
+#: HoYoLAB 假数据（帖子 ID / 话题 ID / 游戏 ID 全部固定）
+HOYOLAB_POST_ID = "47065045"
+HOYOLAB_VIDEO_POST_ID = "47065100"
+HOYOLAB_TOPIC_ID = 358
+HOYOLAB_TOPIC_ID_2 = 942
+HOYOLAB_TOPIC_ID_HSR = 418333
+
+
+def hoyolab_image_url(tag: str, index: int, sub: int = 0) -> str:
+    return f"https://upload-os-bbs.hoyolab.com/upload/{tag}/{index:03d}-{sub:02d}.webp"
+
+
+def hoyolab_item(
+    *,
+    post_id: str,
+    title: str,
+    images: list[dict[str, Any]] | None = None,
+    image_urls: list[str] | None = None,
+    created_at: int = 1791849283,
+    nickname: str = "HoYoLAB 作者",
+    game_id: int = 2,
+    view_type: int = 0,
+    stat: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """一条 HoYoLAB 列表项：image_list（带尺寸）与 post.images（纯 URL）二选一。"""
+
+    post: dict[str, Any] = {
+        "post_id": post_id,
+        "subject": title,
+        "game_id": game_id,
+        "view_type": view_type,
+        "created_at": created_at,
+    }
+    if image_urls is not None:
+        post["images"] = image_urls
+    item: dict[str, Any] = {
+        "post": post,
+        "user": {"nickname": nickname},
+        "stat": stat or {"like_num": 12, "reply_num": 3, "view_num": 456},
+    }
+    if images is not None:
+        item["image_list"] = images
+    return item
+
+
+def hoyolab_search_payload(
+    *, is_last: bool = False, next_offset: int | None = 2
+) -> dict[str, Any]:
+    """搜索第 1 页：普通帖 + 视频帖（view_type=5）+ 只有纯 URL 图片的帖。"""
+
+    images = [
+        {
+            "url": hoyolab_image_url("search", 0),
+            "width": 2268,
+            "height": 3024,
+            "format": "WEBP",
+        },
+        {
+            "url": hoyolab_image_url("search", 0, 1),
+            "width": 1080,
+            "height": 1920,
+            "format": "WEBP",
+        },
+    ]
+    url_only = hoyolab_image_url("search", 2)
+    items = [
+        hoyolab_item(
+            post_id=HOYOLAB_POST_ID,
+            title="原神 <hoyolab>cosplay</hoyolab> 精选",
+            images=images,
+            created_at=1791849283,
+        ),
+        hoyolab_item(
+            post_id=HOYOLAB_VIDEO_POST_ID,
+            title="原神 cosplay 视频",
+            images=[],
+            view_type=5,
+        ),
+        hoyolab_item(
+            post_id="47065051",
+            title="纯 URL 图片帖",
+            image_urls=[url_only, url_only],
+            created_at=1791849999,
+        ),
+    ]
+    return {
+        "retcode": 0,
+        "message": "OK",
+        "data": {"list": items, "is_last": is_last, "next_offset": next_offset},
+    }
+
+
+def hoyolab_search_page2_payload() -> dict[str, Any]:
+    """搜索第 2 页（到底）：is_last=True、next_offset=None。"""
+
+    images = [{"url": hoyolab_image_url("search", 1), "width": 1200, "height": 1600}]
+    return {
+        "retcode": 0,
+        "message": "OK",
+        "data": {
+            "list": [
+                hoyolab_item(
+                    post_id="47065046",
+                    title="第二页 cosplay",
+                    images=images,
+                    created_at=1791850000,
+                )
+            ],
+            "is_last": True,
+            "next_offset": None,
+        },
+    }
+
+
+def hoyolab_video_only_payload(
+    *, is_last: bool = False, next_offset: int | None = 2
+) -> dict[str, Any]:
+    """整页都是视频帖（用来验证「最多继续翻 3 页」的保护）。"""
+
+    return {
+        "retcode": 0,
+        "message": "OK",
+        "data": {
+            "list": [
+                hoyolab_item(
+                    post_id=HOYOLAB_VIDEO_POST_ID,
+                    title="原神 cosplay 视频",
+                    images=[],
+                    view_type=5,
+                )
+            ],
+            "is_last": is_last,
+            "next_offset": next_offset,
+        },
+    }
+
+
+def hoyolab_topic_payload(
+    *, last_id: str = "topic-next", is_last: bool = True, game_id: int = 2
+) -> dict[str, Any]:
+    """话题帖：正常帖 + 视频帖 + 另一个游戏的帖子（话题源应过滤掉后两帖）。"""
+
+    images = [
+        {"url": hoyolab_image_url("topic", 0), "width": 2268, "height": 3024},
+        {"url": hoyolab_image_url("topic", 0, 1), "width": 1500, "height": 2000},
+    ]
+    other_game = 6 if game_id != 6 else 2
+    items = [
+        hoyolab_item(
+            post_id="47065060",
+            title="话题 <hoyolab>cosplay</hoyolab> 帖",
+            images=images,
+            game_id=game_id,
+            created_at=1791860000,
+        ),
+        hoyolab_item(
+            post_id="47065101",
+            title="话题视频帖",
+            images=[],
+            game_id=game_id,
+            view_type=5,
+        ),
+        hoyolab_item(
+            post_id="47065061",
+            title="其他游戏的帖子",
+            images=[
+                {"url": hoyolab_image_url("topic", 1), "width": 1000, "height": 1000}
+            ],
+            game_id=other_game,
+        ),
+    ]
+    return {
+        "retcode": 0,
+        "message": "OK",
+        "data": {"list": items, "is_last": is_last, "last_id": last_id},
+    }
+
+
+def hoyolab_topic_payloads() -> dict[int, dict[str, Any]]:
+    """按 topic_id 索引的假话题响应（358 / 942 属原神，418333 属星穹铁道）。"""
+
+    return {
+        HOYOLAB_TOPIC_ID: hoyolab_topic_payload(game_id=2),
+        HOYOLAB_TOPIC_ID_2: hoyolab_topic_payload(game_id=2),
+        HOYOLAB_TOPIC_ID_HSR: hoyolab_topic_payload(game_id=6),
+    }
+
+
+def hoyolab_detail_payload(post_id: str = HOYOLAB_POST_ID) -> dict[str, Any]:
+    images = [
+        {
+            "url": hoyolab_image_url("detail", 0),
+            "width": 2268,
+            "height": 3024,
+            "format": "WEBP",
+        },
+        {
+            "url": hoyolab_image_url("detail", 1),
+            "width": 1080,
+            "height": 1920,
+            "format": "WEBP",
+        },
+    ]
+    return {
+        "retcode": 0,
+        "message": "OK",
+        "data": {
+            "post": {
+                "post": {
+                    "post_id": post_id,
+                    "subject": "原神 <hoyolab>cosplay</hoyolab> 详情",
+                    "game_id": 2,
+                    "view_type": 2,
+                    "created_at": 1791849283,
+                    "content": json.dumps(
+                        {
+                            "describe": "详情正文描述",
+                            "imgs": [image["url"] for image in images],
+                        }
+                    ),
+                },
+                "user": {"nickname": "Kaguya"},
+                "stat": {"like_num": 12, "reply_num": 3, "view_num": 456},
+                "image_list": images,
+                "game": {"game_id": 2, "game_name": "Genshin Impact"},
+                "classification": {"type": 1},
+                "topics": [{"id": HOYOLAB_TOPIC_ID, "name": "Cosplay"}],
+            }
+        },
+    }
+
+
+def hoyolab_video_detail_payload(
+    post_id: str = HOYOLAB_VIDEO_POST_ID,
+) -> dict[str, Any]:
+    """视频帖详情：image_list 为空，但详情照常返回（不 502）。"""
+
+    return {
+        "retcode": 0,
+        "message": "OK",
+        "data": {
+            "post": {
+                "post": {
+                    "post_id": post_id,
+                    "subject": "原神 cosplay 视频帖",
+                    "game_id": 2,
+                    "view_type": 5,
+                    "created_at": 1791849283,
+                    "content": json.dumps({"describe": "视频帖正文", "imgs": []}),
+                },
+                "user": {"nickname": "Kaguya"},
+                "stat": {"like_num": 1, "reply_num": 0, "view_num": 2},
+                "image_list": [],
+                "game": {"game_id": 2, "game_name": "Genshin Impact"},
+            }
+        },
+    }
+
+
+#: X-Proxy 假数据（帖子 ID / 媒体路径全部固定）
+X_PHOTO_TWEET_ID = "212445527935824700"
+X_VIDEO_TWEET_ID = "2124455279358248001"
+X_SENSITIVE_TWEET_ID = "2124455279358248101"
+X_PLAIN_TWEET_ID = "2124455279358248201"
+X_NO_COS_TWEET_ID = "2124455279358248301"
+X_WUWA_TWEET_ID = "2124455279358248401"
+X_BA_TWEET_ID = "2124455279358248501"
+X_OTHER_GAME_TWEET_ID = "2124455279358248601"
+X_TAG_COS_TWEET_ID = "2124455279358248701"
+X_MISSING_TWEET_ID = "2124455279358249999"
+
+
+def x_photo_media(
+    tag: str, index: int = 0, *, width: int = 1200, height: int = 1600
+) -> dict[str, Any]:
+    """X-Proxy 的图片媒体项（src 是相对路径）。"""
+
+    return {
+        "type": "photo",
+        "src": f"/media/pbs.twimg.com/media/{tag}-{index}?format=jpg&name=large",
+        "poster": None,
+        "original": f"/media/pbs.twimg.com/media/{tag}-{index}?format=jpg&name=orig",
+        "width": width,
+        "height": height,
+        "durationMs": None,
+        "alt": "",
+    }
+
+
+def x_video_media(
+    tag: str = "v0",
+    *,
+    width: int = 720,
+    height: int = 1280,
+    duration_ms: int | None = 12345,
+    with_poster: bool = True,
+) -> dict[str, Any]:
+    """X-Proxy 的视频媒体项：src 是 mp4 直链、poster 是封面图（都为相对路径）。"""
+
+    return {
+        "type": "video",
+        "src": f"/media/video.twimg.com/ext_tw_video/{tag}/pu/vid/720x1280/{tag}.mp4",
+        "poster": f"/media/pbs.twimg.com/amplify_video_thumb/{tag}.jpg" if with_poster else None,
+        "original": f"https://video.twimg.com/ext_tw_video/{tag}/pu/vid/720x1280/{tag}.mp4",
+        "width": width,
+        "height": height,
+        "durationMs": duration_ms,
+        "alt": "",
+    }
+
+
+def x_tweet(
+    *,
+    tweet_id: str,
+    text: str,
+    screen_name: str = "coser",
+    name: str | None = None,
+    media: list[dict[str, Any]] | None = None,
+    created_at: str = "2026-12-10T16:01:46.000Z",
+    sensitive: bool = False,
+    stats: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """一条 X-Proxy 的 Tweet（字段与线上一致）。"""
+
+    return {
+        "id": tweet_id,
+        "url": f"https://x.com/{screen_name}/status/{tweet_id}",
+        "createdAt": created_at,
+        "text": text,
+        "lang": "ja",
+        "author": {
+            "name": name if name is not None else f"X 作者 {screen_name}",
+            "screenName": screen_name,
+            "avatar": f"/media/pbs.twimg.com/profile_images/{screen_name}.jpg",
+            "verified": False,
+        },
+        "stats": stats
+        or {
+            "replies": 3,
+            "reposts": 12,
+            "likes": 2150,
+            "quotes": 4,
+            "bookmarks": 9,
+            "views": "64.6K",
+        },
+        "media": list(media or []),
+        "quoted": None,
+        "replyTo": None,
+        "sensitive": sensitive,
+        "pinned": False,
+    }
+
+
+def x_search_payload(
+    tweets: list[dict[str, Any]] | None = None,
+    *,
+    query: str = "",
+    product: str = "Top",
+    cursor: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "query": query,
+        "product": product,
+        "tweets": list(tweets or []),
+        "cursor": cursor,
+        "source": "graphql",
+    }
+
+
+def x_tweet_page(tweet: dict[str, Any]) -> dict[str, Any]:
+    return {"tweet": tweet, "replies": []}
+
+
+def x_search_tweets() -> list[dict[str, Any]]:
+    """默认搜索结果：10 条原神 cosplay 图片帖 + 各种应被过滤/分类的帖子。
+
+    - 视频帖（post_type=2）、sensitive 帖、纯文字帖、无 cos 帖都应被跳过；
+    - 鸣潮 / 蔚蓝档案 / 其他游戏的 cos 帖不属原神分区；
+    - 末尾重复一条 id（同响应内必须去重）。
+    """
+
+    tweets = [
+        x_tweet(
+            tweet_id=f"2124455279358247{i:02d}",
+            text=f"Genshin cosplay 原神コス {i} &amp; more\n第二行不参与标题",
+            screen_name=f"coser{i}",
+            media=[x_photo_media(f"gs{i}", 0), x_photo_media(f"gs{i}", 1)],
+        )
+        for i in range(10)
+    ]
+    tweets.extend(
+        [
+            x_tweet(
+                tweet_id=X_VIDEO_TWEET_ID,
+                text="原神 cosplay 動画 #原神",
+                screen_name="videocoser",
+                media=[x_video_media("gv0")],
+            ),
+            x_tweet(
+                tweet_id=X_SENSITIVE_TWEET_ID,
+                text="原神 cosplay 敏感内容",
+                media=[x_photo_media("sens", 0)],
+                sensitive=True,
+            ),
+            x_tweet(
+                tweet_id=X_PLAIN_TWEET_ID,
+                text="原神 cosplay 没有配图",
+                media=[],
+            ),
+            x_tweet(
+                tweet_id=X_NO_COS_TWEET_ID,
+                text="今日はいい天気ですね",
+                media=[x_photo_media("nocos", 0)],
+            ),
+            x_tweet(
+                tweet_id=X_WUWA_TWEET_ID,
+                text="鳴潮 cosplayer コスプレ",
+                media=[x_photo_media("wuwa", 0)],
+            ),
+            x_tweet(
+                tweet_id=X_BA_TWEET_ID,
+                text="#BlueArchive cosplay ブルアカ",
+                media=[x_photo_media("ba", 0)],
+            ),
+            x_tweet(
+                tweet_id=X_OTHER_GAME_TWEET_ID,
+                text="碧蓝航线 cosplay 企业",
+                media=[x_photo_media("other", 0)],
+            ),
+            x_tweet(
+                tweet_id=X_TAG_COS_TWEET_ID,
+                text="#cos #コスプレ 今日のコーデ",
+                media=[x_photo_media("tag", 0)],
+            ),
+            dict(tweets[0]),  # 同一次响应里的重复 id
+        ]
+    )
+    return tweets
+
+
+def x_tweets_by_id() -> dict[str, dict[str, Any]]:
+    return {tweet["id"]: x_tweet_page(tweet) for tweet in x_search_tweets()}
+
+
 @dataclass
 class FakeUpstream:
-    """可编程的假上游：三个 provider + 图片 CDN。"""
+    """可编程的假上游：五个 provider + 图片 CDN。"""
 
     #: 米游社
     miyoushe_list: dict[str, Any] = field(default_factory=miyoushe_list_payload)
@@ -436,6 +883,25 @@ class FakeUpstream:
     #: 阿里云 VOD：ok / error（错误码）/ empty（空列表）/ http（非 200）
     vod_mode: str = "ok"
     vod_http_status: int = 200
+    #: HoYoLAB：搜索首页 / 第 2 页起、按 topic_id 索引的话题响应、详情
+    hoyolab_search: dict[str, Any] = field(default_factory=hoyolab_search_payload)
+    hoyolab_search_next: dict[str, Any] = field(
+        default_factory=hoyolab_search_page2_payload
+    )
+    hoyolab_topics: dict[int, dict[str, Any]] = field(
+        default_factory=hoyolab_topic_payloads
+    )
+    hoyolab_detail: dict[str, Any] | None = field(default_factory=hoyolab_detail_payload)
+    hoyolab_status: int = 200
+    hoyolab_retcode: int = 0
+    #: X-Proxy（x provider）：默认页 tweets / 按 query 或上游 cursor 定制的响应 / 详情 / 错误注入
+    x_search: list[dict[str, Any]] = field(default_factory=x_search_tweets)
+    x_search_by_query: dict[str, dict[str, Any]] = field(default_factory=dict)
+    x_search_pages: dict[str, dict[str, Any]] = field(default_factory=dict)
+    x_details: dict[str, dict[str, Any]] = field(default_factory=x_tweets_by_id)
+    x_cursor: str | None = None
+    x_status: int = 200
+    x_bad_json: bool = False
     #: 图片 CDN
     image_bytes: bytes = IMAGE_BYTES
     image_status: int = 200
@@ -452,8 +918,10 @@ class FakeUpstream:
     miyoushe_requests: list[httpx.Request] = field(default_factory=list)
     skland_requests: list[httpx.Request] = field(default_factory=list)
     kuro_requests: list[httpx.Request] = field(default_factory=list)
+    hoyolab_requests: list[httpx.Request] = field(default_factory=list)
     vod_requests: list[httpx.Request] = field(default_factory=list)
     vod_signatures: list[bool] = field(default_factory=list)
+    x_requests: list[httpx.Request] = field(default_factory=list)
     _skland_denied: bool = False
     _kuro_denied: bool = False
 
@@ -476,6 +944,10 @@ class FakeUpstream:
             return await self._skland(request)
         if host == KURO_HOST:
             return await self._kuro(request)
+        if host == HOYOLAB_HOST:
+            return await self._hoyolab(request)
+        if host == X_PROXY_HOST:
+            return await self._x(request)
         if host == VOD_HOST:
             return await self._vod(request)
         return await self._image(request)
@@ -553,6 +1025,72 @@ class FakeUpstream:
         auth = self.kuro_play_auth if self.kuro_play_auth is not None else kuro_play_auth()
         return httpx.Response(200, json={"code": 200, "data": {"playAuth": auth}})
 
+    async def _hoyolab(self, request: httpx.Request) -> httpx.Response:
+        self.hoyolab_requests.append(request)
+        if self.feed_delay:
+            await asyncio.sleep(self.feed_delay)
+        if self.hoyolab_status != 200:
+            return httpx.Response(self.hoyolab_status, text="upstream failure")
+        if self.hoyolab_retcode != 0:
+            return httpx.Response(
+                200,
+                json={"retcode": self.hoyolab_retcode, "message": "boom", "data": None},
+            )
+        path = request.url.path
+        if path == "/community/post/wapi/getPostFull":
+            if self.hoyolab_detail is None:
+                return httpx.Response(
+                    200, json={"retcode": 0, "message": "OK", "data": {}}
+                )
+            return httpx.Response(200, json=self.hoyolab_detail)
+        if path == "/community/painter/wapi/topic/post/new":
+            topic_id = _int_param(request, "topic_id")
+            payload = self.hoyolab_topics.get(topic_id)
+            if payload is None:
+                payload = {
+                    "retcode": 0,
+                    "message": "OK",
+                    "data": {"list": [], "is_last": True, "last_id": "0"},
+                }
+            return httpx.Response(200, json=payload)
+        if path == "/community/search/wapi/search/post":
+            page_num = _int_param(request, "page_num", default=1)
+            payload = self.hoyolab_search if page_num == 1 else self.hoyolab_search_next
+            return httpx.Response(200, json=payload)
+        return httpx.Response(404, json={"retcode": 404, "message": "not found"})
+
+    async def _x(self, request: httpx.Request) -> httpx.Response:
+        self.x_requests.append(request)
+        if self.feed_delay:
+            await asyncio.sleep(self.feed_delay)
+        if self.x_status != 200:
+            return httpx.Response(self.x_status, text="x-proxy failure")
+        if self.x_bad_json:
+            return httpx.Response(200, text="<html>not json</html>")
+        path = request.url.path
+        if path == "/api/search":
+            params = request.url.params
+            query = params.get("q", "")
+            cursor = params.get("cursor") or ""
+            payload = self.x_search_pages.get(cursor) if cursor else None
+            if payload is None:
+                payload = self.x_search_by_query.get(query)
+            if payload is None:
+                payload = x_search_payload(
+                    self.x_search,
+                    query=query,
+                    product="Top" if params.get("f") == "top" else "Latest",
+                    cursor=self.x_cursor,
+                )
+            return httpx.Response(200, json=payload)
+        if path.startswith("/api/tweet/"):
+            tweet_id = path.rsplit("/", 1)[-1]
+            page = self.x_details.get(tweet_id)
+            if page is None:
+                return httpx.Response(404, text="not found")
+            return httpx.Response(200, json=page)
+        return httpx.Response(404, text="not found")
+
     async def _vod(self, request: httpx.Request) -> httpx.Response:
         self.vod_requests.append(request)
         params = dict(request.url.params)
@@ -603,6 +1141,13 @@ class FakeUpstream:
         return httpx.Response(200, content=self.image_bytes, headers=headers)
 
 
+def _int_param(request: httpx.Request, name: str, default: int = 0) -> int:
+    try:
+        return int(request.url.params.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
 @dataclass
 class ApiBundle:
     """一个用例的隔离环境。"""
@@ -620,6 +1165,8 @@ class ApiBundle:
 
 BASE_SETTINGS: dict[str, Any] = {
     "proxy": "",
+    # X provider 的 X-Proxy 基地址（测试里所有出站都走 MockTransport，不会联网）
+    "x_proxy_base": X_PROXY_BASE,
     "timeout": 5.0,
     "concurrency": 4,
     "feed_ttl": 600,

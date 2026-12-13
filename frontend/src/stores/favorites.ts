@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { thumbUrl } from '@/api/client'
+import { imageModeFor } from '@/lib/thumb'
 import {
   clearFavorites,
   clearImages,
@@ -60,9 +61,10 @@ export const useFavoritesStore = defineStore('favorites', () => {
     return keys.value.has(url)
   }
 
-  function displayUrl(url: string, mode: 'direct' | 'proxy'): string {
+  function displayUrl(url: string, provider: string, mode: 'direct' | 'proxy'): string {
     // 命中本地 blob 直接用（离线可用）；否则用缩略图，避免收藏页也拉原图
-    return objectUrls.value[url] || thumbUrl(url, mode)
+    // provider === 'x' 的图是 X-Proxy 地址，强制 direct（imageModeFor 内部判断）
+    return objectUrls.value[url] || thumbUrl(url, imageModeFor(provider, mode))
   }
 
   async function refreshStats(): Promise<void> {
@@ -116,12 +118,15 @@ export const useFavoritesStore = defineStore('favorites', () => {
    * 图片 blob 尽力缓存。
    * 只缓存**缩略图**（约 30~40 KB），而不是 1~3 MB 的原图：
    * 收藏页展示只需要缩略图，原图仍可随时从源站下载，这样 IDB 占用能降两个数量级。
-   * 米游社 / 库街区 CDN 带 ACAO 可直连；森空岛不支持缩放，改经 /api/image 中转。
+   * 米游社 / 库街区 CDN 带 ACAO 可直连；森空岛不支持缩放、HoYoLAB 无 ACAO，
+   * 两家都改经 /api/image 同源中转（否则 fetch 读不到字节，收藏页就缓存不了）。
    */
   async function cacheImage(url: string, provider: string): Promise<boolean> {
+    const relayOnly = provider === 'skland' || provider === 'hoyolab'
     try {
       const response = await fetch(
-        thumbUrl(url, provider === 'skland' ? 'proxy' : 'direct'),
+        // provider === 'x'：X-Proxy 自带 ACAO，imageModeFor 会强制 direct
+        thumbUrl(url, imageModeFor(provider, relayOnly ? 'proxy' : 'direct')),
         { credentials: 'omit', referrerPolicy: 'no-referrer' }
       )
       if (!response.ok) return false

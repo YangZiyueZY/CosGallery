@@ -13,13 +13,17 @@ function expectRejected(url: string, provider?: string): ApiError {
 }
 
 describe("validateImageUrl", () => {
-  it("接受三家白名单域名（含子域）", () => {
+  it("接受四家白名单域名（含子域）", () => {
     expect(validateImageUrl("https://upload-bbs.miyoushe.com/upload/a.jpg").provider).toBe("miyoushe");
     expect(validateImageUrl("https://upload-bbs.mihoyo.com/a.png").provider).toBe("miyoushe");
     expect(validateImageUrl("https://bbs.hycdn.cn/1.webp").provider).toBe("skland");
     expect(validateImageUrl("https://assets.skland.com/banner.png").provider).toBe("skland");
     expect(validateImageUrl("https://prod-alicdn-community.kurobbs.com/a.webp").provider).toBe("kuro");
     expect(validateImageUrl("https://img.kurobbs.com/a.jpg").provider).toBe("kuro");
+    expect(validateImageUrl("https://upload-os-bbs.hoyolab.com/upload/a.webp").provider).toBe("hoyolab");
+    expect(validateImageUrl("https://bbs.hoyolab.com/a.png").provider).toBe("hoyolab");
+    // 伪造后缀仍然拒绝
+    expectRejected("https://upload-os-bbs.hoyolab.com.evil.com/a.webp");
   });
 
   it("拒绝非 https / 带 userinfo / 非 443 端口", () => {
@@ -50,10 +54,12 @@ describe("validateImageUrl", () => {
     expect(validated.url.pathname).toBe("/a.jpg");
   });
 
-  it("allowedHosts 覆盖三家", () => {
+  it("allowedHosts 覆盖四家", () => {
     const hosts = allowedHosts();
     expect(hosts).toContain("upload-bbs.miyoushe.com");
     expect(hosts).toContain("*.hycdn.cn");
     expect(hosts).toContain("*.kurobbs.com");
+    expect(hosts).toContain("upload-os-bbs.hoyolab.com");
+    expect(hosts).toContain("*.hoyolab.com");
   });
 });

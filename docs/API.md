@@ -16,7 +16,7 @@
 | 方法 | 全部 **GET**（只读；`OPTIONS` 仅用于 CORS 预检） |
 | 鉴权 | **无**（公开只读站点） |
 | 写入 | **没有任何写接口**（收藏在浏览器 IndexedDB、设置在 localStorage） |
-| 数据源 | 米游社 / 森空岛 / 库街区 三家，共 8 款游戏 |
+| 数据源 | 米游社 / 森空岛 / 库街区 / HoYoLAB / X (Twitter) 五家，共 8 款游戏 + Cosplay 综合分区（原神 / 绝区零 / 星穹铁道跨源重叠） |
 | API 版本 | `1`（响应头 `X-API-Version`） |
 
 **基地址**
@@ -79,7 +79,8 @@ curl -s http://127.0.0.1:8973/api/health
 | `has_more` | `false` 表示到底 |
 | `count` | 本请求期望的**图片张数**（不是帖子数）。省略/0 = 本页全部，不截断；上限 `500` |
 
-> `cursor` 是**不透明字符串**，客户端不得解析其内容（不同 provider 含义不同：米游社是页码，森空岛是 `pageToken`，库街区是 `pageIndex`）。
+> `cursor` 是**不透明字符串**，客户端不得解析其内容（不同 provider 含义不同：米游社是页码，森空岛是 `pageToken`，库街区是 `pageIndex`，HoYoLAB 搜索是 `page_num`、话题是内部游标，X 是 `查询序号|上游 cursor`）。
+> 游标最长 2048 字符（X 的上游 cursor 单条就约 428 字符）。
 
 ---
 
@@ -106,7 +107,7 @@ curl -s http://127.0.0.1:8973/api/health
 | 400 | `bad_request` | 参数非法：不支持的 provider / 游戏 / source、缺 `keyword`、游标非法、帖子 ID 非数字、图片 URL 未过白名单 | 修正参数，不要重试 |
 | 404 | `not_found` | 帖子不存在或已删除；路径不存在 | 提示"内容不存在" |
 | 429 | `rate_limited` | 触发限流 | 按 `Retry-After` 退避后重试 |
-| 502 | `upstream_error` | 上游（米游社/森空岛/库街区）返回错误或超时 | 可指数退避重试 1~2 次 |
+| 502 | `upstream_error` | 上游（米游社/森空岛/库街区/HoYoLAB/X-Proxy）返回错误或超时 | 可指数退避重试 1~2 次 |
 | 503 | `upstream_unavailable` | 上游连续失败，服务正在降级 | 稍后重试；UI 显示"数据源暂不可用" |
 | 500 | `internal_error` | 未捕获异常 | 上报 `request_id`，不要自动重试风暴 |
 
@@ -162,7 +163,7 @@ Content-Type: application/json; charset=utf-8
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `id` | string | `miyoushe` / `skland` / `kuro` |
+| `id` | string | `miyoushe` / `skland` / `kuro` / `hoyolab` / `x` |
 | `name` | string | 展示名 |
 | `games` | Game[] | 该源支持的游戏 |
 
@@ -188,13 +189,20 @@ Content-Type: application/json; charset=utf-8
 
 | `id` | 含义 | 出现范围 |
 |---|---|---|
-| `hot` | 热门 / 推荐 | 三家 |
-| `latest` | 最新 | 三家 |
+| `hot` | 热门 / 推荐 | 五家（HoYoLAB 暂不提供） |
+| `latest` | 最新 | 五家（HoYoLAB 暂不提供） |
 | `daily` / `weekly` / `monthly` | 日榜 / 周榜 / 月榜 | 仅米游社 |
 | `curated` | 精品 | 仅米游社，且**原神 / 星穹铁道不支持**（以 `/api/meta` 为准） |
-| `search` | 搜索（必须带 `keyword`） | 当前仅米游社（以 meta 为准） |
+| `search` | 搜索（必须带 `keyword`） | 米游社 / HoYoLAB（以 meta 为准） |
+| `topic` | 话题精选（服务端聚合高质量 Cos 话题） | 仅 HoYoLAB 的原神 / 星穹铁道 |
+| `cos` | Cos 关键词搜索（内部固定 `cosplay`，不需要 `keyword`） | 仅 HoYoLAB |
+| X 的 `hot` / `latest` | 上游 `Top` / `Latest` 搜索 | 仅 X（全部 9 个分区） |
 
 > 森空岛：`hot` = 上游 `sortType=1`、`latest` = `sortType=2`（2026-12 实测，两条路径均 200 且数据不同）；`pageSize<=10`。
+>
+> HoYoLAB：API（`bbs-api-os.hoyolab.com`）在国内**无法直连**，后端需配置 `COS_HOYOLAB_PROXY`（如 `http://127.0.0.1:7897`）；图片 CDN `upload-os-bbs.hoyolab.com` 国内可直连。YouTube 视频帖无法内嵌播放，服务端会直接跳过无图帖。
+>
+> X (Twitter)：API 与媒体 CDN 国内均不可直连，统一经 **X-Proxy**（`COS_X_PROXY_BASE` / Worker `X_PROXY_BASE`）。`images[].url`、视频 `url` 指向 X-Proxy 的 `/media/*` 直链（带 `ACAO:*`、Range），不走 `/api/image` 白名单；前端对 provider=`x` 强制直连媒体。媒体基址可用 `COS_X_MEDIA_BASE` / `X_MEDIA_BASE` 单独指定（本地开发建议指向线上 X-Proxy）。
 
 ### 4.4 PostSummary（列表里的帖子）
 
@@ -382,7 +390,7 @@ curl -s http://127.0.0.1:8973/api/health
 curl -s http://127.0.0.1:8973/api/meta | python3 -m json.tool | head -40
 ```
 
-**响应 200**（节选；实际包含三家全部游戏）
+**响应 200**（节选；实际包含五家全部游戏）
 
 ```json
 {
@@ -416,6 +424,30 @@ curl -s http://127.0.0.1:8973/api/meta | python3 -m json.tool | head -40
     {
       "id": "kuro", "name": "库街区",
       "games": [{ "id": "鸣潮", "name": "鸣潮", "aliases": ["Wuthering Waves"], "sources": [/* … */] }]
+    },
+    {
+      "id": "hoyolab", "name": "HoYoLAB",
+      "games": [
+        { "id": "原神", "name": "原神", "aliases": ["Genshin Impact", "GI"], "sources": [
+          { "id": "topic", "label": "Cos 话题" },
+          { "id": "cos", "label": "Cos 搜索" },
+          { "id": "search", "label": "搜索" }
+        ] },
+        { "id": "绝区零", "name": "绝区零", "aliases": ["ZZZ"], "sources": [/* cos / search */] },
+        { "id": "星穹铁道", "name": "星穹铁道", "aliases": ["HSR", "星铁"], "sources": [/* topic / cos / search */] }
+      ]
+    },
+    {
+      "id": "x", "name": "X (Twitter)",
+      "games": [
+        { "id": "原神", "name": "原神", "aliases": ["Genshin Impact", "GI"], "sources": [
+          { "id": "hot", "label": "热门" },
+          { "id": "latest", "label": "最新" }
+        ] },
+        { "id": "绝区零", "name": "绝区零", "sources": [/* hot / latest */] },
+        { "id": "星穹铁道", "name": "星穹铁道", "sources": [/* hot / latest */] },
+        { "id": "cosplay", "name": "Cosplay 综合", "sources": [/* hot / latest */] }
+      ]
     }
   ],
   "limits": { "max_count": 500, "default_count": null }
@@ -440,7 +472,7 @@ curl -s http://127.0.0.1:8973/api/meta | python3 -m json.tool | head -40
 
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
-| `provider` | string | 否 | `miyoushe` | `miyoushe` / `skland` / `kuro` |
+| `provider` | string | 否 | `miyoushe` | `miyoushe` / `skland` / `kuro` / `hoyolab` / `x` |
 | `game` | string | 否 | 该源首款游戏 | 游戏名或别名（URL 编码） |
 | `source` | string | 否 | `hot` | source id（见 §4.3；须在 meta 中该游戏支持列表内） |
 | `keyword` | string | 条件 | `""` | `source=search` 时**必填**，否则 400 |
@@ -469,7 +501,24 @@ curl -s "http://127.0.0.1:8973/api/feed?provider=skland&game=%E6%98%8E%E6%97%A5%
 curl -s "http://127.0.0.1:8973/api/feed?provider=kuro&game=%E9%B8%A3%E6%BD%AE&source=latest"
 ```
 
-> 搜索（`source=search`）当前只有米游社开放；库街区 / 森空岛对 `search` 会返回 400。**先读 `/api/meta` 再决定是否显示搜索框。**
+**示例 4：HoYoLAB 原神 Cos 话题（需后端配置代理）**
+
+```bash
+curl -s "http://127.0.0.1:8973/api/feed?provider=hoyolab&game=%E5%8E%9F%E7%A5%9E&source=topic"
+# 搜关键词
+curl -s "http://127.0.0.1:8973/api/feed?provider=hoyolab&game=%E5%8E%9F%E7%A5%9E&source=search&keyword=cosplay"
+```
+
+**示例 5：X 原神热门（需 X-Proxy）**
+
+```bash
+curl -s "http://127.0.0.1:8973/api/feed?provider=x&game=%E5%8E%9F%E7%A5%9E&source=hot"
+curl -s "http://127.0.0.1:8973/api/feed?provider=x&game=cosplay&source=latest"
+```
+
+> 搜索（`source=search`）当前只有米游社与 HoYoLAB 开放；库街区 / 森空岛对 `search` 会返回 400。**先读 `/api/meta` 再决定是否显示搜索框。**
+>
+> HoYoLAB 的 `topic` / `cos` 不需要 `keyword`；`search` 必须带 `keyword`。视频帖（YouTube embed）会被跳过，列表里不会出现无法内嵌播放的卡片。
 
 **响应 200**（截断展示）
 
@@ -537,7 +586,7 @@ curl -s "http://127.0.0.1:8973/api/feed?provider=kuro&game=%E9%B8%A3%E6%BD%AE&so
 
 | 参数 | 类型 | 说明 |
 |---|---|---|
-| `post_id` | string | 帖子 ID。米游社 / 库街区必须纯数字；森空岛允许字母数字（实际为数字）。不合法 → 400 |
+| `post_id` | string | 帖子 ID。米游社 / 库街区 / HoYoLAB / X 必须纯数字；森空岛允许字母数字（实际为数字）。不合法 → 400 |
 
 **查询参数**
 
@@ -635,7 +684,7 @@ X-API-Version: 1
 
 ### 5.6 `GET /api/download?url=<encoded>` —— 单图下载中转
 
-**给森空岛用**：森空岛图片 CDN（`bbs.hycdn.cn`）没有 `Access-Control-Allow-Origin`，浏览器 `fetch()` 读不到字节，无法 blob 下载；米游社与库街区 CDN 带 `ACAO: *`，前端可直接下载，不必走这里。
+**给森空岛 / HoYoLAB 用**：森空岛图片 CDN（`bbs.hycdn.cn`）与 HoYoLAB 图片 CDN（`upload-os-bbs.hoyolab.com`）都不返回 `Access-Control-Allow-Origin`，浏览器 `fetch()` 读不到字节，无法 blob 下载；米游社、库街区、X（经 X-Proxy 媒体）都带 `ACAO: *`，前端可直接下载，不必走这里。
 
 - 白名单/端口/长度/重定向校验与 §5.5 完全相同。
 - 返回 `Content-Disposition: attachment; filename="..."`。
@@ -683,6 +732,9 @@ curl -s http://127.0.0.1:8973/api/docs.md | head -20
 | `miyoushe` | `upload-bbs.miyoushe.com`、`upload-bbs.mihoyo.com`、`*.miyoushe.com`、`*.mihoyo.com` |
 | `skland` | `bbs.hycdn.cn`、`*.hycdn.cn`、`assets.skland.com` |
 | `kuro` | `prod-alicdn-community.kurobbs.com`、`*.kurobbs.com` |
+| `hoyolab` | `upload-os-bbs.hoyolab.com`、`*.hoyolab.com` |
+
+> X (Twitter) 的媒体不经过 `/api/image` 白名单：X-Proxy 自己就是图片/视频代理，浏览器直连；`imageMode=proxy` 对 X 自动降级为直连。本地后端常用 `COS_X_PROXY_BASE=http://127.0.0.1:8787` + `COS_X_MEDIA_BASE=https://x.ailian.kdns.fr`（API 本地、媒体线上）。
 
 **图片 CORS 实测**
 
@@ -691,6 +743,8 @@ curl -s http://127.0.0.1:8973/api/docs.md | head -20
 | 米游社 | `*` | 前端 `fetch` → blob → 触发下载 |
 | 库街区 | `*` | 同上 |
 | 森空岛 | **无** | 必须走 `/api/download`（`attachment`） |
+| HoYoLAB | **无** | 同上（图片 CDN 国内可直连，但无 CORS） |
+| X (Twitter) | `*`（X-Proxy `/media/*`） | 前端 blob 直下（不走 `/api/download`） |
 
 ---
 
@@ -698,7 +752,7 @@ curl -s http://127.0.0.1:8973/api/docs.md | head -20
 
 | 项目 | 规则 |
 |---|---|
-| 缓存键 | `sha256(provider|feed|source|game|keyword|cursor)`；帖子 `sha256(provider|post|post_id)`；meta `sha256("meta")` |
+| 缓存键 | `sha256(provider|feed|source|game|keyword|cursor)`；帖子 `sha256(provider|post|post_id)`；meta 为 `sha256("meta" + provider 列表)`（新增数据源时自动失效） |
 | TTL | feed **600s**、post **1800s**、meta **86400s** |
 | SWR | 过期后先返回旧值（`X-Cache: STALE`），后台刷新（Worker 用 `ctx.waitUntil()`；FastAPI 用后台任务） |
 | 并发去重 | 同键并发 miss 只回源一次，其余等待 |
@@ -757,11 +811,11 @@ export async function api<T>(path: string, params: Record<string, string | numbe
 }
 ```
 
-**下载一张图**（米游社/库街区直连，森空岛走中转）：
+**下载一张图**（米游社/库街区直连，森空岛/HoYoLAB 走中转）：
 
 ```ts
 export async function downloadImage(provider: string, url: string, filename: string) {
-  if (provider === "skland") {
+  if (provider === "skland" || provider === "hoyolab") {
     // 无 CORS：交给服务端 attachment
     location.href = `${BASE}/api/download?url=${encodeURIComponent(url)}`;
     return;
@@ -820,8 +874,20 @@ curl -s "$BASE/api/feed?provider=miyoushe&game=%E5%8E%9F%E7%A5%9E&source=hot&cou
 # 列表：森空岛终末地最新（pageSize 上游 ≤10）
 curl -s "$BASE/api/feed?provider=skland&game=%E7%BB%88%E6%9C%AB%E5%9C%B0&source=latest"
 
-# 列表：库街区鸣潮搜索
+# 列表：库街区鸣潮最新
 curl -s "$BASE/api/feed?provider=kuro&game=%E9%B8%A3%E6%BD%AE&source=latest"
+
+# 列表：HoYoLAB 原神 Cos 话题（后端需 COS_HOYOLAB_PROXY）
+curl -s "$BASE/api/feed?provider=hoyolab&game=%E5%8E%9F%E7%A5%9E&source=topic"
+
+# 列表：HoYoLAB 原神搜索 cosplay
+curl -s "$BASE/api/feed?provider=hoyolab&game=%E5%8E%9F%E7%A5%9E&source=search&keyword=cosplay"
+
+# 列表：X 原神热门（需 X-Proxy 与 COS_X_PROXY_BASE）
+curl -s "$BASE/api/feed?provider=x&game=%E5%8E%9F%E7%A5%9E&source=hot"
+
+# 列表：X Cosplay 综合最新
+curl -s "$BASE/api/feed?provider=x&game=cosplay&source=latest"
 
 # 详情
 curl -s "$BASE/api/posts/6546680?provider=skland" | python3 -m json.tool | head -40

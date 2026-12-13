@@ -3,7 +3,7 @@
 cosgallery 的公开只读 API（Cloudflare Workers + Hono + D1 + Cache API）。
 接口形状以 [`docs/API-CONTRACT.md`](../docs/API-CONTRACT.md) 为唯一真源，本目录是其 TS 端口。
 
-- 三源全接：`miyoushe`（原神 / 崩坏3 / 星穹铁道 / 大别野 / 绝区零）、`skland`（明日方舟 / 终末地）、`kuro`（鸣潮）
+- 五源全接：`miyoushe`（原神 / 崩坏3 / 星穹铁道 / 大别野 / 绝区零）、`skland`（明日方舟 / 终末地）、`kuro`（鸣潮）、`hoyolab`（原神 / 绝区零 / 星穹铁道）、`x`（8 游戏 + Cosplay 综合，经 X-Proxy）
 - 全部 GET、只读、无鉴权；防滥用靠限流 + 缓存
 - 服务端只缓存 JSON（帖子元数据 + 图片直链），**不缓存图片字节**
 
@@ -23,11 +23,11 @@ worker/
 │   ├── services.ts        # provider 注册、缓存层、限流器、健康度装配
 │   ├── env.ts / types.ts
 │   ├── routes/            # health / meta / feed / posts / media / docs / shared
-│   ├── providers/         # base / miyoushe / skland / kuro / catalog
+│   ├── providers/         # base / miyoushe / skland / kuro / hoyolab / x / catalog
 │   └── lib/               # md5 / hmac / hash / cache / cachekeys / ratelimit /
 │                          # errors / images / health / http / log / query /
 │                          # stringcache / time / maintenance
-└── tests/                 # vitest：签名向量 / 三源解析 / 缓存 / 限流 / 接口 / 手动联调
+└── tests/                 # vitest：签名向量 / 五源解析 / 缓存 / 限流 / 接口 / 手动联调
 ```
 
 ## 快速开始
@@ -89,7 +89,7 @@ curl -s localhost:8787/api/health
 错误模型：`{ detail, code, request_id }`（400/404/429/502/503/500）。
 CORS 由 `CORS_ORIGINS`（逗号分隔或 `*`）控制，并支持 OPTIONS 预检。
 
-## 三源实现要点
+## 五源实现要点
 
 ### 米游社（`src/providers/miyoushe.ts`）
 
@@ -194,13 +194,13 @@ pnpm test                                   # 离线单测
 LIVE=1 pnpm exec vitest run tests/live.manual.test.ts   # 真实上游联调（需外网）
 ```
 
-覆盖：MD5 RFC 向量、森空岛签名向量（Python 参考实现生成）、三源解析（stub fetch）、
+覆盖：MD5 RFC 向量、森空岛签名向量（Python 参考实现生成）、五源解析（stub fetch）、
 缓存键/多层缓存/SWR/single-flight/STALE-ERROR、限流令牌桶、图片白名单、接口级（Hono `app.request`：
 健康/元信息/feed/详情/图片/下载/429/404/400/502/503/CORS/文档）。
 
 ## 已知限制与风险
 
-1. **逆向接口风险**：三源均为非公开接口，随时可能加签/改字段/风控；缓存 + 限流只能缓解（附录 B4）。
+1. **逆向接口风险**：五源均为非公开接口，随时可能加签/改字段/风控；缓存 + 限流只能缓解（附录 B4）。
 2. 米游社列表接口不返回图片尺寸，`images[].width/height` 为 `null`（详情接口才有真实尺寸）。
 3. 森空岛 `sortType` 语义（1=热门、2=最新）由实测与后端结果对齐；上游若调整排序参数需重新核对。
 4. 库街区 `hot`（`searchType=1`）会忽略 `pageSize` 返回 20 条，翻页行为以 `hasNext` 为准。

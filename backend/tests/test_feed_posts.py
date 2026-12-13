@@ -1,4 +1,4 @@
-"""feed / posts 契约：三源统一形状、count 截断、游标、缓存与 400/404 错误。"""
+"""feed / posts 契约：四源统一形状、count 截断、游标、缓存与 400/404 错误。"""
 
 from __future__ import annotations
 
@@ -223,7 +223,7 @@ async def test_feed_search_keyword(api):
         {"provider": "kuro", "game": "原神"},
         {"provider": "miyoushe", "source": "nope"},
         {"provider": "miyoushe", "count": 501},
-        {"provider": "miyoushe", "cursor": "x" * 200},
+        {"provider": "miyoushe", "cursor": "x" * 3000},  # 超过 MAX_CURSOR_LENGTH=2048
     ],
 )
 async def test_feed_bad_request(api, params):

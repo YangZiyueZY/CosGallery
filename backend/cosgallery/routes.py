@@ -152,7 +152,9 @@ async def docs_markdown(request: Request) -> FileResponse:
 async def feed(
     request: Request,
     ctx: CtxDep,
-    provider: str = Query(default="miyoushe", description="数据源：miyoushe / skland / kuro"),
+    provider: str = Query(
+        default="miyoushe", description="数据源：miyoushe / skland / kuro / hoyolab / x"
+    ),
     game: str | None = Query(default=None, description="游戏名或别名；省略=该源首款游戏"),
     source: str = Query(default="hot", description="来源 id（见 /api/meta）"),
     keyword: str = Query(default="", description="source=search 时必填"),
@@ -221,14 +223,16 @@ async def post_detail(
     post_id: str,
     request: Request,
     ctx: CtxDep,
-    provider: str = Query(default="miyoushe", description="数据源：miyoushe / skland / kuro"),
+    provider: str = Query(
+        default="miyoushe", description="数据源：miyoushe / skland / kuro / hoyolab / x"
+    ),
     refresh: int = Query(default=0, ge=0, le=1, description="1 = 跳过缓存"),
 ) -> dict[str, Any]:
     source_provider = _resolve_provider(ctx, provider)
     try:
         pid = validate_post_id(post_id)
-        # 契约：米游社 / 库街区帖子 ID 必须纯数字；森空岛允许字母数字
-        if source_provider.id in {"miyoushe", "kuro"} and not pid.isdigit():
+        # 契约：米游社 / 库街区 / HoYoLAB 帖子 ID 必须纯数字；森空岛允许字母数字
+        if source_provider.id in {"miyoushe", "kuro", "hoyolab"} and not pid.isdigit():
             raise ValueError("帖子 ID 应为数字")
     except ValueError as exc:
         raise ApiError(400, str(exc), code=ErrorCode.BAD_REQUEST) from exc

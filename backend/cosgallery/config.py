@@ -23,6 +23,9 @@ ENV_FIELDS: Final[dict[str, tuple[str, str]]] = {
     "COS_HOST": ("host", "str"),
     "COS_PORT": ("port", "int"),
     "COS_PROXY": ("proxy", "str"),
+    "COS_HOYOLAB_PROXY": ("hoyolab_proxy", "str"),
+    "COS_X_PROXY_BASE": ("x_proxy_base", "str"),
+    "COS_X_MEDIA_BASE": ("x_media_base", "str"),
     "COS_TIMEOUT": ("timeout", "float"),
     "COS_CONCURRENCY": ("concurrency", "int"),
     "COS_FEED_TTL": ("feed_ttl", "int"),
@@ -48,6 +51,14 @@ class Settings(BaseModel):
     port: int = Field(default=8973, ge=1, le=65535)
     #: 上游代理；空串 = 直连
     proxy: str = ""
+    #: HoYoLAB 专用代理（COS_HOYOLAB_PROXY）：该源 API 在国内被封，留空时回退 proxy
+    hoyolab_proxy: str = ""
+    #: X (Twitter) 的 X-Proxy 基地址（COS_X_PROXY_BASE）；空串 = 该数据源不可用，
+    #: 请求时抛 UpstreamError（绝不直连 x.com，也不保存任何 X Cookie）
+    x_proxy_base: str = ""
+    #: X 媒体（图片/视频）的公开基址；空 = 跟随 x_proxy_base。本地开发常设为
+    #: https://x.ailian.kdns.fr，让浏览器从线上 X-Proxy 取图，而 API 仍可走本地 8787。
+    x_media_base: str = ""
     timeout: float = Field(default=20.0, gt=0)
     #: 上游并发上限（每个 provider 一个信号量）
     concurrency: int = Field(default=4, ge=1, le=64)

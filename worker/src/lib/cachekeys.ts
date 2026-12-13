@@ -39,7 +39,7 @@ export async function postCacheKey(provider: string, postId: string): Promise<st
   return sha256Hex(`${provider}|post|${String(postId).trim()}`);
 }
 
-/** meta 是进程内生成，键固定（便于观测同一份 JSON 的命中率）。 */
-export async function metaCacheKey(): Promise<string> {
-  return sha256Hex("meta|meta|meta|||");
+/** meta 是进程内生成；键带上 provider 列表，新增/下线数据源时自动失效。 */
+export async function metaCacheKey(providerIds: string): Promise<string> {
+  return sha256Hex(`meta|meta|meta|||${providerIds}`);
 }

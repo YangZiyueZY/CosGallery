@@ -221,7 +221,7 @@ const OPENAPI = {
     title: "cosgallery API",
     version: "1.0.0",
     description:
-      "公开只读画廊 API（米游社 / 森空岛 / 库街区）。全部接口为 GET、无需鉴权；错误模型见 components.schemas.Error。"
+      "公开只读画廊 API（米游社 / 森空岛 / 库街区 / HoYoLAB / X）。全部接口为 GET、无需鉴权；错误模型见 components.schemas.Error。"
   },
   servers: [{ url: "/", description: "当前站点" }],
   paths: {
@@ -269,7 +269,11 @@ const OPENAPI = {
           {
             name: "source",
             in: "query",
-            schema: { type: "string", default: "hot", enum: ["hot", "latest", "daily", "weekly", "monthly", "curated", "search"] }
+            schema: {
+              type: "string",
+              default: "hot",
+              enum: ["hot", "latest", "daily", "weekly", "monthly", "curated", "search", "topic", "cos"]
+            }
           },
           { name: "keyword", in: "query", schema: { type: "string" }, description: "source=search 时必填" },
           { name: "count", in: "query", schema: { type: "integer", minimum: 0, maximum: 500 }, description: "图片张数；省略/0 = 全部" },
@@ -347,7 +351,7 @@ const OPENAPI = {
 
 const DOCS_MARKDOWN = `# cosgallery API（Worker）
 
-公开只读画廊 API：米游社（原神 / 崩坏3 / 星穹铁道 / 大别野 / 绝区零）、森空岛（明日方舟 / 终末地）、库街区（鸣潮）。
+公开只读画廊 API：米游社（原神 / 崩坏3 / 星穹铁道 / 大别野 / 绝区零）、森空岛（明日方舟 / 终末地）、库街区（鸣潮）、HoYoLAB（原神 / 绝区零 / 星穹铁道）、X (Twitter)（8 款游戏 + Cosplay 综合，经 X-Proxy）。
 
 - 基地址：当前站点，前缀 \`/api\`
 - 全部接口为 **GET**、只读、无鉴权；防滥用靠限流
@@ -364,7 +368,7 @@ const DOCS_MARKDOWN = `# cosgallery API（Worker）
 | GET | \`/api/feed\` | 帖子 + 扁平图片列表，游标分页 |
 | GET | \`/api/posts/{post_id}\` | 单帖详情（正文块 + 图片尺寸 + 互动统计） |
 | GET | \`/api/image?url=\` | 图片流式透传（白名单域名） |
-| GET | \`/api/download?url=\` | 图片下载（attachment，上限 20 MB，森空岛无 CORS 时用） |
+| GET | \`/api/download?url=\` | 图片下载（attachment，上限 20 MB，森空岛 / HoYoLAB 无 CORS 时用） |
 | GET | \`/api/openapi.json\` | OpenAPI 3 规范 |
 | GET | \`/api/docs.md\` | 本文件 |
 
@@ -374,7 +378,8 @@ const DOCS_MARKDOWN = `# cosgallery API（Worker）
 \`keyword\`（source=search 必填）、\`count\`（图片张数，省略/0=本页全部，上限 500）、\`cursor\`、\`refresh\`（1=跳过缓存）。
 
 来源 id（各游戏可用集合以 \`/api/meta\` 为准）：\`hot\` 热门、\`latest\` 最新、\`daily\` 日榜、
-\`weekly\` 周榜、\`monthly\` 月榜、\`curated\` 精品（仅米游社部分游戏）、\`search\` 搜索。
+\`weekly\` 周榜、\`monthly\` 月榜、\`curated\` 精品（仅米游社部分游戏）、\`search\` 搜索、
+\`topic\` Cos 话题（HoYoLAB）、\`cos\` Cos 关键词搜索（HoYoLAB）。X 的 \`hot\` = 上游 Top、\`latest\` = 上游 Latest。
 
 ### 缓存
 
@@ -394,6 +399,9 @@ per-IP 令牌桶；超限返回 429 \`rate_limited\`，带 \`Retry-After\` 与
 | miyoushe | upload-bbs.miyoushe.com、upload-bbs.mihoyo.com、*.miyoushe.com、*.mihoyo.com |
 | skland | bbs.hycdn.cn、*.hycdn.cn、assets.skland.com |
 | kuro | prod-alicdn-community.kurobbs.com、*.kurobbs.com |
+| hoyolab | upload-os-bbs.hoyolab.com、*.hoyolab.com |
+
+X (Twitter) 的媒体由 X-Proxy 的 \`/media/*\` 直链提供（带 ACAO:*），不经过 \`/api/image\` 白名单。
 
 拒绝非 https、带 userinfo、非 443 端口、超 2048 字符与非白名单域名；重定向逐跳校验（最多 3 跳）。
 `;

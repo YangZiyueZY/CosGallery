@@ -28,6 +28,11 @@ export const IMAGE_HOST_POLICY: readonly ImageHostRule[] = [
     provider: "kuro",
     exact: ["prod-alicdn-community.kurobbs.com"],
     suffixes: [".kurobbs.com"]
+  },
+  {
+    provider: "hoyolab",
+    exact: ["upload-os-bbs.hoyolab.com"],
+    suffixes: [".hoyolab.com"]
   }
 ];
 

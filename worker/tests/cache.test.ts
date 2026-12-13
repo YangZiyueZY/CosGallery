@@ -38,7 +38,8 @@ describe("缓存键", () => {
     const key = await postCacheKey("skland", " 6546680 ");
     expect(key).toBe(await sha256Hex("skland|post|6546680"));
     expect(key).not.toBe(await feedCacheKey({ provider: "skland", source: "post", game: "6546680" }));
-    expect(await metaCacheKey()).toMatch(/^[0-9a-f]{64}$/);
+    expect(await metaCacheKey("miyoushe,skland,kuro,hoyolab")).toMatch(/^[0-9a-f]{64}$/);
+    expect(await metaCacheKey("miyoushe")).not.toBe(await metaCacheKey("miyoushe,skland"));
   });
 });
 

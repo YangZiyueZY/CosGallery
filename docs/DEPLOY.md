@@ -381,6 +381,8 @@ pnpm exec wrangler rollback             # 回滚上一版本
 | `UPSTREAM_TIMEOUT_MS` | 15000 | 上游超时 |
 | `IMAGE_MAX_BYTES` | 20971520 | 下载中转上限（20 MB） |
 | `SKLAND_TOKEN`（可选） | 空 | 预置森空岛游客 token；不填自动申请并缓存 |
+| `X_PROXY_BASE` | `https://x.ailian.kdns.fr` | X (Twitter) **API** 地址（X-Proxy 部署地址）；X-Proxy 的搜索 Cookie 在其自己的 secret 里 |
+| `X_MEDIA_BASE` | `https://x.ailian.kdns.fr` | 浏览器加载 X 图片/视频的公开基址；本地开发也建议指向线上，避免 8787 只对本机可见 |
 
 ### 6.2 后端（环境变量，见 `backend/cosgallery/config.py`）
 
@@ -388,7 +390,10 @@ pnpm exec wrangler rollback             # 回滚上一版本
 |---|---|---|
 | `COS_HOST` | `0.0.0.0` | 监听地址 |
 | `COS_PORT` | `8973` | 监听端口 |
-| `COS_PROXY` | 空（直连） | 上游 HTTP 代理 |
+| `COS_PROXY` | 空（直连） | 全局上游 HTTP 代理 |
+| `COS_HOYOLAB_PROXY` | 空（回退 `COS_PROXY`） | 只给 HoYoLAB 用的代理（如 `http://127.0.0.1:7897`）。HoYoLAB API 国内不可直连；Worker 在境外边缘无需配置 |
+| `COS_X_PROXY_BASE` | 空 | X (Twitter) 的 X-Proxy **API** 地址：本地 `http://127.0.0.1:8787`，生产 `https://x.ailian.kdns.fr`；未配置时 X 源报错，其他源不受影响 |
+| `COS_X_MEDIA_BASE` | 空（跟随 `COS_X_PROXY_BASE`） | X 图片/视频的公开基址；本地开发建议设 `https://x.ailian.kdns.fr`，让浏览器从线上 X-Proxy 取媒体 |
 | `COS_TIMEOUT` | `20.0` | 上游超时（秒） |
 | `COS_CONCURRENCY` | `4` | 每 provider 的上游并发上限 |
 | `COS_FEED_TTL` / `COS_POST_TTL` / `COS_META_TTL` | 600 / 1800 / 86400 | 缓存秒数（契约 §5） |
@@ -400,6 +405,10 @@ pnpm exec wrangler rollback             # 回滚上一版本
 | `COS_DATA_DIR` | `data` | 缓存 SQLite 所在目录 |
 
 > 旧版 `config.json` 与 `PUT /api/config`、`COS_API_TOKEN`、下载目录等服务端设置已随裁剪移除；服务端参数只走环境变量。
+>
+> 自托管在国内时，HoYoLAB 的 API 请求会失败（地区封锁）；设置 `COS_HOYOLAB_PROXY` 走本机/机房海外代理即可（图片 CDN 直连不受影响）。Cloudflare Worker 的出口在境外，不需要代理。
+>
+> X (Twitter) 的 API 与媒体都需要代理：部署一个 X-Proxy（参考 `/home/kingdove/X-Proxy` 项目，Cloudflare Worker 或本地 dev server），再把 `COS_X_PROXY_BASE` / Worker `X_PROXY_BASE` 指向它；cosgallery 本身不保存 X Cookie。
 
 ### 6.3 前端（构建/开发期）
 
@@ -490,8 +499,8 @@ docker compose up --build
 ## 9. 部署核对清单
 
 - [ ] 后端 `/api/health` 200，`X-API-Version: 1`
-- [ ] `/api/meta` 含三家 provider 与各游戏 sources
-- [ ] 三家 feed 各拉一次（米游社/森空岛/库街区）都有图
+- [ ] `/api/meta` 含五家 provider 与各游戏 sources
+- [ ] 五家 feed 各拉一次（米游社/森空岛/库街区/HoYoLAB/X）都有图（HoYoLAB 需 `COS_HOYOLAB_PROXY`，X 需 X-Proxy 与 `COS_X_PROXY_BASE` / `X_PROXY_BASE`）
 - [ ] `X-Cache` 二次请求变 `HIT`
 - [ ] 429 有 `Retry-After` 与 `X-RateLimit-*`
 - [ ] `/api/image` 白名单外 URL 返回 400
