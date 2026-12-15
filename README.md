@@ -6,7 +6,7 @@
 [![License](https://img.shields.io/badge/license-MIT-2f6f5e?style=flat-square)](LICENSE)
 [![Vue](https://img.shields.io/badge/Vue-3-2f6f5e?style=flat-square)](frontend)
 [![Cloudflare Workers](https://img.shields.io/badge/Workers-Hono-f38020?style=flat-square)](worker)
-[![Tests](https://img.shields.io/badge/tests-216%20%2B%20165%20%2B%2047-2f6f5e?style=flat-square)](#-测试)
+[![Tests](https://img.shields.io/badge/tests-311%20%2B%20244%20%2B%2047-2f6f5e?style=flat-square)](#-测试)
 
 **在线体验**：**<https://cos.ailian.kdns.fr>**
 
@@ -48,7 +48,9 @@
 ### 浏览
 
 - **五源**：米游社（原神 / 崩坏3 / 星穹铁道 / 大别野 / 绝区零）、森空岛（明日方舟 / 终末地）、库街区（鸣潮）、HoYoLAB（原神 / 绝区零 / 星穹铁道）、X（原神 / 绝区零 / 星穹铁道 / 鸣潮 / 终末地 / 异环 / 蔚蓝档案 / 明日方舟 / Cosplay 综合）。
-- **来源按游戏自适应**：热门 / 最新 / 日榜 / 周榜 / 月榜 / 精品 / 搜索 / Cos 话题 / Cos 搜索。每款游戏只显示它真正支持的来源，由 `/api/meta` 决定，前端不硬编码。
+- **来源按游戏自适应**：热门 / 最新 / 日榜 / 周榜 / 月榜 / 精品 / 搜索 / Cos 话题 / Cos 搜索。每款游戏只显示它真正支持的来源，由 `/api/meta` 决定，前端不硬编码。**五家数据源都支持 `search` 关键词搜索。**
+- **二步筛选（服务端）**：先按「数据源 + 游戏 + 来源」选分类，再添加自定义关键词（全部需出现，AND；可多个、可点标签）。关键词随 `GET /api/feed?keywords=` 传给后端，被拼进上游搜索关键词（如 `cosplay` + `kigurumi` → `cosplay kigurumi`），返回前再校验标题/正文/标签/作者；不预取全部分区，每页仍按原有分页拉取。
+- **米游社视频与标签**：米游社视频帖（`view_type=5`）用 `vod_list` 1080P mp4 播放；帖子标签（`topics`）随 feed/detail 返回。
 - **行优先网格**：相邻帖子左右并排；≥1200px 三列、≥640px 两列、手机上仍保持两列。
 - **灯箱**：原图查看、方向键切换、Esc 关闭、原帖入口。
 
@@ -76,7 +78,7 @@
 | `hoyolab` | HoYoLAB | 原神、绝区零、星穹铁道 | 公开接口（API 国内需代理） | **无** | `/api/download` 中转 |
 | `x` | X (Twitter) | 原神、绝区零、星穹铁道、鸣潮、终末地、异环、蔚蓝档案、明日方舟、Cosplay 综合 | 经 X-Proxy（服务端 X Cookie，cosgallery 不保存） | `*`（X-Proxy 媒体） | 前端直下 |
 
-来源统一 id：`hot` / `latest` / `daily` / `weekly` / `monthly` / `curated` / `search` / `topic` / `cos`。**实际支持哪些以 `/api/meta` 为准。** X 的 `hot` = 上游 `Top`、`latest` = 上游 `Latest`。
+来源统一 id：`hot` / `latest` / `daily` / `weekly` / `monthly` / `curated` / `search` / `topic` / `cos`。**实际支持哪些以 `/api/meta` 为准。** X 的 `hot` = 上游 `Top`、`latest` = 上游 `Latest`；`search` 五家全部支持。
 
 > 五家都**不需要用户登录**：森空岛走匿名 token 接口拿签名密钥，库街区的 `devCode` 由客户端随机生成即可，HoYoLAB 走公开社区接口；X 的搜索由独立的 X-Proxy 用服务端 Cookie 代理，cosgallery 不保存任何 X 账号信息。
 
@@ -111,9 +113,9 @@ cosgallery/
 
 | 端 | 职责 | 技术 | 测试 |
 |---|---|---|---|
-| `backend/` | 同一份契约的 Python 实现，本地开发与自托管 | FastAPI · httpx · pydantic | pytest 100 项 |
+| `backend/` | 同一份契约的 Python 实现，本地开发与自托管 | FastAPI · httpx · pydantic | pytest 311 项 |
 | `frontend/` | 全部 UI；收藏/设置落浏览器 | Vue 3 · Pinia · Router · Vite | CDP 断言 47 项 |
-| `worker/` | 生产 API：转发 + 整形 + 缓存 + 限流 | Hono · D1 · Cache API | vitest 91 项 |
+| `worker/` | 生产 API：转发 + 整形 + 缓存 + 限流 | Hono · D1 · Cache API | vitest 244 项 |
 
 三端共用一份冻结契约：[docs/API-CONTRACT.md](docs/API-CONTRACT.md)。
 
@@ -221,10 +223,10 @@ curl -s "https://<你的域名>/api/feed?provider=skland&game=%E7%BB%88%E6%9C%AB
 
 | 命令 | 覆盖 |
 |---|---|
-| `cd backend && python3 -m pytest -q` | 216 项：契约、五源解析、缓存 SWR、限流、SSRF 白名单 |
+| `cd backend && python3 -m pytest -q` | 311 项：契约、五源解析/搜索/服务端关键词、缓存 SWR、限流、SSRF 白名单 |
 | `cd frontend && pnpm typecheck && pnpm build` | 类型检查 + 构建 |
 | `cd frontend && node tests/ui_check.mjs --base http://127.0.0.1:4173` | 47 项 CDP 断言：导航定身、无横向溢出、相邻帖子并排、灯箱、收藏 IndexedDB、设置持久化、五源出图、下载 |
-| `cd worker && pnpm typecheck && pnpm test` | 91 项：路由、缓存、限流、图片校验、签名向量 |
+| `cd worker && pnpm typecheck && pnpm test` | 244 项：路由、缓存、限流、图片校验、签名向量、五源搜索/标签/视频/服务端关键词 |
 | `cd worker && LIVE=1 pnpm exec vitest run tests/live.manual.test.ts` | 4 项真实上游联调（默认跳过） |
 
 ---

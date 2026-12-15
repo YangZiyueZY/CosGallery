@@ -5,12 +5,19 @@ from __future__ import annotations
 import pytest
 
 from conftest import (
+    HOYOLAB_POST_ID,
     KURO_VIDEO_COVER,
     KURO_VIDEO_ID,
     KURO_VIDEO_POST_ID,
+    MIYOUSHE_VIDEO_COVER,
+    MIYOUSHE_VIDEO_POST_ID,
+    MIYOUSHE_VOD_URLS,
     VOD_PLAY_URL,
+    X_PHOTO_TWEET_ID,
     kuro_video_detail_payload,
     kuro_video_list_payload,
+    miyoushe_video_detail_payload,
+    miyoushe_video_list_payload,
 )
 
 
@@ -19,6 +26,7 @@ REQUIRED_FEED_KEYS = {
     "game",
     "source",
     "keyword",
+    "keywords",
     "count",
     "cursor",
     "next_cursor",
@@ -40,9 +48,12 @@ REQUIRED_POST_KEYS = {
     "cover",
     "images",
     "image_count",
-    # 视频帖支持（kuro）：普通帖固定 post_type=0 / video=None
+    # 视频帖支持（kuro / miyoushe / x）：普通帖固定 post_type=0 / video=None
     "post_type",
     "video",
+    # 二步筛选用：帖子标签 + 正文纯文本
+    "tags",
+    "text",
 }
 
 REQUIRED_FLAT_IMAGE_KEYS = {
@@ -199,6 +210,135 @@ async def test_feed_kuro_video_post_contract(api):
     second = body["images"][1]
     assert second["video_id"] is None
     assert second["post_type"] == 0
+
+
+
+@pytest.mark.parametrize(
+    ("provider", "game", "source", "tags", "text"),
+    [
+        ("miyoushe", "原神", "hot", ["Cosplay", "cos正片"], "米游社正文 0"),
+        ("skland", "终末地", "latest", ["创作者应援", "赫拉格"], "森空岛正文 0 尾巴"),
+        ("kuro", "鸣潮", "hot", ["Cosplay"], "库街区正文 0"),
+        ("hoyolab", "原神", "cos", ["Cosplay"], f"HoYoLAB 正文 {HOYOLAB_POST_ID}"),
+        (
+            "x",
+            "原神",
+            "hot",
+            [],
+            "Genshin cosplay 原神コス 0 &amp; more\n第二行不参与标题",
+        ),
+    ],
+)
+async def test_feed_posts_tags_and_text(api, provider, game, source, tags, text):
+    """二步筛选字段：所有 provider 的 posts[] 都带 tags[] 与 text。"""
+
+    response = await api.client.get(
+        "/api/feed", params={"provider": provider, "game": game, "source": source}
+    )
+    assert response.status_code == 200
+    post = response.json()["posts"][0]
+    assert post["tags"] == tags
+    assert post["text"] == text
+
+
+@pytest.mark.parametrize(
+    ("provider", "post_id", "tags"),
+    [
+        ("miyoushe", "80000000", ["Cosplay", "cos正片"]),
+        ("skland", "6540000", ["创作者应援", "赫拉格"]),
+        ("kuro", "1570000000000000000", ["Cosplay", "清宵"]),
+        ("hoyolab", HOYOLAB_POST_ID, ["Cosplay"]),
+        ("x", X_PHOTO_TWEET_ID, []),
+    ],
+)
+async def test_post_detail_tags(api, provider, post_id, tags):
+    response = await api.client.get(f"/api/posts/{post_id}", params={"provider": provider})
+    assert response.status_code == 200
+    assert response.json()["tags"] == tags
+
+
+async def test_feed_miyoushe_video_post_contract(api):
+    api.upstream.miyoushe_list = miyoushe_video_list_payload()
+    api.upstream.miyoushe_detail = miyoushe_video_detail_payload()
+
+    feed = await api.client.get("/api/feed", params={"provider": "miyoushe", "source": "hot"})
+    assert feed.status_code == 200
+    body = feed.json()
+    post = body["posts"][0]
+    assert post["post_type"] == 2
+    assert post["video"] == {
+        "id": MIYOUSHE_VIDEO_POST_ID,
+        "cover": MIYOUSHE_VIDEO_COVER,
+        "width": 1080,
+        "height": 1920,
+    }
+    # 视频帖 feed 的 images 只放封面
+    assert [image["url"] for image in post["images"]] == [MIYOUSHE_VIDEO_COVER]
+    assert post["image_count"] == 1
+    flat = body["images"][0]
+    assert flat["video_id"] == MIYOUSHE_VIDEO_POST_ID
+    assert flat["post_type"] == 2
+    assert flat["url"] == MIYOUSHE_VIDEO_COVER
+
+    detail = await api.client.get(
+        f"/api/posts/{MIYOUSHE_VIDEO_POST_ID}", params={"provider": "miyoushe"}
+    )
+    assert detail.status_code == 200
+    detail_body = detail.json()
+    assert detail_body["video"] == {
+        "id": MIYOUSHE_VIDEO_POST_ID,
+        "cover": MIYOUSHE_VIDEO_COVER,
+        "width": 1080,
+        "height": 1920,
+        "duration": 20,
+        "url": MIYOUSHE_VOD_URLS["1080P"],
+    }
+    assert detail_body["images"] == []  # 封面不进 images，交给播放器渲染
+    assert detail_body["content"][-1] == {
+        "type": "video",
+        "url": MIYOUSHE_VOD_URLS["1080P"],
+        "cover": MIYOUSHE_VIDEO_COVER,
+        "width": 1080,
+        "height": 1920,
+        "duration": 20,
+    }
+    assert detail_body["tags"] == ["cos正片", "令人心动的COS"]
+
+
+@pytest.mark.parametrize("provider", ["skland", "kuro", "x"])
+async def test_feed_search_keyword_required_all_sources(api, provider):
+    missing = await api.client.get(
+        "/api/feed", params={"provider": provider, "source": "search"}
+    )
+    assert missing.status_code == 400
+    assert missing.json()["code"] == "bad_request"
+
+
+async def test_feed_search_skland_and_kuro(api):
+    skland = await api.client.get(
+        "/api/feed",
+        params={"provider": "skland", "game": "终末地", "source": "search", "keyword": "cos"},
+    )
+    assert skland.status_code == 200
+    skland_body = skland.json()
+    assert skland_body["keyword"] == "cos"
+    assert skland_body["next_cursor"] == "2"
+    assert skland_body["has_more"] is True
+    assert [post["post_id"] for post in skland_body["posts"]] == ["6570000", "6570001"]
+
+    kuro = await api.client.get(
+        "/api/feed",
+        params={"provider": "kuro", "game": "鸣潮", "source": "search", "keyword": "心月狐"},
+    )
+    assert kuro.status_code == 200
+    kuro_body = kuro.json()
+    assert kuro_body["next_cursor"] == "2"
+    # <em> 高亮必须清掉；无图纯文字帖被跳过
+    assert all("<em>" not in post["title"] for post in kuro_body["posts"])
+    assert [post["post_id"] for post in kuro_body["posts"]] == [
+        "1574960234655563710",
+        "1574960234655563810",
+    ]
 
 
 async def test_feed_search_keyword(api):

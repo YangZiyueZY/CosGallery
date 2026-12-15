@@ -3,6 +3,8 @@
 上游（X-Proxy，默认部署在 https://x.ailian.kdns.fr，本地开发 http://127.0.0.1:8787）：
 - 搜索 GET {COS_X_PROXY_BASE}/api/search?q=<raw query>&f=top|latest&cursor=<cursor>
   -> { query, product, tweets[], cursor, source }，单页固定 20 条；
+  三种来源：hot -> f=top、latest -> f=latest、search -> f=latest（用用户关键词，
+  自动补 cosplay 与分区游戏名，cursor 直接透传上游原始值，不做复合编码）；
 - 详情 GET {COS_X_PROXY_BASE}/api/tweet/{id} -> { tweet, replies, ... }，404 = 不存在；
 - 媒体地址是相对路径（/media/pbs.twimg.com/...），必须用 COS_X_PROXY_BASE 拼成绝对地址；
   浏览器直连 X-Proxy 取图，所以 X 不加入 IMAGE_WHITELIST（/api/image 不代理 X 媒体）。
@@ -36,11 +38,13 @@ import httpx
 from ..config import Settings
 from ..constants import DEFAULT_USER_AGENT
 from ..errors import UpstreamError
+from ..utils import join_query, normalize_keywords
 from .base import (
     FeedPage,
     GameSpec,
     ProviderMeta,
     SourceSpec,
+    filter_page,
     make_content,
     make_detail,
     make_image,
@@ -65,6 +69,15 @@ MAX_REQUESTS_PER_FEED: Final[int] = 3
 
 #: 来源 -> X 搜索排序（f 参数）：热门=Top，最新=Latest
 SOURCE_PRODUCTS: Final[dict[str, str]] = {"hot": "top", "latest": "latest"}
+
+#: 搜索来源固定用 f=latest（要最新结果，而不是 Top 的旧爆款）
+SEARCH_PRODUCT: Final[str] = "latest"
+
+#: 搜索时若关键词里没有 cos 词，自动补这个（保证结果仍落在 Cos 画廊）
+COS_QUERY_TERM: Final[str] = "cosplay"
+
+#: 正文 hashtag（#cosplay / #原神 / #コスプレ …）
+_HASHTAG: Final[re.Pattern[str]] = re.compile(r"#(\w+)")
 
 #: 综合分区（固定排在 8 个游戏之后）
 COSPLAY_ID: Final[str] = "cosplay"
@@ -179,7 +192,9 @@ QUERY_POOLS: Final[dict[str, tuple[str, ...]]] = {
 
 _HOT = SourceSpec("hot", "热门")
 _LATEST = SourceSpec("latest", "最新")
-_SOURCES: Final[tuple[SourceSpec, ...]] = (_HOT, _LATEST)
+_SEARCH = SourceSpec("search", "搜索")
+#: 分区来源顺序 = 前端默认顺序（hot 是默认来源，search 放最后）
+_SOURCES: Final[tuple[SourceSpec, ...]] = (_HOT, _LATEST, _SEARCH)
 
 _GAMES: Final[tuple[GameSpec, ...]] = (
     *(
@@ -270,8 +285,12 @@ class XProvider:
         *,
         keyword: str = "",
         cursor: str | None = None,
+        keywords: list[str] | None = None,
     ) -> FeedPage:
-        # keyword 不参与：X 只有 hot / latest 两个来源，搜索词由分区的 query 池轮换决定
+        terms = normalize_keywords(keywords)
+        # hot / latest 的搜索词由分区的 query 池轮换决定；search 用用户关键词
+        if source == "search":
+            return await self._search_feed(game, keyword, cursor, terms)
         product = SOURCE_PRODUCTS.get(source)
         if product is None:
             raise UpstreamError(f"暂不支持该来源：{source}")
@@ -288,7 +307,11 @@ class XProvider:
         requests = 0
         while requests < MAX_REQUESTS_PER_FEED:
             requests += 1
-            params: dict[str, Any] = {"q": pool[index], "f": product}
+            # query 池每条 query 都追加用户关键词（空格连接），如 "#cosplay #原神 胡桃"
+            params: dict[str, Any] = {
+                "q": join_query(pool[index], terms),
+                "f": product,
+            }
             if upstream_cursor:
                 params["cursor"] = upstream_cursor
             payload = await self._get(base, SEARCH_PATH, params)
@@ -321,7 +344,59 @@ class XProvider:
                 break
             index += 1
             upstream_cursor = ""
-        return FeedPage(posts=posts, next_cursor=next_cursor, has_more=bool(next_cursor))
+        page = FeedPage(posts=posts, next_cursor=next_cursor, has_more=bool(next_cursor))
+        # 返回前校验：只保留命中全部用户关键词的帖子；分页/游标沿用上面原有逻辑
+        return filter_page(page, terms)
+
+    async def _search_feed(
+        self,
+        game: GameSpec,
+        keyword: str,
+        cursor: str | None,
+        keywords: list[str] | None = None,
+    ) -> FeedPage:
+        """按用户关键词搜索（f=latest，cursor 直接透传 X-Proxy 的原始游标）。
+
+        keywords 追加在用户关键词之后，再走 build_search_query 的 cosplay/游戏名补全。
+        """
+
+        terms = normalize_keywords(keywords)
+        query = build_search_query(game, join_query(keyword, terms))
+        if not query:
+            raise UpstreamError("请指定搜索内容")
+        base = self._base()
+        media_base = self.media_base
+        cursor_value = _text(cursor)
+        seen: set[str] = set()
+        posts: list[dict[str, Any]] = []
+        next_cursor: str | None = None
+        requests = 0
+        while requests < MAX_REQUESTS_PER_FEED:
+            requests += 1
+            params: dict[str, Any] = {"q": query, "f": SEARCH_PRODUCT}
+            if cursor_value:
+                params["cursor"] = cursor_value
+            payload = await self._get(base, SEARCH_PATH, params)
+            for post in _normalize_feed_posts(media_base, payload.get("tweets"), game.id):
+                post_id = post["post_id"]
+                if post_id in seen:
+                    continue
+                seen.add(post_id)
+                posts.append(post)
+            advanced = _text(payload.get("cursor"))
+            if advanced and advanced == cursor_value:
+                advanced = ""  # 上游游标没推进：当作到底，避免前端死循环
+            # 本页过滤后为空 -> 继续往后翻（最多 MAX_REQUESTS_PER_FEED 次请求）
+            if posts or not advanced:
+                next_cursor = advanced or None
+                break
+            cursor_value = advanced
+        else:
+            # 预算用尽且一直过滤空：把当前上游 cursor 透出，前端还能继续翻
+            next_cursor = cursor_value or None
+        page = FeedPage(posts=posts, next_cursor=next_cursor, has_more=bool(next_cursor))
+        # 返回前校验：只保留命中全部用户关键词的帖子；不因 0 命中额外翻页
+        return filter_page(page, terms)
 
     async def post_detail(self, post_id: str) -> dict[str, Any] | None:
         pid = str(post_id or "").strip()
@@ -497,6 +572,42 @@ def _accept(text: str, partition: str) -> bool:
     return _game_hit(text, partition)
 
 
+def build_search_query(game: GameSpec, keyword: str) -> str:
+    """搜索查询词：用户关键词 + 必要的 cosplay / 分区游戏名。
+
+    - 关键词里没有 cos 词（cosplay/cos/コスプレ…）就补 " cosplay"；
+    - 游戏分区且关键词里没有该分区任一别名，就补 " <分区 id>"（如「原神」）；
+    - cosplay 综合分区不补游戏名。补全后仍按分区过滤，结果不会跑出 Cos 画廊。
+    """
+
+    raw = _text(keyword)
+    if not raw:
+        return ""
+    parts = [raw]
+    if not has_cos(raw):
+        parts.append(COS_QUERY_TERM)
+    aliases = GAME_ALIASES.get(game.id, ())
+    if game.id != COSPLAY_ID and not any(matches_alias(raw, alias) for alias in aliases):
+        parts.append(game.id)
+    return " ".join(parts)
+
+
+def _hashtags(text: str) -> list[str]:
+    """正文里的 hashtag（去掉 #，去重且保留出现顺序）。"""
+
+    if not text:
+        return []
+    tags: list[str] = []
+    seen: set[str] = set()
+    for match in _HASHTAG.finditer(unescape(text)):
+        tag = match.group(1).strip()
+        if not tag or tag in seen:
+            continue
+        seen.add(tag)
+        tags.append(tag)
+    return tags
+
+
 # ---------------------------------------------------------------------------
 # 归一键值
 # ---------------------------------------------------------------------------
@@ -646,6 +757,7 @@ def _normalize_feed_post(
         return None
 
     media = _media_items(tweet)
+    tags = _hashtags(text)
     videos = [item for item in media if item["type"] in _VIDEO_TYPES]
     if videos:
         # 视频 / GIF 帖：images 只放封面，post_type=2，绝不混入普通 photo
@@ -670,6 +782,8 @@ def _normalize_feed_post(
                 width=item.get("width"),
                 height=item.get("height"),
             ),
+            tags=tags,
+            text=text,
         )
 
     images = _dedupe(
@@ -696,6 +810,8 @@ def _normalize_feed_post(
         images=images,
         post_type=0,
         video=None,
+        tags=tags,
+        text=text,
     )
 
 
@@ -715,6 +831,7 @@ def _normalize_detail(
     )
     video = _detail_video(base, media, post_id)
     stats = tweet.get("stats") if isinstance(tweet.get("stats"), dict) else {}
+    text = _text(tweet.get("text"))
     return make_detail(
         provider="x",
         post_id=post_id,
@@ -722,7 +839,7 @@ def _normalize_detail(
         title=_title(tweet),
         author=_author(tweet),
         created_at=_created_at(tweet),
-        content=make_content(text=_text(tweet.get("text")), images=photos),
+        content=make_content(text=text, images=photos),
         images=photos,
         stats={
             "likes": stats.get("likes"),
@@ -730,6 +847,7 @@ def _normalize_detail(
             "views": parse_count(stats.get("views")),
         },
         video=video,
+        tags=_hashtags(text),
     )
 
 

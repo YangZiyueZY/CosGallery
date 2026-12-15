@@ -24,6 +24,7 @@
 
 import { UpstreamError } from "../lib/errors";
 import { readJsonSafe, timeoutSignal } from "../lib/http";
+import { filterPostsByKeywords, joinQuery, normalizeKeywords } from "../lib/keywords";
 import {
   asBoolean,
   asNumber,
@@ -63,7 +64,8 @@ const REQUEST_HEADERS: Record<string, string> = {
 
 const SOURCES: SourceDescriptor[] = [
   { id: "hot", label: "热门" },
-  { id: "latest", label: "最新" }
+  { id: "latest", label: "最新" },
+  { id: "search", label: "搜索" }
 ];
 
 /** 排序映射：hot -> f=top；latest -> f=latest（实测口径）。 */
@@ -174,6 +176,10 @@ export class XProvider implements Provider {
     if (!gameSupportsSource(game, query.source)) {
       throw new UpstreamError(`X 不支持该来源：${query.source}`, this.id);
     }
+    const keywords = normalizeKeywords(query.keywords);
+    if (query.source === "search") {
+      return this.fetchSearchFeed(context, game, query.keyword, query.cursor, keywords);
+    }
     const product = PRODUCTS[query.source];
     if (!product) {
       throw new UpstreamError(`X 不支持该来源：${query.source}`, this.id);
@@ -192,7 +198,9 @@ export class XProvider implements Provider {
     let nextCursor: string | null = null;
 
     for (let attempt = 0; attempt < MAX_SEARCH_REQUESTS; attempt += 1) {
-      const rawQuery = pool[queryIndex]!;
+      const poolQuery = pool[queryIndex]!;
+      // 每条 query 池 query 都追加用户关键词（空格连接）；无 keywords 时原样透传。
+      const rawQuery = keywords.length > 0 ? joinQuery(poolQuery, keywords) : poolQuery;
       const page = await this.search(context, rawQuery, product, xCursor);
       for (const tweet of page.tweets) {
         const post = this.normalizePost(tweet, game.id);
@@ -220,7 +228,62 @@ export class XProvider implements Provider {
       }
     }
 
-    return { posts, next_cursor: nextCursor, has_more: nextCursor !== null };
+    // 返回前校验放在分页循环之后：只丢弃不命中 keywords 的帖子，
+    // 不因关键词 0 命中而额外翻页，也不改动 next_cursor/has_more。
+    return {
+      posts: filterPostsByKeywords(posts, keywords),
+      next_cursor: nextCursor,
+      has_more: nextCursor !== null
+    };
+  }
+
+  /**
+   * 搜索源：用调用方 keyword 走 /api/search（f=latest），自动补 cosplay 与分区游戏名；
+   * 过滤规则与 hot/latest 完全相同；游标直接使用 X-Proxy 的原始 cursor。
+   * 二步筛选 keywords 追加在用户 keyword 之后，再交给 buildXSearchQuery 补全。
+   */
+  private async fetchSearchFeed(
+    context: ProviderContext,
+    game: GameDescriptor,
+    keyword: string,
+    cursor: string | null,
+    keywords: readonly string[] = []
+  ): Promise<FeedPage> {
+    const base = keywords.length > 0 ? joinQuery(keyword, keywords) : keyword;
+    const rawQuery = buildXSearchQuery(game.id, base);
+    if (!rawQuery) throw new UpstreamError("请指定搜索内容", this.id);
+    const posts: FeedPost[] = [];
+    const seen = new Set<string>();
+    let xCursor = stringifyCursor(cursor);
+    let nextCursor: string | null = null;
+    let exhausted = true;
+    // 单页过滤后为空时继续往后翻，最多 MAX_SEARCH_REQUESTS 页。
+    for (let attempt = 0; attempt < MAX_SEARCH_REQUESTS; attempt += 1) {
+      const page = await this.search(context, rawQuery, "latest", xCursor);
+      for (const tweet of page.tweets) {
+        const post = this.normalizePost(tweet, game.id);
+        if (!post || seen.has(post.post_id)) continue;
+        seen.add(post.post_id);
+        posts.push(post);
+      }
+      // 上游游标没推进时当作到底，避免前端死循环。
+      let advanced = page.cursor;
+      if (advanced !== null && advanced === xCursor) advanced = null;
+      if (posts.length > 0 || advanced === null) {
+        nextCursor = advanced;
+        exhausted = false;
+        break;
+      }
+      xCursor = advanced;
+    }
+    // 预算用尽且一直过滤空：把当前上游 cursor 透出，前端还能继续翻。
+    if (exhausted) nextCursor = xCursor;
+    // 返回前校验放在分页循环之后：不因关键词 0 命中而额外翻页/改游标。
+    return {
+      posts: filterPostsByKeywords(posts, keywords),
+      next_cursor: nextCursor,
+      has_more: nextCursor !== null
+    };
   }
 
   async fetchPost(context: ProviderContext, postId: string): Promise<PostDetail | null> {
@@ -320,7 +383,8 @@ export class XProvider implements Provider {
     if (asBoolean(tweet.sensitive)) return null;
     const id = stringifyCursor(tweet.id);
     if (!id) return null;
-    const text = asString(tweet.text);
+    // 与后端 _text 一致：text 去首尾空白后再参与过滤 / 标题 / tags / text。
+    const text = asString(tweet.text).trim();
     if (!acceptsTweet(text, gameId)) return null;
 
     const media = readMedia(tweet.media, this.mediaBase);
@@ -343,7 +407,9 @@ export class XProvider implements Provider {
         images: [image],
         image_count: 1,
         post_type: 2,
-        video: { id, cover: image.url, width: video.width, height: video.height }
+        video: { id, cover: image.url, width: video.width, height: video.height },
+        tags: extractHashtags(text),
+        text
       };
     }
 
@@ -364,12 +430,14 @@ export class XProvider implements Provider {
       images,
       image_count: images.length,
       post_type: 0,
-      video: null
+      video: null,
+      tags: extractHashtags(text),
+      text
     };
   }
 
   private normalizeDetail(tweet: Record<string, unknown>, id: string): PostDetail {
-    const rawText = asString(tweet.text);
+    const rawText = asString(tweet.text).trim();
     const media = readMedia(tweet.media, this.mediaBase);
     const photos = media.filter((item) => item.type === "photo" && item.src !== "");
     const videos = media.filter((item) => item.type !== "photo" && (item.src !== "" || item.poster !== ""));
@@ -409,7 +477,8 @@ export class XProvider implements Provider {
       content,
       images,
       stats: statsOf(tweet),
-      video: videoMetas[0] ?? null
+      video: videoMetas[0] ?? null,
+      tags: extractHashtags(rawText)
     };
   }
 }
@@ -519,6 +588,36 @@ export function hasCosText(raw: string): boolean {
   // cosplayer ⊃ cosplay、コスプレイヤー ⊃ コスプレ，无需单独判断。
   if (lowered.includes("cosplay") || lowered.includes("コスプレ")) return true;
   return COS_LATIN_RE.test(lowered);
+}
+
+/**
+ * 搜索词补全：缺 cos 词补 " cosplay"；8 个游戏分区缺该游戏任一别名时末尾补 " {gameId}"；
+ * cosplay 综合分区不补游戏名。
+ */
+export function buildXSearchQuery(gameId: string, keyword: string): string {
+  const raw = keyword.trim();
+  if (!raw) return "";
+  let query = raw;
+  if (!hasCosText(query)) query = `${query} cosplay`.trim();
+  if (gameId !== COSPLAY_GAME_ID) {
+    const terms = GAME_TERMS[gameId] ?? [];
+    if (!matchesAnyTerm(squashText(raw), terms)) query = `${query} ${gameId}`.trim();
+  }
+  return query;
+}
+
+/** 正文里的 hashtag：去掉 #，按出现顺序去重。 */
+export function extractHashtags(raw: string): string[] {
+  const tags: string[] = [];
+  const seen = new Set<string>();
+  // 与后端一致：先解 HTML 实体（&#x795E; -> 神）再提取。
+  for (const match of decodeHtmlEntities(raw).matchAll(/#([\p{L}\p{N}_]+)/gu)) {
+    const tag = match[1] ?? "";
+    if (!tag || seen.has(tag)) continue;
+    seen.add(tag);
+    tags.push(tag);
+  }
+  return tags;
 }
 
 /** 按分区过滤（游戏分区 / cosplay 综合排除）。 */

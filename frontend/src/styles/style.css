@@ -588,6 +588,115 @@ svg { display: block; }
   border-bottom-color: var(--accent);
 }
 
+/* ---------------- 二步筛选（服务端过滤：GET /api/feed?keywords=） ---------------- */
+
+/* FILTER 行：输入框 + 添加 / 清除 + 计数 + 已选 chips；桌面单行、移动端折行 */
+.filter-row--kw {
+  align-items: flex-start;
+  flex-wrap: wrap;
+  min-height: 0;
+  padding: 14px 0 12px;
+  gap: var(--s3) var(--s5);
+}
+
+.filter-row--kw .filter-label { padding-top: 9px; }
+
+.kw-field {
+  display: flex;
+  flex: 1 1 420px;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.kw-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+  min-width: 0;
+}
+
+.kw-input {
+  flex: 1 1 220px;
+  min-width: 0;
+  padding: 8px 10px;
+  font-family: var(--sans);
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--ink);
+  background: var(--paper-2);
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+  transition: border-color var(--dur-fast) var(--ease);
+}
+
+.kw-input::placeholder { color: var(--line-strong); }
+
+.kw-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.kw-btn {
+  flex: 0 0 auto;
+  padding: 8px 14px;
+  font-size: 10.5px;
+  letter-spacing: .1em;
+}
+
+.kw-count {
+  flex: 0 0 auto;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: .1em;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.kw-count.is-on { color: var(--accent); }
+
+.kw-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.kw-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 2px 1px 7px;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: .04em;
+  color: var(--accent-ink);
+  background: var(--paper-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r1);
+}
+
+.kw-chip__text { max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.kw-chip__x {
+  display: grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--muted);
+  transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+
+.kw-chip__x:hover { color: var(--paper); background: var(--accent); }
+
+/* 筛选态空结果的操作按钮：继续加载下一页 / 清除筛选（沿用 .state__actions 的折行布局） */
+.filter-empty .state__actions { gap: var(--s3); }
+
+.filter-empty__more { min-width: 168px; }
+
 /* ---------------- 画廊 ---------------- */
 
 .feed-status {
@@ -745,6 +854,43 @@ svg { display: block; }
 
 .post-head__link .ic { width: 11px; height: 11px; }
 .post-head__link:hover { color: var(--accent); border-bottom-color: var(--accent); }
+
+/* 帖子标签：等宽小标签，可点击加进二步筛选 */
+.post-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.post-tags__item { display: inline-flex; min-width: 0; }
+
+.post-tag {
+  display: inline-block;
+  max-width: 100%;
+  padding: 1px 5px;
+  overflow: hidden;
+  font-family: var(--mono);
+  font-size: 9px;
+  line-height: 1.5;
+  letter-spacing: .03em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-2);
+  background: var(--paper-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r1);
+  transition: color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+
+button.post-tag:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--paper-2);
+}
+
+.post-tag--more { color: var(--muted); background: transparent; border-style: dashed; }
 
 /* 帖内图片：横向两列；只有一张时占满整行 */
 .post-card__media {
@@ -2312,6 +2458,21 @@ svg { display: block; }
     padding-bottom: 8px;
   }
 
+  .filter-row--kw {
+    gap: 6px var(--s3);
+    padding: 6px 0 10px;
+  }
+
+  .filter-row--kw .filter-label { padding-top: 0; }
+
+  .kw-field { flex: 1 1 100%; }
+
+  .kw-input { flex: 1 1 100%; }
+
+  .kw-btn { padding: 7px 12px; }
+
+  .kw-count { margin-left: auto; }
+
   .search-row { padding: 14px 0; }
   .search-input { font-size: 22px; }
 
@@ -2427,6 +2588,11 @@ svg { display: block; }
   .state--boxed { padding: var(--s5); }
 
   .counts__btn { padding: 6px 9px; font-size: 10px; }
+
+  .filter-row--kw { padding: 4px 0 8px; }
+  .kw-chip__text { max-width: 14ch; }
+  .post-tags { gap: 3px; margin-top: 7px; }
+  .post-tag { font-size: 8.5px; padding: 1px 4px; }
 
   .archive-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s3); }
   .archive-card__del { opacity: 1; }

@@ -14,6 +14,10 @@ export interface PostGroup {
   created_at: number
   provider: string
   images: FeedImage[]
+  /** 帖子标签；feed/detail 没给就是空数组 */
+  tags: string[]
+  /** 帖子正文纯文本；没给就是空串（服务端筛选依据之一，前端只透传、不展示） */
+  text: string
 }
 
 export const useGalleryStore = defineStore('gallery', () => {
@@ -32,6 +36,11 @@ export const useGalleryStore = defineStore('gallery', () => {
 
   const images = ref<FeedImage[]>([])
   const postMap = ref<Record<string, FeedPost>>({})
+  /**
+   * 二步筛选关键词（AND）：作为 /api/feed?keywords= 交给服务端匹配，前端不再本地过滤；
+   * 与搜索源的 API 级 keyword 相互独立。响应里的 keywords 字段老接口可能缺失，这里始终以已选关键词为准。
+   */
+  const filterKeywords = ref<string[]>([])
   const loading = ref(false)
   const loadingMore = ref(false)
   const error = ref('')
@@ -63,11 +72,38 @@ export const useGalleryStore = defineStore('gallery', () => {
     return bits.join(' · ')
   })
 
+  /** 关键词归一化：trim、去前导 #（# / ＃）、压缩空白 */
+  function normalizeKeyword(raw: string): string {
+    // 必须先 trim 再去 #：用户常输入「 #胡桃 」
+    return String(raw ?? '')
+      .trim()
+      .replace(/^[#＃]+/, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+  }
+
+  /** 标签去重 + 去前导 #；接口没给 / 形状不对就当没有 */
+  function normalizeTags(raw: unknown): string[] {
+    if (!Array.isArray(raw)) return []
+    const out: string[] = []
+    const seen = new Set<string>()
+    for (const item of raw) {
+      if (typeof item !== 'string') continue
+      const tag = normalizeKeyword(item)
+      if (!tag) continue
+      const lower = tag.toLowerCase()
+      if (seen.has(lower)) continue
+      seen.add(lower)
+      out.push(tag)
+    }
+    return out
+  }
+
   /** 一个帖子一张卡：帖内图片保持接口返回顺序 */
-  const groups = computed<PostGroup[]>(() => {
+  function buildGroups(list: FeedImage[]): PostGroup[] {
     const order: string[] = []
     const map = new Map<string, PostGroup>()
-    for (const image of images.value) {
+    for (const image of list) {
       const key = image.post_id ? String(image.post_id) : `u:${image.url}`
       let group = map.get(key)
       if (!group) {
@@ -80,7 +116,9 @@ export const useGalleryStore = defineStore('gallery', () => {
           author: image.author || post?.author || '',
           created_at: post?.created_at ?? 0,
           provider: image.provider,
-          images: []
+          images: [],
+          tags: normalizeTags(post?.tags),
+          text: typeof post?.text === 'string' ? post.text : ''
         }
         map.set(key, group)
         order.push(key)
@@ -88,8 +126,20 @@ export const useGalleryStore = defineStore('gallery', () => {
       group.images.push(image)
     }
     return order.map((key) => map.get(key) as PostGroup)
-  })
+  }
 
+  /**
+   * 可见图片：服务端已按 keywords 过滤，前端不再做任何本地过滤；
+   * 保留这个别名只为兼容旧调用点，内容始终等于 images。
+   */
+  const visibleImages = computed<FeedImage[]>(() => images.value)
+
+  /** 列表分组：PostCard 列表 / 空状态 / 灯箱都用这一份，直接来自服务端返回 */
+  const groups = computed<PostGroup[]>(() => buildGroups(images.value))
+
+  const filterActive = computed(() => filterKeywords.value.length > 0)
+
+  /** 当前服务端返回结果（服务端不再返回未筛选总数，也不再有「x / y」） */
   const frameCount = computed(() => images.value.length)
   const postCount = computed(() => groups.value.length)
 
@@ -160,23 +210,35 @@ export const useGalleryStore = defineStore('gallery', () => {
     controller = null
   }
 
+  /** 当前筛选关键词快照；空数组不传，避免请求里出现空的 keywords */
+  function currentKeywords(): string[] | undefined {
+    return filterKeywords.value.length ? filterKeywords.value.slice() : undefined
+  }
+
   async function reload(options: { keepImages?: boolean } = {}): Promise<void> {
     if (!meta.value) await ensureMeta()
     normalizeSelection()
-    if (isSearch.value && !keyword.value.trim()) {
-      images.value = []
-      loaded.value = true
-      hasMore.value = false
-      error.value = ''
-      return
-    }
+    // 作废在途请求（含 loadMore 的结果校验），筛选变更后旧响应一律丢弃
     abort()
-    controller = new AbortController()
     seq += 1
     const ticket = seq
-    loading.value = !options.keepImages
     loadingMore.value = false
     error.value = ''
+    // 换关键词 / 搜索词 / 数据源都是重新从首页取：旧游标立即失效，
+    // 避免任何路径把旧筛选的 cursor 带到新筛选（各源游标口径不同，不可跨条件复用）。
+    cursor.value = null
+    // 搜索源没填关键词时不发请求；也要让上一轮响应失效，避免旧数据回填
+    if (isSearch.value && !keyword.value.trim()) {
+      images.value = []
+      postMap.value = {}
+      cursor.value = null
+      hasMore.value = false
+      loading.value = false
+      loaded.value = true
+      return
+    }
+    controller = new AbortController()
+    loading.value = !options.keepImages
     try {
       const response = await fetchFeed(
         {
@@ -184,6 +246,7 @@ export const useGalleryStore = defineStore('gallery', () => {
           game: activeGame.value?.id ?? '',
           source: activeSource.value?.id ?? '',
           keyword: keyword.value.trim(),
+          keywords: currentKeywords(),
           count: count.value
         },
         controller.signal
@@ -199,7 +262,11 @@ export const useGalleryStore = defineStore('gallery', () => {
     } catch (cause) {
       if (cause instanceof DOMException && cause.name === 'AbortError') return
       if (ticket !== seq) return
+      // 失败时清空结果与游标：不能把旧筛选的数据/游标留给新筛选使用
       images.value = []
+      postMap.value = {}
+      cursor.value = null
+      hasMore.value = false
       error.value =
         cause instanceof ApiError
           ? cause.display
@@ -213,7 +280,8 @@ export const useGalleryStore = defineStore('gallery', () => {
 
   async function loadMore(): Promise<void> {
     if (!hasMore.value || loadingMore.value || loading.value) return
-    if (!cursor.value) return
+    const nextCursor = cursor.value
+    if (!nextCursor) return
     loadingMore.value = true
     const ticket = seq
     try {
@@ -222,8 +290,9 @@ export const useGalleryStore = defineStore('gallery', () => {
         game: activeGame.value?.id ?? '',
         source: activeSource.value?.id ?? '',
         keyword: keyword.value.trim(),
+        keywords: currentKeywords(),
         count: count.value,
-        cursor: cursor.value
+        cursor: nextCursor
       })
       if (ticket !== seq) return
       const seen = new Set(images.value.map((image) => image.url))
@@ -238,10 +307,57 @@ export const useGalleryStore = defineStore('gallery', () => {
       cacheState.value = response.cache
     } catch (cause) {
       if (cause instanceof DOMException && cause.name === 'AbortError') return
+      // 筛选/切源后旧分页请求的结果与错误都作废，不能覆盖新结果
+      if (ticket !== seq) return
       error.value = cause instanceof ApiError ? cause.display : '加载更多失败'
     } finally {
-      loadingMore.value = false
+      if (ticket === seq) loadingMore.value = false
     }
+  }
+
+  /**
+   * 添加筛选关键词：支持英文逗号 / 中文逗号一次拆多个；
+   * 每个词 trim、去前导 #、忽略空串、大小写不敏感去重。
+   * 有新增时只触发一次 reload（从首页 + 当前关键词重新请求服务端）；无变化不重发。
+   * 返回本次实际新增的词（没新增就是空数组）。
+   */
+  function addFilterKeyword(raw: string): string[] {
+    const added: string[] = []
+    const seen = new Set(filterKeywords.value.map((item) => item.toLowerCase()))
+    for (const part of String(raw ?? '').split(/[,，]/)) {
+      const word = normalizeKeyword(part)
+      if (!word) continue
+      const lower = word.toLowerCase()
+      if (seen.has(lower)) continue
+      seen.add(lower)
+      added.push(word)
+    }
+    if (added.length) {
+      filterKeywords.value = filterKeywords.value.concat(added)
+      void reload()
+    }
+    return added
+  }
+
+  function removeFilterKeyword(word: string): void {
+    const target = normalizeKeyword(word).toLowerCase()
+    if (!target) return
+    const next = filterKeywords.value.filter((item) => item.toLowerCase() !== target)
+    if (next.length === filterKeywords.value.length) return
+    filterKeywords.value = next
+    void reload()
+  }
+
+  /** 只重置本地关键词、不自己发请求；给会紧接着 reload 的切换动作复用，避免重复请求 */
+  function resetFilterKeywords(): boolean {
+    if (!filterKeywords.value.length) return false
+    filterKeywords.value = []
+    return true
+  }
+
+  /** 清除筛选关键词；有变化才从首页重新请求（无关键词 = 不过滤） */
+  function clearFilterKeywords(): void {
+    if (resetFilterKeywords()) void reload()
   }
 
   function setProvider(id: string): void {
@@ -249,6 +365,7 @@ export const useGalleryStore = defineStore('gallery', () => {
     gameId.value = ''
     sourceId.value = ''
     keyword.value = ''
+    resetFilterKeywords()
     void reload()
   }
 
@@ -256,12 +373,14 @@ export const useGalleryStore = defineStore('gallery', () => {
     gameId.value = id
     sourceId.value = ''
     keyword.value = ''
+    resetFilterKeywords()
     void reload()
   }
 
   function setSource(id: string): void {
     sourceId.value = id
     if (id !== 'search') keyword.value = ''
+    resetFilterKeywords()
     void reload()
   }
 
@@ -291,6 +410,8 @@ export const useGalleryStore = defineStore('gallery', () => {
     count,
     imageMode,
     images,
+    filterKeywords,
+    visibleImages,
     groups,
     loading,
     loadingMore,
@@ -310,6 +431,7 @@ export const useGalleryStore = defineStore('gallery', () => {
     crumb,
     frameCount,
     postCount,
+    filterActive,
     ensureMeta,
     applyDefaults,
     reload,
@@ -319,6 +441,9 @@ export const useGalleryStore = defineStore('gallery', () => {
     setSource,
     setKeyword,
     setCount,
+    addFilterKeyword,
+    removeFilterKeyword,
+    clearFilterKeywords,
     dispose
   }
 })

@@ -16,6 +16,10 @@ from conftest import (
     KURO_VIDEO_COVER,
     KURO_VIDEO_ID,
     KURO_VIDEO_POST_ID,
+    MIYOUSHE_VIDEO_COVER,
+    MIYOUSHE_VIDEO_POST_ID,
+    MIYOUSHE_VOD_SPECS,
+    MIYOUSHE_VOD_URLS,
     SKLAND_TOKEN,
     VOD_ACCESS_KEY_SECRET,
     VOD_HOST,
@@ -24,9 +28,14 @@ from conftest import (
     VOD_SECURITY_TOKEN,
     FakeUpstream,
     kuro_play_auth,
+    kuro_search_payload,
     kuro_video_detail_payload,
     kuro_video_list_payload,
     make_settings,
+    miyoushe_video_detail_payload,
+    miyoushe_video_list_payload,
+    skland_feed_payload,
+    skland_search_payload,
     vod_signature,
 )
 from cosgallery.errors import UpstreamError
@@ -118,12 +127,149 @@ async def test_miyoushe_detail_normalization(providers):
     assert detail["content"][0] == {"type": "text", "text": "正文描述"}
     assert detail["content"][1]["type"] == "image"
     assert detail["stats"] == {"likes": 20, "comments": 5, "views": 100}
+    assert detail["tags"] == ["Cosplay", "cos正片"]
+    assert detail["video"] is None
 
 
 async def test_miyoushe_detail_missing_returns_none(providers, fake_upstream):
     provider = providers(MiyousheProvider)
     fake_upstream.miyoushe_detail = None
     assert await provider.post_detail("80000000") is None
+
+# ---------------------------------------------------------------------------
+# 米游社：标签（topics）与视频帖（vod_list）
+# ---------------------------------------------------------------------------
+async def test_miyoushe_feed_tags_and_text(providers, fake_upstream):
+    provider = providers(MiyousheProvider)
+    page = await provider.feed(game_of(provider, "原神"), "hot")
+    post = page.posts[0]
+    assert post["tags"] == ["Cosplay", "cos正片"]
+    assert post["text"] == "米游社正文 0"
+    assert post["post_type"] == 0
+    assert post["video"] is None
+
+    search = await provider.feed(game_of(provider, "原神"), "search", keyword="cos")
+    searched = search.posts[0]
+    assert searched["tags"] == ["Cosplay", "cos正片"]
+    assert searched["text"] == "米游社搜索正文 0"
+
+
+async def test_miyoushe_video_feed_post(providers, fake_upstream):
+    fake_upstream.miyoushe_list = miyoushe_video_list_payload()
+    provider = providers(MiyousheProvider)
+    page = await provider.feed(game_of(provider, "原神"), "hot")
+
+    assert [post["post_id"] for post in page.posts] == [MIYOUSHE_VIDEO_POST_ID]
+    post = page.posts[0]
+    assert post["post_type"] == 2
+    # 视频帖 feed 的 video 元信息：id 用 post_id，宽高取所选档位（1080P）
+    assert post["video"] == {
+        "id": MIYOUSHE_VIDEO_POST_ID,
+        "cover": MIYOUSHE_VIDEO_COVER,
+        "width": 1080,
+        "height": 1920,
+    }
+    # images 只放封面一张，画廊不会整帖消失
+    assert post["images"] == [
+        {"url": MIYOUSHE_VIDEO_COVER, "width": 1080, "height": 1920}
+    ]
+    assert post["image_count"] == 1
+    assert post["cover"] == MIYOUSHE_VIDEO_COVER
+    assert post["tags"] == ["cos正片", "令人心动的COS"]
+    assert post["text"] == "视频帖正文"
+
+    flat = flatten_images(page.posts)
+    assert [(image["url"], image["video_id"], image["post_type"]) for image in flat] == [
+        (MIYOUSHE_VIDEO_COVER, MIYOUSHE_VIDEO_POST_ID, 2)
+    ]
+
+
+async def test_miyoushe_video_detail_block(providers, fake_upstream):
+    fake_upstream.miyoushe_detail = miyoushe_video_detail_payload()
+    provider = providers(MiyousheProvider)
+    detail = await provider.post_detail(MIYOUSHE_VIDEO_POST_ID)
+
+    assert detail is not None
+    assert detail["images"] == []  # 视频帖详情不放封面
+    assert detail["video"] == {
+        "id": MIYOUSHE_VIDEO_POST_ID,
+        "cover": MIYOUSHE_VIDEO_COVER,
+        "width": 1080,
+        "height": 1920,
+        "duration": 20,  # 19967ms -> 四舍五入 20 秒
+        "url": MIYOUSHE_VOD_URLS["1080P"],
+    }
+    assert detail["content"] == [
+        {"type": "text", "text": "视频帖正文"},
+        {
+            "type": "video",
+            "url": MIYOUSHE_VOD_URLS["1080P"],
+            "cover": MIYOUSHE_VIDEO_COVER,
+            "width": 1080,
+            "height": 1920,
+            "duration": 20,
+        },
+    ]
+    assert detail["tags"] == ["cos正片", "令人心动的COS"]
+    assert detail["stats"] == {"likes": 100, "comments": 2, "views": 18378}
+
+
+@pytest.mark.parametrize(
+    ("definitions", "expected"),
+    [
+        # 1080P 优先（即使有更大的 2K 也不选）
+        (("480P", "720P", "1080P", "2K"), "1080P"),
+        # 没有 1080P -> 最高可用
+        (("480P", "720P"), "720P"),
+        # 2K 永不选 -> 退到 480P
+        (("480P", "2K"), "480P"),
+    ],
+)
+async def test_miyoushe_video_resolution_selection(
+    providers, fake_upstream, definitions, expected
+):
+    fake_upstream.miyoushe_detail = miyoushe_video_detail_payload(definitions=definitions)
+    provider = providers(MiyousheProvider)
+    detail = await provider.post_detail(MIYOUSHE_VIDEO_POST_ID)
+
+    width, height, _bitrate = MIYOUSHE_VOD_SPECS[expected]
+    assert detail["video"]["url"] == MIYOUSHE_VOD_URLS[expected]
+    assert detail["video"]["width"] == width
+    assert detail["video"]["height"] == height
+
+
+async def test_miyoushe_video_only_2k_degrades_without_url(providers, fake_upstream):
+    """只有 2K 档位时按策略不出直链：video.url 为空串，回退封面宽高，详情照常 200。"""
+
+    fake_upstream.miyoushe_detail = miyoushe_video_detail_payload(definitions=("2K",))
+    provider = providers(MiyousheProvider)
+    detail = await provider.post_detail(MIYOUSHE_VIDEO_POST_ID)
+
+    assert detail["video"] == {
+        "id": MIYOUSHE_VIDEO_POST_ID,
+        "cover": MIYOUSHE_VIDEO_COVER,
+        "width": 1080,  # 没有可用档位 -> 用封面宽高
+        "height": 1920,
+        "duration": 20,
+        "url": "",
+    }
+    assert detail["content"][-1]["type"] == "video"
+    assert detail["content"][-1]["url"] == ""
+
+
+async def test_miyoushe_video_without_vod_still_marks_video(providers, fake_upstream):
+    """view_type=5 但 vod_list 为空：仍按视频帖返回，只是没有播放直链。"""
+
+    payload = miyoushe_video_detail_payload()
+    payload["data"]["post"]["vod_list"] = []
+    fake_upstream.miyoushe_detail = payload
+    provider = providers(MiyousheProvider)
+    detail = await provider.post_detail(MIYOUSHE_VIDEO_POST_ID)
+
+    assert detail["video"]["url"] == ""
+    assert detail["video"]["width"] == 1080
+    assert detail["images"] == []
+
 
 
 # ---------------------------------------------------------------------------
@@ -157,12 +303,18 @@ async def test_skland_token_cached_and_signature_valid(providers, fake_upstream)
 
 
 async def test_skland_feed_page_token(providers, fake_upstream):
+    fake_upstream.skland_feed = skland_feed_payload(page_token="tok-page-3")
     provider = providers(SklandProvider)
     page = await provider.feed(game_of(provider, "终末地"), "hot", cursor="tok-page-2")
     params = fake_upstream.skland_requests[-1].url.params
     assert params["pageToken"] == "tok-page-2"
     assert params["sortType"] == "1"
-    assert page.next_cursor == "tok-page-2"
+    assert page.next_cursor == "tok-page-3"
+
+    # 上游游标没有推进（next == 当前 cursor）-> 停止翻页，避免前端死循环
+    stuck = await provider.feed(game_of(provider, "终末地"), "hot", cursor="tok-page-3")
+    assert stuck.next_cursor is None
+    assert stuck.has_more is False
 
 
 async def test_skland_refreshes_token_on_401_once(providers, fake_upstream):
@@ -181,12 +333,81 @@ async def test_skland_detail_normalization(providers):
     assert detail["author"] == "森空岛详情作者"
     assert detail["images"][0]["width"] == 8144
     assert detail["stats"] == {"likes": 949, "comments": 8, "views": 0}
+    assert detail["tags"] == ["创作者应援", "赫拉格"]
 
 
 async def test_skland_missing_item_returns_none(providers, fake_upstream):
     provider = providers(SklandProvider)
     fake_upstream.skland_item = None
     assert await provider.post_detail("6540000") is None
+
+# ---------------------------------------------------------------------------
+# 森空岛：搜索 / 标签（entry.tags）与正文（caption 富文本）
+# ---------------------------------------------------------------------------
+async def test_skland_search_params_and_paging(providers, fake_upstream):
+    provider = providers(SklandProvider)
+    page = await provider.feed(game_of(provider, "终末地"), "search", keyword="cos")
+
+    request = fake_upstream.skland_requests[-1]
+    assert request.url.path == "/web/v2/search/item"
+    params = request.url.params
+    assert params["keyword"] == "cos"
+    assert params["gameId"] == "3"
+    assert params["pageSize"] == "10"
+    assert params["sortType"] == "2"
+    assert "pageToken" not in params  # 首页不带 pageToken
+    assert [post["post_id"] for post in page.posts] == ["6570000", "6570001"]
+    assert page.next_cursor == "2"  # 上游返回下一页页码字符串
+    assert page.has_more is True
+
+    # 搜索同样走 _get：签名与实现同公式、token 在 cred 里
+    headers = request.headers
+    query = (
+        request.url.query.decode()
+        if isinstance(request.url.query, bytes)
+        else request.url.query
+    )
+    assert headers["sign"] == sign(SKLAND_TOKEN, request.url.path, query, int(headers["timestamp"]))
+    assert headers["cred"] == SKLAND_TOKEN
+
+    # 第二页：pageToken=2；上游 hasMore=false -> 到底
+    fake_upstream.skland_search_pages["2"] = skland_search_payload(
+        has_more=False, page_token=""
+    )
+    second = await provider.feed(
+        game_of(provider, "终末地"), "search", keyword="cos", cursor="2"
+    )
+    assert fake_upstream.skland_requests[-1].url.params["pageToken"] == "2"
+    assert second.has_more is False
+    assert second.next_cursor is None
+
+    # 明日方舟 = 1，终末地 = 3
+    await provider.feed(game_of(provider, "明日方舟"), "search", keyword="cos")
+    assert fake_upstream.skland_requests[-1].url.params["gameId"] == "1"
+
+
+async def test_skland_search_requires_keyword(providers):
+    provider = providers(SklandProvider)
+    with pytest.raises(UpstreamError):
+        await provider.feed(game_of(provider, "明日方舟"), "search")
+
+
+async def test_skland_tags_and_text(providers):
+    provider = providers(SklandProvider)
+    page = await provider.feed(game_of(provider, "终末地"), "latest")
+    post = page.posts[0]
+    assert post["tags"] == ["创作者应援", "赫拉格"]
+    assert post["text"] == "森空岛正文 0 尾巴"  # caption 富文本块拼成纯文本
+
+    search = await provider.feed(game_of(provider, "终末地"), "search", keyword="cos")
+    assert search.posts[0]["tags"] == ["创作者应援", "赫拉格"]
+    assert search.posts[0]["text"] == "森空岛正文 0 尾巴"
+
+    detail = await provider.post_detail("6540000")
+    assert detail["tags"] == ["创作者应援", "赫拉格"]
+    assert detail["content"][0] == {"type": "text", "text": "森空岛正文 9 尾巴"}
+    assert detail["content"][1]["type"] == "image"
+
 
 
 # ---------------------------------------------------------------------------
@@ -251,12 +472,106 @@ async def test_kuro_detail_normalization(providers):
     ]
     assert detail["content"][-1] == {"type": "text", "text": "库街区详情正文"}
     assert detail["stats"] == {"likes": 19054, "comments": 325, "views": 38388}
+    assert detail["tags"] == ["Cosplay", "清宵"]
 
 
 async def test_kuro_missing_detail_returns_none(providers, fake_upstream):
     provider = providers(KuroProvider)
     fake_upstream.kuro_detail = None
     assert await provider.post_detail("1570000000000000000") is None
+
+# ---------------------------------------------------------------------------
+# 库街区：搜索（去 <em> 高亮）/ 标签与正文 / postType 归一化
+# ---------------------------------------------------------------------------
+async def test_kuro_search_params_and_em_cleanup(providers, fake_upstream):
+    provider = providers(KuroProvider)
+    page = await provider.feed(game_of(provider, "鸣潮"), "search", keyword="心月狐")
+
+    request = fake_upstream.kuro_requests[-1]
+    assert request.url.path == "/forum/search/v2/post"
+    form = parse_qs(request.content.decode())
+    assert form["keyword"] == ["心月狐"]
+    assert form["gameId"] == ["3"]
+    assert form["forumId"] == ["17"]
+    assert form["pageSize"] == ["20"]
+    assert form["pageIndex"] == ["1"]
+
+    # 无图的纯文字帖被跳过（假数据 3 条只剩 2 条）
+    assert [post["post_id"] for post in page.posts] == [
+        "1574960234655563710",
+        "1574960234655563810",
+    ]
+    first = page.posts[0]
+    assert first["title"] == "到底是选COS心月狐还是COS绯雪呢 1"  # <em> 高亮已清掉
+    assert "<em>" not in first["title"]
+    assert first["text"] == "好难选 cos 正文 1"
+    assert first["tags"] == ["Cosplay"]
+    assert first["post_type"] == 0  # 上游 postType=1 -> 契约的 0
+
+    video = page.posts[1]
+    assert video["post_type"] == 2
+    assert video["video"] == {
+        "id": KURO_VIDEO_ID,
+        "cover": "https://prod-alicdn-community.kurobbs.com/forum/k-search-video.jpg",
+        "width": 720,
+        "height": 1280,
+    }
+    assert video["tags"] == ["清宵"]
+
+    assert page.next_cursor == "2"
+    assert page.has_more is True
+
+
+async def test_kuro_search_paging(providers, fake_upstream):
+    fake_upstream.kuro_search_pages["2"] = kuro_search_payload(has_next=False, page=2)
+    provider = providers(KuroProvider)
+    page = await provider.feed(game_of(provider, "鸣潮"), "search", keyword="cos", cursor="2")
+
+    form = parse_qs(fake_upstream.kuro_requests[-1].content.decode())
+    assert form["pageIndex"] == ["2"]
+    assert [post["post_id"] for post in page.posts] == [
+        "1574960234655563720",
+        "1574960234655563820",
+    ]
+    assert page.has_more is False
+    assert page.next_cursor is None
+
+
+@pytest.mark.parametrize("cursor", ["abc", "1.5"])
+async def test_kuro_search_invalid_cursor_raises(providers, cursor):
+    provider = providers(KuroProvider)
+    with pytest.raises(UpstreamError):
+        await provider.feed(game_of(provider, "鸣潮"), "search", keyword="cos", cursor=cursor)
+
+
+async def test_kuro_search_requires_keyword(providers):
+    provider = providers(KuroProvider)
+    with pytest.raises(UpstreamError):
+        await provider.feed(game_of(provider, "鸣潮"), "search")
+
+
+async def test_kuro_empty_page_stops_paging(providers, fake_upstream):
+    """整页都是纯文字帖（被过滤空）+ hasNext=1：不能继续翻页，避免前端死循环。"""
+
+    fake_upstream.kuro_list = {"code": 200, "data": {"postList": [], "hasNext": 1}}
+    provider = providers(KuroProvider)
+    page = await provider.feed(game_of(provider, "鸣潮"), "latest")
+    assert page.posts == []
+    assert page.next_cursor is None
+    assert page.has_more is False
+
+
+async def test_kuro_feed_tags_text_and_post_type(providers):
+    provider = providers(KuroProvider)
+    page = await provider.feed(game_of(provider, "鸣潮"), "latest")
+    post = page.posts[0]
+    assert post["tags"] == ["Cosplay"]
+    assert post["text"] == "库街区正文 0"
+    assert post["post_type"] == 0  # 上游普通图文帖 postType=1
+
+    detail = await provider.post_detail("1570000000000000000")
+    assert detail["tags"] == ["Cosplay", "清宵"]
+
 
 
 # ---------------------------------------------------------------------------

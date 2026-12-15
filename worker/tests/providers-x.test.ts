@@ -7,7 +7,9 @@ import {
   XProvider,
   absoluteMediaUrl,
   acceptsTweet,
+  buildXSearchQuery,
   decodeHtmlEntities,
+  extractHashtags,
   hasCosText,
   parseViews
 } from "../src/providers/x";
@@ -164,10 +166,10 @@ describe("X provider 配置与 meta", () => {
     expect(X_GAMES[8]!.id).toBe("cosplay");
   });
 
-  it("每个分区都是 [热门, 最新] 两个来源，hot 在前（默认）", () => {
+  it("每个分区都是 [热门, 最新, 搜索] 三个来源，hot 在前（默认）", () => {
     for (const item of X_GAMES) {
-      expect(item.sources.map((source) => source.id)).toEqual(["hot", "latest"]);
-      expect(item.sources.map((source) => source.label)).toEqual(["热门", "最新"]);
+      expect(item.sources.map((source) => source.id)).toEqual(["hot", "latest", "search"]);
+      expect(item.sources.map((source) => source.label)).toEqual(["热门", "最新", "搜索"]);
     }
   });
 
@@ -328,6 +330,17 @@ describe("XProvider.fetchFeed 过滤", () => {
   });
 });
 
+describe("hashtag 提取", () => {
+  it("extractHashtags：去 #、去重、保序，支持 CJK / 下划线，标点终止", () => {
+    expect(extractHashtags("原神 cosplay #原神 #cosplay #原神")).toEqual(["原神", "cosplay"]);
+    expect(extractHashtags("#ブルアカ コスプレ、#Blue_Archive。")).toEqual(["ブルアカ", "Blue_Archive"]);
+    expect(extractHashtags("没有标签 # 空白")).toEqual([]);
+    expect(extractHashtags("")).toEqual([]);
+    // HTML 实体先解码再提取（与后端一致）。
+    expect(extractHashtags("cosplay #原&#x795E;")).toEqual(["原神"]);
+  });
+});
+
 describe("XProvider.fetchFeed 映射", () => {
   function mappingPage(): Record<string, unknown>[] {
     return [
@@ -376,6 +389,9 @@ describe("XProvider.fetchFeed 映射", () => {
       video: null
     });
     expect(first.images).toEqual([{ url: BASE + PHOTO_PATH, width: 1200, height: 1600 }]);
+    // tags = 正文 hashtag（去 #、去重、保序）；text 是 tweet.text 原文。
+    expect(first.tags).toEqual(["原神", "cosplay"]);
+    expect(first.text).toBe("原神 cosplay 出图\n#原神 #cosplay");
 
     const second = page.posts[1]!;
     expect(second.image_count).toBe(2);
@@ -468,6 +484,7 @@ describe("XProvider.fetchPost", () => {
     ]);
     expect(detail!.stats).toEqual({ likes: 2150, comments: 3, views: 64600 });
     expect(detail!.video).toBeNull();
+    expect(detail!.tags).toEqual(["原神", "cosplay"]);
   });
 
   it("视频详情：video 块带 mp4 绝对地址、封面与整数秒时长", async () => {
@@ -572,6 +589,146 @@ describe("XProvider.fetchPost", () => {
   });
 });
 
+describe("XProvider.fetchFeed search（关键词搜索）", () => {
+  it("search：q 自动补 cosplay 与游戏名、f=latest、游标用 X-Proxy 原始 cursor", async () => {
+    const { calls, ctx } = feedContext(tweetPage(8), "NEXT-CURSOR");
+    const page = await provider().fetchFeed(
+      ctx,
+      query(game("原神"), "search", { keyword: "胡桃", cursor: "RAW-CURSOR" })
+    );
+
+    expect(calls).toHaveLength(1);
+    const url = new URL(calls[0]!.url);
+    expect(url.origin).toBe(BASE);
+    expect(url.pathname).toBe("/api/search");
+    expect(url.searchParams.get("q")).toBe("胡桃 cosplay 原神");
+    expect(url.searchParams.get("f")).toBe("latest");
+    expect(url.searchParams.get("cursor")).toBe("RAW-CURSOR");
+    expect(page.posts).toHaveLength(8);
+    // search 的 next_cursor 直接是 X-Proxy 原始 cursor，不是 "序号|cursor"。
+    expect(page.next_cursor).toBe("NEXT-CURSOR");
+    expect(page.has_more).toBe(true);
+    // 帖子带 tags（hashtag）与 text。
+    expect(page.posts[0]!.tags).toEqual(["原神", "cosplay"]);
+    expect(page.posts[0]!.text).toBe("原神 cosplay 出图\n#原神 #cosplay");
+  });
+
+  it("buildXSearchQuery：缺 cos 词补 cosplay，缺游戏别名补分区 id，综合分区不补游戏", () => {
+    expect(buildXSearchQuery("原神", "胡桃")).toBe("胡桃 cosplay 原神");
+    expect(buildXSearchQuery("原神", "胡桃 原神")).toBe("胡桃 原神 cosplay");
+    expect(buildXSearchQuery("原神", "cosplay 胡桃")).toBe("cosplay 胡桃 原神");
+    expect(buildXSearchQuery("原神", "胡桃 Genshin Impact cosplay")).toBe("胡桃 Genshin Impact cosplay");
+    expect(buildXSearchQuery("原神", "Genshin 胡桃 cos")).toBe("Genshin 胡桃 cos");
+    expect(buildXSearchQuery("原神", "原神 胡桃 cosplay")).toBe("原神 胡桃 cosplay");
+    expect(buildXSearchQuery("鸣潮", " 长离 ")).toBe("长离 cosplay 鸣潮");
+    expect(buildXSearchQuery("cosplay", "胡桃")).toBe("胡桃 cosplay");
+    expect(buildXSearchQuery("cosplay", "#cosplay 胡桃")).toBe("#cosplay 胡桃");
+    expect(buildXSearchQuery("原神", "  ")).toBe("");
+  });
+
+  it("search：空 keyword 抛 UpstreamError（不发请求）", async () => {
+    const { calls, ctx } = feedContext(tweetPage(8));
+    const error = await provider()
+      .fetchFeed(ctx, query(game("原神"), "search", { keyword: "   " }))
+      .catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(UpstreamError);
+    expect((error as UpstreamError).detail).toContain("搜索");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("search：关键词里的 # / 空格 / CJK 原样编码进 q", async () => {
+    const { calls, ctx } = feedContext(tweetPage(8), "C1");
+    await provider().fetchFeed(
+      ctx,
+      query(game("原神"), "search", { keyword: " #胡桃 原神 " })
+    );
+    expect(new URL(calls[0]!.url).searchParams.get("q")).toBe("#胡桃 原神 cosplay");
+  });
+
+  it("search：结果仍按分区过滤（只留 cos + 该游戏别名；跳过 sensitive/无媒体/重复）", async () => {
+    const list = [
+      tweet(0),
+      tweet(1, { text: "胡桃 cosplay #原神" }),
+      tweet(2, { text: "胡桃 cosplay" }),
+      tweet(3, { text: "cosplay #鸣潮" }),
+      tweet(4, { sensitive: true }),
+      tweet(5, { media: [] }),
+      tweet(1)
+    ];
+    const { ctx, calls } = feedContext(list, "C1");
+    const page = await provider().fetchFeed(ctx, query(game("原神"), "search", { keyword: "胡桃" }));
+    expect(calls).toHaveLength(1);
+    expect(page.posts.map((post) => post.post_id)).toEqual([tweetId(0), tweetId(1)]);
+  });
+
+  it("search：cosplay 综合分区仍排除 8 款游戏的帖子", async () => {
+    const list = [
+      tweet(0, { text: "cosplay 随手拍" }),
+      tweet(1, { text: "cosplay #原神" }),
+      tweet(2, { text: "cosplay #明日方舟" }),
+      tweet(3, { text: "cosplay #Fate" })
+    ];
+    const { ctx, calls } = feedContext(list, "C1");
+    const page = await provider().fetchFeed(ctx, query(game("cosplay"), "search", { keyword: "胡桃" }));
+    expect(new URL(calls[0]!.url).searchParams.get("q")).toBe("胡桃 cosplay");
+    expect(page.posts.map((post) => post.post_id)).toEqual([tweetId(0), tweetId(3)]);
+  });
+
+  it("search：过滤后为空继续往后翻，最多 3 页，cursor 原样串起来", async () => {
+    const { calls, ctx } = makeContext((_url, callIndex) => {
+      if (callIndex === 0) return jsonResponse(searchBody([tweet(20, { text: "cosplay #鸣潮" })], "C1"));
+      if (callIndex === 1) return jsonResponse(searchBody([tweet(21, { media: [] })], "C2"));
+      return jsonResponse(searchBody(tweetPage(8), "C3"));
+    });
+    const page = await provider().fetchFeed(ctx, query(game("原神"), "search", { keyword: "胡桃" }));
+
+    expect(calls).toHaveLength(MAX_SEARCH_REQUESTS);
+    for (const call of calls) {
+      const url = new URL(call.url);
+      expect(url.searchParams.get("q")).toBe("胡桃 cosplay 原神");
+      expect(url.searchParams.get("f")).toBe("latest");
+    }
+    expect(new URL(calls[0]!.url).searchParams.get("cursor")).toBeNull();
+    expect(new URL(calls[1]!.url).searchParams.get("cursor")).toBe("C1");
+    expect(new URL(calls[2]!.url).searchParams.get("cursor")).toBe("C2");
+    expect(page.posts).toHaveLength(8);
+    expect(page.next_cursor).toBe("C3");
+    expect(page.has_more).toBe(true);
+  });
+
+  it("search：连续 3 页过滤后为空也停止，透出最后的上游 cursor 供前端续翻", async () => {
+    const { calls, ctx } = makeContext((_url, callIndex) =>
+      jsonResponse(searchBody([tweet(20 + callIndex, { text: "cosplay #鸣潮" })], "C" + String(callIndex + 1)))
+    );
+    const page = await provider().fetchFeed(ctx, query(game("原神"), "search", { keyword: "胡桃" }));
+    expect(calls).toHaveLength(MAX_SEARCH_REQUESTS);
+    expect(page.posts).toEqual([]);
+    expect(page.next_cursor).toBe("C3");
+    expect(page.has_more).toBe(true);
+  });
+
+  it("search：404 / 非 2xx 按现有错误口径抛 UpstreamError", async () => {
+    const notFound = makeContext(() => jsonResponse({ error: "not found" }, 404));
+    const error = await provider()
+      .fetchFeed(notFound.ctx, query(game("原神"), "search", { keyword: "胡桃" }))
+      .catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(UpstreamError);
+    expect((error as UpstreamError).detail).toContain("404");
+  });
+
+  it("search：上游游标不推进时判定到底，避免死循环", async () => {
+    const { calls, ctx } = makeContext(() => jsonResponse(searchBody([tweet(0, { text: "cosplay #鸣潮" })], "SAME")));
+    const page = await provider().fetchFeed(
+      ctx,
+      query(game("原神"), "search", { keyword: "胡桃", cursor: "SAME" })
+    );
+    expect(calls).toHaveLength(1);
+    expect(page.posts).toEqual([]);
+    expect(page.next_cursor).toBeNull();
+    expect(page.has_more).toBe(false);
+  });
+});
+
 describe("fetchFeed 分页与 query 轮换", () => {
   it("过滤后不足 8 条继续同 query 翻页，cursor 用尽后切下一个 query", async () => {
     const pool = X_QUERY_POOLS["原神"]!;
@@ -671,5 +828,200 @@ describe("媒体地址与 views 解析", () => {
     expect(decodeHtmlEntities("&lt;cosplay&gt;")).toBe("<cosplay>");
     expect(decodeHtmlEntities("&nbsp;x")).toBe(" x");
     expect(decodeHtmlEntities("&unknown;")).toBe("&unknown;");
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// 二步筛选 keywords
+// ---------------------------------------------------------------------------
+
+describe("XProvider 二步筛选 keywords", () => {
+  function matchingTweet(index: number, text = "胡桃 kigurumi cosplay 出图 #原神 #胡桃 #kigurumi"): Record<string, unknown> {
+    return tweet(index, { text });
+  }
+
+  function matchingPage(count = 8): Record<string, unknown>[] {
+    return Array.from({ length: count }, (_, index) => matchingTweet(index));
+  }
+
+  it("hot / latest：每条 query 池 query 都追加 keywords（空格连接），f/游标不变", async () => {
+    for (const source of ["hot", "latest"] as const) {
+      const { calls, ctx } = feedContext(matchingPage(), "CURSOR1");
+      const page = await provider().fetchFeed(
+        ctx,
+        query(game("原神"), source, { keywords: ["胡桃", "kigurumi"] })
+      );
+
+      expect(calls).toHaveLength(1);
+      const url = new URL(calls[0]!.url);
+      expect(url.searchParams.get("q")).toBe("#cosplay #原神 胡桃 kigurumi");
+      expect(url.searchParams.get("f")).toBe(source === "hot" ? "top" : "latest");
+      expect(url.searchParams.get("cursor")).toBeNull();
+
+      expect(page.posts).toHaveLength(8);
+      expect(page.next_cursor).toBe("0|CURSOR1");
+      expect(page.has_more).toBe(true);
+    }
+  });
+
+  it("query 池轮换时，每条池 query 都追加 keywords（不是只追加到第一条）", async () => {
+    const pool = X_QUERY_POOLS["原神"]!;
+    const { calls, ctx } = makeContext((_url, callIndex) => {
+      if (callIndex === 0) return jsonResponse(searchBody([matchingTweet(0), matchingTweet(1)], "P1"));
+      if (callIndex === 1) {
+        return jsonResponse(searchBody([tweet(10, { text: "cosplay #崩坏3" })], null));
+      }
+      return jsonResponse(
+        searchBody(
+          [100, 101, 102, 103, 104, 105, 106, 107].map((index) => matchingTweet(index)),
+          "P2B"
+        )
+      );
+    });
+
+    const page = await provider().fetchFeed(
+      ctx,
+      query(game("原神"), "hot", { keywords: ["胡桃", "kigurumi"] })
+    );
+
+    expect(calls).toHaveLength(MAX_SEARCH_REQUESTS);
+    expect(new URL(calls[0]!.url).searchParams.get("q")).toBe(pool[0] + " 胡桃 kigurumi");
+    expect(new URL(calls[0]!.url).searchParams.get("cursor")).toBeNull();
+    expect(new URL(calls[1]!.url).searchParams.get("q")).toBe(pool[0] + " 胡桃 kigurumi");
+    expect(new URL(calls[1]!.url).searchParams.get("cursor")).toBe("P1");
+    expect(new URL(calls[2]!.url).searchParams.get("q")).toBe(pool[1] + " 胡桃 kigurumi");
+    expect(new URL(calls[2]!.url).searchParams.get("cursor")).toBeNull();
+
+    expect(page.posts).toHaveLength(10);
+    expect(page.next_cursor).toBe("1|P2B");
+    expect(page.has_more).toBe(true);
+  });
+
+  it("search + keywords：keyword 后追加 keywords 再走 buildXSearchQuery；f=latest、原始游标不变", async () => {
+    const { calls, ctx } = feedContext(matchingPage(), "NEXT-CURSOR");
+    const page = await provider().fetchFeed(
+      ctx,
+      query(game("原神"), "search", {
+        keyword: "胡桃",
+        keywords: ["kigurumi"],
+        cursor: "RAW-CURSOR"
+      })
+    );
+
+    expect(calls).toHaveLength(1);
+    const url = new URL(calls[0]!.url);
+    expect(url.searchParams.get("q")).toBe("胡桃 kigurumi cosplay 原神");
+    expect(url.searchParams.get("f")).toBe("latest");
+    expect(url.searchParams.get("cursor")).toBe("RAW-CURSOR");
+
+    expect(page.posts).toHaveLength(8);
+    expect(page.next_cursor).toBe("NEXT-CURSOR");
+    expect(page.has_more).toBe(true);
+    expect(page.posts[0]!.tags).toEqual(["原神", "胡桃", "kigurumi"]);
+    expect(page.posts[0]!.text).toBe("胡桃 kigurumi cosplay 出图 #原神 #胡桃 #kigurumi");
+  });
+
+  it("search + keywords：用户关键词全部 AND，命中 title / text / tags / author 任一即可", async () => {
+    const list = [
+      // title/text/tags 都命中
+      matchingTweet(0),
+      // 只命中 胡桃 → 丢弃
+      tweet(1, { text: "胡桃 cosplay #原神" }),
+      // 只命中 kigurumi → 丢弃
+      tweet(2, { text: "kigurumi cosplay #原神" }),
+      // 作者命中「Kigurumi 作者」+ 标题命中胡桃 → 保留
+      tweet(3, {
+        text: "胡桃 cosplay #原神",
+        author: { name: "Kigurumi 作者", screenName: "kigurumi_author" }
+      }),
+      // tags 命中 #kigurumi，title 命中胡桃 → 保留
+      tweet(4, { text: "胡桃 cosplay #原神 #kigurumi" })
+    ];
+    const { calls, ctx } = feedContext(list, "C1");
+    const page = await provider().fetchFeed(
+      ctx,
+      query(game("原神"), "search", { keyword: "cosplay", keywords: ["胡桃", "kigurumi"] })
+    );
+
+    expect(calls).toHaveLength(1);
+    expect(new URL(calls[0]!.url).searchParams.get("q")).toBe("cosplay 胡桃 kigurumi 原神");
+    expect(page.posts.map((post) => post.post_id)).toEqual([0, 3, 4].map(tweetId));
+  });
+
+  it("保留 base 过滤（cos/game/sensitive/无媒体）；校验只看用户 keywords，不要求命中基础搜索词", async () => {
+    // hot：8 条命中用户关键词（含 author 命中），外加 base 过滤应丢弃的帖
+    const list = [
+      tweet(0, { text: "kigurumi cosplay #原神" }),
+      tweet(1, { text: "cosplay #原神", author: { name: "kigurumi 作者", screenName: "x" } }),
+      ...Array.from({ length: 6 }, (_, index) =>
+        tweet(index + 2, { text: "kigurumi cosplay #原神" })
+      ),
+      // base 过滤：sensitive / 纯文字 / 其他游戏
+      tweet(20, { sensitive: true, text: "kigurumi cosplay #原神" }),
+      tweet(21, { media: [], text: "kigurumi cosplay #原神" }),
+      tweet(22, { text: "kigurumi cosplay #鸣潮" })
+    ];
+    const { calls, ctx } = feedContext(list, "C1");
+    const page = await provider().fetchFeed(
+      ctx,
+      query(game("原神"), "hot", { keywords: ["kigurumi"] })
+    );
+
+    expect(calls).toHaveLength(1);
+    expect(new URL(calls[0]!.url).searchParams.get("q")).toBe("#cosplay #原神 kigurumi");
+    expect(page.posts.map((post) => post.post_id)).toEqual(
+      [0, 1, 2, 3, 4, 5, 6, 7].map(tweetId)
+    );
+
+    // search：基础搜索词是「胡桃」，但帖子都不含胡桃；只要命中用户关键词 kigurumi 就保留
+    const search = feedContext(
+      Array.from({ length: 8 }, (_, index) => tweet(index, { text: "kigurumi cosplay #原神" })),
+      "NEXT"
+    );
+    const searchPage = await provider().fetchFeed(
+      search.ctx,
+      query(game("原神"), "search", { keyword: "胡桃", keywords: ["kigurumi"] })
+    );
+    expect(search.calls).toHaveLength(1);
+    expect(new URL(search.calls[0]!.url).searchParams.get("q")).toBe("胡桃 kigurumi cosplay 原神");
+    expect(searchPage.posts).toHaveLength(8);
+  });
+
+  it("校验在分页循环之后做：0 命中不额外翻页，next_cursor / has_more 不变", async () => {
+    // search：预校验有 8 条（循环正常收尾），但都不命中用户关键词 → 空页 + 原游标
+    const search = feedContext(matchingPage(8), "NEXT");
+    const searchPage = await provider().fetchFeed(
+      search.ctx,
+      query(game("原神"), "search", { keyword: "胡桃", keywords: ["不存在"] })
+    );
+    expect(search.calls).toHaveLength(1);
+    expect(searchPage.posts).toEqual([]);
+    expect(searchPage.next_cursor).toBe("NEXT");
+    expect(searchPage.has_more).toBe(true);
+
+    // hot / latest：同理，不因 0 命中而继续翻页
+    const hot = feedContext(matchingPage(8), "CURSOR1");
+    const hotPage = await provider().fetchFeed(
+      hot.ctx,
+      query(game("原神"), "hot", { keywords: ["不存在"] })
+    );
+    expect(hot.calls).toHaveLength(1);
+    expect(hotPage.posts).toEqual([]);
+    expect(hotPage.next_cursor).toBe("0|CURSOR1");
+    expect(hotPage.has_more).toBe(true);
+  });
+
+  it("keywords 为空（省略 / []）时保持原逻辑：q 不追加、search 仍按 keyword 补全", async () => {
+    const hot = feedContext(tweetPage(8), "C1");
+    await provider().fetchFeed(hot.ctx, query(game("原神"), "hot", { keywords: [] }));
+    expect(new URL(hot.calls[0]!.url).searchParams.get("q")).toBe("#cosplay #原神");
+
+    const search = feedContext([matchingTweet(0)], "C1");
+    await provider().fetchFeed(
+      search.ctx,
+      query(game("原神"), "search", { keyword: "胡桃", keywords: [] })
+    );
+    expect(new URL(search.calls[0]!.url).searchParams.get("q")).toBe("胡桃 cosplay 原神");
   });
 });

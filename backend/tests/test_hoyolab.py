@@ -172,6 +172,8 @@ async def test_posts_skip_video_clean_title_and_parse_images(providers, fake_ups
     assert post["created_at"] == 1791849283
     assert post["post_type"] == 0
     assert post["video"] is None
+    assert post["tags"] == ["Cosplay"]  # item.topics[].name
+    assert post["text"] == f"HoYoLAB 正文 {HOYOLAB_POST_ID}"  # content 的 JSON describe
     assert post["image_count"] == 2
     assert post["cover"] == hoyolab_image_url("search", 0)
     assert post["images"] == [
@@ -301,6 +303,7 @@ async def test_detail_text_images_and_stats(providers, fake_upstream):
     ]
     assert detail["stats"] == {"likes": 12, "comments": 3, "views": 456}
     assert detail["video"] is None
+    assert detail["tags"] == ["Cosplay"]  # data.post.topics[].name
 
     request = fake_upstream.hoyolab_requests[-1]
     assert request.url.path == "/community/post/wapi/getPostFull"
@@ -329,6 +332,7 @@ async def test_detail_video_post_returns_without_images(providers, fake_upstream
     assert detail["video"] is None
     assert detail["content"] == [{"type": "text", "text": "视频帖正文"}]
     assert detail["stats"] == {"likes": 1, "comments": 0, "views": 2}
+    assert detail["tags"] == []  # 视频帖详情没有 topics
 
 
 async def test_detail_missing_post_returns_none(providers, fake_upstream):

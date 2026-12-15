@@ -11,6 +11,7 @@
 import { UpstreamError } from "../lib/errors";
 import { randomAlnum } from "../lib/http";
 import { timeoutSignal } from "../lib/http";
+import { filterPostsByKeywords, joinQuery, normalizeKeywords } from "../lib/keywords";
 import { log } from "../lib/log";
 import type { StringCache } from "../lib/stringcache";
 import { MemoryStringCache } from "../lib/stringcache";
@@ -46,9 +47,13 @@ const POST_URL_TEMPLATE = "https://www.kurobbs.com/{slug}/post/{postId}";
 /** searchType：3 = 最新，1 = 推荐（实测，附录 D3）。 */
 const SEARCH_TYPES: Record<string, number> = { latest: 3, hot: 1 };
 
+const SEARCH_PATH = "/forum/search/v2/post";
+/** 列表来源带 keywords 时回退搜索的固定基础词。 */
+const COS_KEYWORD = "cosplay";
 const SOURCES: SourceDescriptor[] = [
   { id: "hot", label: "热门" },
-  { id: "latest", label: "最新" }
+  { id: "latest", label: "最新" },
+  { id: "search", label: "搜索" }
 ];
 
 export interface KuroGame extends Game {
@@ -125,26 +130,49 @@ export class KuroProvider implements Provider {
       throw new UpstreamError(`库街区不支持该来源：${query.source}`, this.id);
     }
     const pageIndex = parsePageIndex(query.cursor);
-    const form = new URLSearchParams({
-      gameId: String(game.gameId),
-      forumId: String(game.forumId),
-      searchType: String(SEARCH_TYPES[query.source] ?? 3),
-      pageIndex: String(pageIndex),
-      pageSize: String(PAGE_SIZE)
-    });
+    // 二步筛选：source=search 用「用户搜索词 + keywords」；其它来源带 keywords 时改走
+    // /forum/search/v2/post（基础词 cosplay + keywords），分页/游标沿用搜索接口的 pageIndex。
+    const keywords = normalizeKeywords(query.keywords);
+    const isSearchSource = query.source === "search";
+    const useSearch = isSearchSource || keywords.length > 0;
+    let data: Record<string, unknown>;
+    if (useSearch) {
+      const base = isSearchSource ? query.keyword.trim() : COS_KEYWORD;
+      if (!base) throw new UpstreamError("请指定搜索内容", this.id);
+      const keyword = keywords.length > 0 ? joinQuery(base, keywords) : base;
+      const form = new URLSearchParams({
+        keyword,
+        gameId: String(game.gameId),
+        forumId: String(game.forumId),
+        pageSize: String(PAGE_SIZE),
+        pageIndex: String(pageIndex)
+      });
+      data = await this.postForm(context, SEARCH_PATH, form);
+    } else {
+      const form = new URLSearchParams({
+        gameId: String(game.gameId),
+        forumId: String(game.forumId),
+        searchType: String(SEARCH_TYPES[query.source] ?? 3),
+        pageIndex: String(pageIndex),
+        pageSize: String(PAGE_SIZE)
+      });
+      data = await this.postForm(context, "/forum/list", form);
+    }
 
-    const data = await this.postForm(context, "/forum/list", form);
     const rawList = Array.isArray(data.postList) ? data.postList : [];
-    const posts = rawList
+    const mapped = rawList
       .map((item) => this.normalizePost(item, game))
       .filter((post): post is FeedPost => post !== null);
+    // 无图帖不进画廊（视频帖有封面兜底，不受影响）；feed 与 search 口径一致。
+    const posts = mapped.filter((post) => post.images.length > 0);
 
     // 上游 hasNext 是 0/1 数字（不是布尔 true），必须宽松归一化，
     // 否则第一页之后就会被判成"没有下一页"，前端只能拿到 20 条。
     // 空列表也直接收尾，避免 hasNext 恒为 1 时无限翻页。
+    // has_more 在 keywords 校验之前按原有逻辑计算：校验只丢帖子，不改游标、不额外翻页。
     const hasMore = posts.length > 0 && asBoolean(data.hasNext);
     return {
-      posts,
+      posts: filterPostsByKeywords(posts, keywords),
       next_cursor: hasMore ? String(pageIndex + 1) : null,
       has_more: hasMore
     };
@@ -219,37 +247,43 @@ export class KuroProvider implements Provider {
     if (!id) return null;
     const rawImages = item.imgContent ?? item.imageContent ?? item.images;
     let images = toImageRefs(rawImages, rawImages);
-    const postType = asNumber(item.postType, 0);
+    // 上游 postType 取值不统一（正常帖可能是 1）；输出统一成 0 图文 / 2 视频。
+    const rawPostType = asNumber(item.postType, 0);
     const videoId = asString(item.videoId);
+    const isVideo = rawPostType === 2 || videoId !== "";
     // 视频帖 imgContent 恒为空，只有 coverImages；不补封面它们会从画廊里整帖消失。
     const covers = item.coverImages;
     const coverRefs = toImageRefs(covers, covers);
-    if (images.length === 0 && (postType === 2 || videoId) && coverRefs.length > 0) {
+    if (images.length === 0 && isVideo && coverRefs.length > 0) {
       images = [coverRefs[0]!];
     }
     const cover = images[0]?.url ?? coverRefs[0]?.url ?? asString(item.postCover ?? "");
-    const isVideo = postType === 2 || videoId !== "";
-    const video = isVideo
-      ? {
-          id: videoId,
-          cover,
-          width: asPositiveNumber(item.videoWidth) ?? images[0]?.width ?? null,
-          height: asPositiveNumber(item.videoHeight) ?? images[0]?.height ?? null
-        }
-      : null;
+    // 没有 videoId 时无法生成可用的 video 元信息（post_type 仍按视频帖归一化为 2）。
+    const video =
+      isVideo && videoId !== ""
+        ? {
+            id: videoId,
+            cover,
+            width: asPositiveNumber(item.videoWidth) ?? images[0]?.width ?? null,
+            height: asPositiveNumber(item.videoHeight) ?? images[0]?.height ?? null
+          }
+        : null;
     const author = asString(item.userName ?? (isRecord(item.user) ? item.user.userName : ""));
     return {
       post_id: id,
       provider: this.id,
       post_url: POST_URL_TEMPLATE.replace("{slug}", game.slug).replace("{postId}", id),
-      title: asString(item.postTitle ?? item.title ?? item.subject),
+      // 搜索结果标题带 <em> 高亮标签，统一清理所有 HTML 标签。
+      title: stripHighlightTags(asString(item.postTitle ?? item.title ?? item.subject)).replace(/\s+/g, " ").trim(),
       author,
       created_at: toUnixSeconds(item.createShowTimestamp ?? item.createTimestamp ?? item.createTime),
       cover,
       images,
       image_count: images.length,
-      post_type: postType,
-      video
+      post_type: isVideo ? 2 : 0,
+      video,
+      tags: kuroTags(item),
+      text: stripHighlightTags(asString(item.postContent)).trim()
     };
   }
 
@@ -273,7 +307,9 @@ export class KuroProvider implements Provider {
       if (contentType === 2 && typeof entry.url === "string") {
         imageUrls.push(entry);
       } else if (contentType === 1) {
-        const text = asString(entry.textContent ?? entry.content ?? entry.text).trim();
+        const text = stripHighlightTags(
+          asString(entry.textContent ?? entry.content ?? entry.text)
+        ).trim();
         if (text) blocks.push({ type: "text", text });
       }
     }
@@ -301,7 +337,7 @@ export class KuroProvider implements Provider {
       post_id: id,
       provider: this.id,
       post_url: POST_URL_TEMPLATE.replace("{slug}", "mc").replace("{postId}", id),
-      title: asString(post.postTitle ?? detail.postTitle ?? post.title),
+      title: stripHighlightTags(asString(post.postTitle ?? detail.postTitle ?? post.title)).replace(/\s+/g, " ").trim(),
       author: asString(post.userName ?? (isRecord(post.user) ? post.user.userName : "")),
       created_at: toUnixSeconds(post.createTimestamp ?? post.createShowTimestamp ?? post.createTime),
       content: blocks,
@@ -311,7 +347,8 @@ export class KuroProvider implements Provider {
         comments: asNumber(post.commentCount ?? post.commentNum, 0),
         views: asNumber(post.viewCount ?? post.viewNum, 0)
       },
-      video
+      video,
+      tags: kuroTags(post, detail)
     };
   }
 
@@ -504,6 +541,40 @@ function asPositiveNumber(value: unknown): number | null {
   return parsed > 0 ? parsed : null;
 }
 
+/** 去掉上游搜索高亮等 HTML 标签并解码常见实体（<em>COS</em> -> COS）。 */
+function stripHighlightTags(raw: string): string {
+  return raw
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(?:p|div)>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'");
+}
+
+/** 库街区标签：topicList[].topicName（详情若带 topicList 同样适用）。 */
+function kuroTags(...records: unknown[]): string[] {
+  for (const record of records) {
+    if (!isRecord(record)) continue;
+    const list = Array.isArray(record.topicList) ? record.topicList : [];
+    const names: string[] = [];
+    const seen = new Set<string>();
+    for (const entry of list) {
+      if (!isRecord(entry)) continue;
+      const name = asString(entry.topicName ?? entry.name).trim();
+      if (name && !seen.has(name)) {
+        seen.add(name);
+        names.push(name);
+      }
+    }
+    if (names.length > 0) return names;
+  }
+  return [];
+}
+
 /** 时长统一为整数秒（与 FastAPI 后端一致，避免两端小数口径不同）。 */
 function durationSeconds(value: number | null): number | null {
   return value === null || !Number.isFinite(value) ? null : Math.round(value);
@@ -511,8 +582,11 @@ function durationSeconds(value: number | null): number | null {
 
 function parsePageIndex(cursor: string | null): number {
   if (!cursor) return 1;
-  const parsed = Number.parseInt(cursor, 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+  const text = cursor.trim();
+  // 与后端 _page_index 一致：非整数游标视为非法（abc / 1.5 等），不上游碰运气。
+  if (!/^[+-]?\d+$/.test(text)) throw new UpstreamError("翻页游标无效", "kuro");
+  const parsed = Number.parseInt(text, 10);
+  return parsed > 1 ? parsed : 1;
 }
 
 export function kuroProvider(options: KuroOptions = {}): Provider {

@@ -13,12 +13,15 @@ import { UpstreamError } from "../lib/errors";
 import { md5Hex } from "../lib/md5";
 import { hmacSha256Hex } from "../lib/hmac";
 import { timeoutSignal } from "../lib/http";
+import { filterPostsByKeywords, joinQuery, normalizeKeywords } from "../lib/keywords";
 import type { StringCache } from "../lib/stringcache";
 import { MemoryStringCache } from "../lib/stringcache";
 import { toUnixSeconds } from "../lib/time";
 import {
+  asBoolean,
   asNumber,
   asString,
+  extractTagNames,
   gameSupportsSource,
   isRecord,
   toImageRefs,
@@ -56,9 +59,15 @@ const BASE_HEADERS: Record<string, string> = {
  * 两条路径均 200 且返回不同数据，故 hot/latest 都暴露，顺序与后端一致。
  */
 const SORT_TYPES: Record<string, number> = { hot: 1, latest: 2 };
+const SEARCH_PATH = "/web/v2/search/item";
+const SEARCH_PAGE_SIZE = 10;
+const SEARCH_SORT_TYPE = "2";
+/** 列表来源带 keywords 时回退搜索的固定基础词。 */
+const COS_KEYWORD = "cosplay";
 const SOURCES: SourceDescriptor[] = [
   { id: "hot", label: "热门" },
-  { id: "latest", label: "最新" }
+  { id: "latest", label: "最新" },
+  { id: "search", label: "搜索" }
 ];
 
 export interface SklandGame extends Game {
@@ -145,27 +154,55 @@ export class SklandProvider implements Provider {
     if (!gameSupportsSource(game, query.source)) {
       throw new UpstreamError(`森空岛不支持该来源：${query.source}`, this.id);
     }
-    const params: Record<string, string> = {
-      gameId: String(game.gameId),
-      cateId: String(game.cateId),
-      sortType: String(SORT_TYPES[query.source] ?? 1),
-      pageSize: String(PAGE_SIZE),
-      listId: randomListId()
-    };
-    if (query.cursor) params.pageToken = query.cursor;
 
-    const data = await this.request(context, "/web/v2/home/index", params);
+    // 二步筛选：source=search 用「用户搜索词 + keywords」；其它来源带 keywords 时改走
+    // /web/v2/search/item（基础词 cosplay + keywords），分页/游标沿用搜索接口的 pageToken。
+    const keywords = normalizeKeywords(query.keywords);
+    const isSearchSource = query.source === "search";
+    const useSearch = isSearchSource || keywords.length > 0;
+
+    let data: Record<string, unknown>;
+    if (useSearch) {
+      // 搜索：pageSize 上限 10、sortType=2；响应 pageToken 是下一页页码字符串。
+      const base = isSearchSource ? query.keyword.trim() : COS_KEYWORD;
+      if (!base) throw new UpstreamError("请指定搜索内容", this.id);
+      const keyword = keywords.length > 0 ? joinQuery(base, keywords) : base;
+      const params: Record<string, string> = {
+        keyword,
+        gameId: String(game.gameId),
+        pageSize: String(SEARCH_PAGE_SIZE),
+        sortType: SEARCH_SORT_TYPE
+      };
+      if (query.cursor) params.pageToken = query.cursor;
+      data = await this.request(context, SEARCH_PATH, params);
+    } else {
+      const params: Record<string, string> = {
+        gameId: String(game.gameId),
+        cateId: String(game.cateId),
+        sortType: String(SORT_TYPES[query.source] ?? 1),
+        pageSize: String(PAGE_SIZE),
+        listId: randomListId()
+      };
+      if (query.cursor) params.pageToken = query.cursor;
+      data = await this.request(context, "/web/v2/home/index", params);
+    }
+
     const list = Array.isArray(data.list) ? data.list : [];
     const posts: FeedPost[] = [];
     for (const entry of list) {
-      const item = isRecord(entry) ? entry.item : null;
-      const post = this.normalizePost(item);
+      if (!isRecord(entry)) continue;
+      const post = this.normalizePost(entry.item, entry);
       if (post) posts.push(post);
     }
 
-    const pageToken = typeof data.pageToken === "string" && data.pageToken.trim() !== "" ? data.pageToken : null;
-    const hasMore = data.hasMore === true && pageToken !== null && pageToken !== query.cursor;
-    return { posts, next_cursor: hasMore ? pageToken : null, has_more: hasMore };
+    const pageToken = stringifyCursor(data.pageToken);
+    // has_more 在 keywords 校验之前按原有逻辑计算：校验只丢帖子，不改游标、不额外翻页。
+    const hasMore = asBoolean(data.hasMore) && pageToken !== null && pageToken !== query.cursor;
+    return {
+      posts: filterPostsByKeywords(posts, keywords),
+      next_cursor: hasMore ? pageToken : null,
+      has_more: hasMore
+    };
   }
 
   async fetchPost(context: ProviderContext, postId: string): Promise<PostDetail | null> {
@@ -185,7 +222,7 @@ export class SklandProvider implements Provider {
     const data = isRecord(result.payload.data) ? result.payload.data : {};
     const item = isRecord(data.item) ? data.item : null;
     if (!item) return null;
-    return this.normalizeDetail(item, id);
+    return this.normalizeDetail(item, id, data);
   }
 
   // -------------------------------------------------------------------------
@@ -282,7 +319,7 @@ export class SklandProvider implements Provider {
   // 内部：归一化
   // -------------------------------------------------------------------------
 
-  private normalizePost(item: unknown): FeedPost | null {
+  private normalizePost(item: unknown, wrapper?: Record<string, unknown>): FeedPost | null {
     if (!isRecord(item)) return null;
     const id = stringifyCursor(item.id);
     if (!id) return null;
@@ -292,18 +329,27 @@ export class SklandProvider implements Provider {
       provider: this.id,
       post_url: `${ARTICLE_URL}${id}`,
       title: asString(item.title),
-      author: authorOf(item.user),
-      created_at: toUnixSeconds(item.createAt ?? item.createdAt ?? item.publishTime),
+      author: authorOf(wrapper?.user) || authorOf(item.user),
+      created_at: toUnixSeconds(
+        item.createAt ?? item.createdAt ?? item.publishTime ?? item.publishedAtTs ?? item.createdAtTs
+      ),
       cover: images[0]?.url ?? "",
       images,
-      image_count: images.length
+      image_count: images.length,
+      // 标签名在条目（entry.tags[]）里；search item 仅 tagIds 时自然为空数组。
+      tags: extractTagNames(wrapper, item),
+      text: captionText(item.caption)
     };
   }
 
-  private normalizeDetail(item: Record<string, unknown>, id: string): PostDetail {
+  private normalizeDetail(item: Record<string, unknown>, id: string, wrapper?: Record<string, unknown>): PostDetail {
     const images = toImageRefs(item.imageList, item.imageList);
+    const itemRts = isRecord(wrapper?.itemRts) ? wrapper.itemRts : {};
     const content: ContentBlock[] = [];
-    const text = asString(item.content ?? item.summary ?? "").trim();
+    const text =
+      asString(item.content).trim() ||
+      asString(item.summary).trim() ||
+      captionText(item.caption);
     if (text) content.push({ type: "text", text });
     for (const image of images) {
       content.push({ type: "image", url: image.url, width: image.width, height: image.height });
@@ -313,17 +359,41 @@ export class SklandProvider implements Provider {
       provider: this.id,
       post_url: `${ARTICLE_URL}${id}`,
       title: asString(item.title),
-      author: authorOf(item.user),
-      created_at: toUnixSeconds(item.createAt ?? item.createdAt ?? item.publishTime),
+      author: authorOf(wrapper?.user) || authorOf(item.user),
+      created_at: toUnixSeconds(
+        item.createAt ?? item.createdAt ?? item.publishTime ?? item.publishedAtTs ?? item.createdAtTs
+      ),
       content,
       images,
       stats: {
-        likes: asNumber(item.likeCount ?? item.likeNum, 0),
-        comments: asNumber(item.commentCount ?? item.commentNum, 0),
+        likes: asNumber(item.likeCount ?? item.likeNum ?? itemRts.liked, 0),
+        comments: asNumber(item.commentCount ?? item.commentNum ?? itemRts.commented, 0),
         views: asNumber(item.viewCount ?? item.viewNum, 0)
-      }
+      },
+      tags: extractTagNames(wrapper, item)
     };
   }
+}
+
+/**
+ * item.caption 是富文本块数组（[{"kind":"text","text":{"text":"..."}}…]）或纯字符串，
+ * 拼成纯文本（与后端 _caption_text 一致）。
+ */
+function captionText(raw: unknown): string {
+  if (typeof raw === "string") return raw.trim();
+  if (!Array.isArray(raw)) return "";
+  const parts: string[] = [];
+  for (const block of raw) {
+    if (typeof block === "string") {
+      parts.push(block);
+      continue;
+    }
+    if (!isRecord(block)) continue;
+    const node = block.text;
+    if (typeof node === "string") parts.push(node);
+    else if (isRecord(node) && typeof node.text === "string") parts.push(node.text);
+  }
+  return parts.join("").trim();
 }
 
 function authorOf(user: unknown): string {

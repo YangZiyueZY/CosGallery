@@ -32,11 +32,13 @@ import httpx
 from ..config import Settings
 from ..constants import DEFAULT_USER_AGENT, IMAGE_WHITELIST
 from ..errors import UpstreamError
+from ..utils import join_query, normalize_keywords
 from .base import (
     FeedPage,
     GameSpec,
     ProviderMeta,
     SourceSpec,
+    filter_page,
     make_content,
     make_detail,
     make_image,
@@ -157,7 +159,9 @@ class HoyolabProvider:
         *,
         keyword: str = "",
         cursor: str | None = None,
+        keywords: list[str] | None = None,
     ) -> FeedPage:
+        terms = normalize_keywords(keywords)
         game_id = GAME_IDS.get(game.name)
         if game_id is None:
             raise UpstreamError("暂不支持该游戏")
@@ -169,18 +173,27 @@ class HoyolabProvider:
         attempts = 0
         while True:
             if source == "topic":
-                posts, next_cursor = await self._topic_page(game, game_id, cursor_value)
+                if terms:
+                    # 话题源带 keywords 时改走搜索接口（cosplay + 关键词），
+                    # 保留 game_id 过滤；游标改用搜索的 page_num。
+                    posts, next_cursor = await self._search_page(
+                        game_id, join_query(COS_KEYWORD, terms), cursor_value
+                    )
+                else:
+                    posts, next_cursor = await self._topic_page(game, game_id, cursor_value)
             elif source in {"cos", "search"}:
                 posts, next_cursor = await self._search_page(
-                    game_id, search_keyword, cursor_value
+                    game_id, join_query(search_keyword, terms), cursor_value
                 )
             else:
                 raise UpstreamError(f"暂不支持该来源：{source}")
             # 整页都是视频帖（或全被过滤）：最多再翻 MAX_EMPTY_PAGES 页
             if posts or not next_cursor or attempts >= MAX_EMPTY_PAGES:
-                return FeedPage(
+                page = FeedPage(
                     posts=posts, next_cursor=next_cursor, has_more=bool(next_cursor)
                 )
+                # 返回前校验：只保留命中全部用户关键词的帖子（不额外翻页）
+                return filter_page(page, terms)
             attempts += 1
             cursor_value = next_cursor
 
@@ -322,6 +335,7 @@ class HoyolabProvider:
                 "comments": stat.get("reply_num"),
                 "views": stat.get("view_num"),
             },
+            tags=_topic_names(wrapper.get("topics")),
         )
 
 
@@ -359,6 +373,8 @@ def _normalize_post(item: Any, *, game_id: int | None = None) -> dict[str, Any] 
         images=images,
         post_type=0,
         video=None,
+        tags=_topic_names(item.get("topics")),
+        text=_content_text(post.get("content")),
     )
 
 
@@ -406,6 +422,18 @@ def _dedupe(images: list[dict[str, Any]]) -> list[dict[str, Any]]:
         seen.add(url)
         unique.append(image)
     return unique
+
+
+def _topic_names(raw: Any) -> list[str]:
+    """帖子标签：列表项 / 详情 data.post 的 topics[]（对象，取 name）。"""
+
+    if not isinstance(raw, list):
+        return []
+    return [
+        entry["name"]
+        for entry in raw
+        if isinstance(entry, dict) and isinstance(entry.get("name"), str)
+    ]
 
 
 def _clean_title(value: Any) -> str:

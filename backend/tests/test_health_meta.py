@@ -59,12 +59,22 @@ async def test_meta_shape(api):
     # 各游戏只暴露自己支持的 source：原神没有精品
     bh3 = providers["miyoushe"]["games"][1]
     assert "curated" in [source["id"] for source in bh3["sources"]]
-    # 森空岛 / 库街区 / X 只有热门 + 最新（hot 是默认来源）
+    # 森空岛 / 库街区 / X：热门 + 最新 + 搜索（hot 是默认来源，search 放最后）
     skland_sources = providers["skland"]["games"][0]["sources"]
-    assert [source["id"] for source in skland_sources] == ["hot", "latest"]
+    assert [source["id"] for source in skland_sources] == ["hot", "latest", "search"]
+    assert [source["label"] for source in skland_sources] == ["热门", "最新", "搜索"]
+
+    kuro_sources = providers["kuro"]["games"][0]["sources"]
+    assert [source["id"] for source in kuro_sources] == ["hot", "latest", "search"]
+
     x_sources = providers["x"]["games"][-1]["sources"]
-    assert [source["id"] for source in x_sources] == ["hot", "latest"]
-    assert [source["label"] for source in x_sources] == ["热门", "最新"]
+    assert [source["id"] for source in x_sources] == ["hot", "latest", "search"]
+    assert [source["label"] for source in x_sources] == ["热门", "最新", "搜索"]
+    # 9 个分区（8 个游戏 + cosplay 综合）都开放搜索
+    assert all(
+        "search" in [source["id"] for source in game["sources"]]
+        for game in providers["x"]["games"]
+    )
 
 
 async def test_standard_headers(api):

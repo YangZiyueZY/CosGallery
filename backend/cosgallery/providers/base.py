@@ -6,8 +6,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
+
+from ..utils import matches_keywords, normalize_keywords
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +73,23 @@ class FeedPage:
     has_more: bool = False
 
 
+def filter_page(page: FeedPage, keywords: Sequence[str] | None = None) -> FeedPage:
+    """返回前校验：只保留命中全部用户关键词的帖子。
+
+    校验不通过的帖子直接丢弃，**不额外翻页**：next_cursor / has_more 沿用上游
+    原来的分页结果（本页 0 命中时仍可能 has_more=true）。keywords 为空时原样返回。
+    """
+
+    terms = normalize_keywords(keywords)
+    if not terms:
+        return page
+    return FeedPage(
+        posts=[post for post in page.posts if matches_keywords(post, terms)],
+        next_cursor=page.next_cursor,
+        has_more=page.has_more,
+    )
+
+
 @runtime_checkable
 class Provider(Protocol):
     """所有数据源实现的统一接口。"""
@@ -88,6 +108,7 @@ class Provider(Protocol):
         *,
         keyword: str = "",
         cursor: str | None = None,
+        keywords: list[str] | None = None,
     ) -> FeedPage: ...
 
     async def post_detail(self, post_id: str) -> dict[str, Any] | None: ...
@@ -126,6 +147,28 @@ def make_image(url: Any, width: Any = None, height: Any = None) -> dict[str, Any
 
 def clean_images(items: list[dict[str, Any] | None]) -> list[dict[str, Any]]:
     return [item for item in items if item is not None]
+
+
+def clean_tags(raw: Any) -> list[str]:
+    """把上游标签列表归一化为「去空白、去重、保留顺序」的字符串数组。
+
+    上游三家形状各异（topics / topicList / hashtag），这里统一只认字符串元素，
+    非字符串（对象）由各 provider 先取 name 再传进来。
+    """
+
+    if not isinstance(raw, (list, tuple)):
+        return []
+    tags: list[str] = []
+    seen: set[str] = set()
+    for entry in raw:
+        if not isinstance(entry, str):
+            continue
+        text = entry.strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        tags.append(text)
+    return tags
 
 
 def make_video(
@@ -181,11 +224,15 @@ def make_post(
     images: list[dict[str, Any]],
     post_type: Any = 0,
     video: dict[str, Any] | None = None,
+    tags: list[str] | None = None,
+    text: Any = "",
 ) -> dict[str, Any]:
     """构造 feed 里的一条帖子（契约 §4.3 的 posts[] 元素）。
 
-    post_type：0=普通图文帖，2=视频帖（仅库街区目前会上报）；
-    video：视频帖的 {"id","cover","width","height"}，非视频帖为 None。
+    post_type：0=普通图文帖，2=视频帖（库街区 / 米游社 / X 会上报）；
+    video：视频帖的 {"id","cover","width","height"}，非视频帖为 None；
+    tags：帖子标签/话题/hashtag（前端二步筛选用，无则空数组）；
+    text：帖子正文纯文本（前端关键词匹配用，无则空串）。
     """
 
     pid = str(post_id or "").strip()
@@ -204,6 +251,8 @@ def make_post(
         "image_count": len(images),
         "post_type": _int_or_zero(post_type),
         "video": video if isinstance(video, dict) else None,
+        "tags": clean_tags(tags),
+        "text": text.strip() if isinstance(text, str) else "",
     }
 
 
@@ -240,11 +289,13 @@ def make_detail(
     images: list[dict[str, Any]],
     stats: dict[str, Any] | None = None,
     video: dict[str, Any] | None = None,
+    tags: list[str] | None = None,
 ) -> dict[str, Any]:
     """构造单帖详情（契约 §4.4）。
 
     video 非空时：详情多一个 video 字段，并在 content 末尾追加一个
     {"type":"video", ...} 块（url 取不到时为空串，前端回退到封面 + 原帖链接）。
+    tags 与 feed 的 tags 同源（前端二步筛选用，无则空数组）。
     """
 
     raw_stats = stats or {}
@@ -271,6 +322,7 @@ def make_detail(
         "content": blocks,
         "images": images,
         "video": video_obj,
+        "tags": clean_tags(tags),
         "stats": {
             "likes": _int_or_none(raw_stats.get("likes")) or 0,
             "comments": _int_or_none(raw_stats.get("comments")) or 0,

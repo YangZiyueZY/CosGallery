@@ -43,6 +43,8 @@ from cosgallery.providers.x import (
     QUERY_POOLS,
     SOURCE_PRODUCTS,
     XProvider,
+    _hashtags,
+    build_search_query,
     has_cos,
     matches_alias,
     media_url,
@@ -96,10 +98,10 @@ def test_meta_games_sources_and_cosplay(providers):
         "明日方舟",
         "cosplay",
     ]
-    # 每个分区：hot 在前（默认来源）、latest 在后
+    # 每个分区：hot 在前（默认来源）、latest 其后、search 放最后
     for game in meta.games:
-        assert [source.id for source in game.sources] == ["hot", "latest"]
-        assert [source.label for source in game.sources] == ["热门", "最新"]
+        assert [source.id for source in game.sources] == ["hot", "latest", "search"]
+        assert [source.label for source in game.sources] == ["热门", "最新", "搜索"]
 
     cosplay = meta.game(COSPLAY_ID)
     assert cosplay is not None
@@ -174,6 +176,146 @@ async def test_every_partition_has_query_pool_and_aliases():
 
 
 # ---------------------------------------------------------------------------
+# 搜索来源（search）：查询词补全 / 分区过滤 / 原始 cursor
+# ---------------------------------------------------------------------------
+def test_search_source_in_every_partition(providers):
+    meta = providers().list_meta()
+    for game in meta.games:
+        assert [source.id for source in game.sources][-1] == "search"
+        assert game.source("search").label == "搜索"
+    # 默认来源仍是 hot（search 只加在最后，不改变默认）
+    assert meta.games[0].sources[0].id == "hot"
+
+
+@pytest.mark.parametrize(
+    ("partition", "keyword", "expected"),
+    [
+        ("原神", "胡桃", "胡桃 cosplay 原神"),
+        ("原神", "cosplay 胡桃", "cosplay 胡桃 原神"),
+        # 已有 cos 词 + 命中了分区别名 -> 原样发出
+        ("原神", "Genshin 胡桃 cos", "Genshin 胡桃 cos"),
+        ("原神", "原神 胡桃 cosplay", "原神 胡桃 cosplay"),
+        ("鸣潮", "长离", "长离 cosplay 鸣潮"),
+        # cosplay 综合分区不追加游戏名
+        (COSPLAY_ID, "原神摄影", "原神摄影 cosplay"),
+        (COSPLAY_ID, "cos 摄影", "cos 摄影"),
+        ("原神", "   ", ""),
+    ],
+)
+def test_build_search_query(providers, partition, keyword, expected):
+    provider = providers()
+    assert build_search_query(game_of(provider, partition), keyword) == expected
+
+
+async def test_search_uses_keyword_and_latest_product(providers, fake_upstream):
+    provider = providers()
+    page = await provider.feed(game_of(provider, "原神"), "search", keyword="胡桃")
+
+    request = fake_upstream.x_requests[-1]
+    assert request.url.path == "/api/search"
+    assert request.url.params["q"] == "胡桃 cosplay 原神"
+    assert request.url.params["f"] == "latest"  # search 固定 latest（不是 hot 的 top）
+    assert "cursor" not in request.url.params
+    # 过滤规则不变：仍只收原神分区的 cos 帖
+    assert [post["post_id"] for post in page.posts] == [*GENSHIN_PHOTO_IDS, X_VIDEO_TWEET_ID]
+    assert page.next_cursor is None  # 假上游没有下一页
+    assert page.has_more is False
+
+
+async def test_search_still_filters_by_partition(providers, fake_upstream):
+    provider = providers()
+
+    cosplay = await provider.feed(game_of(provider, COSPLAY_ID), "search", keyword="cos")
+    assert fake_upstream.x_requests[-1].url.params["q"] == "cos"  # 综合分区不追加游戏名
+    assert [post["post_id"] for post in cosplay.posts] == [
+        X_OTHER_GAME_TWEET_ID,
+        X_TAG_COS_TWEET_ID,
+    ]
+
+    wuwa = await provider.feed(game_of(provider, "鸣潮"), "search", keyword="长离")
+    assert fake_upstream.x_requests[-1].url.params["q"] == "长离 cosplay 鸣潮"
+    assert [post["post_id"] for post in wuwa.posts] == [X_WUWA_TWEET_ID]
+
+
+async def test_search_uses_raw_cursor_and_skips_empty_pages(providers, fake_upstream):
+    # 第 1 页过滤后为空 -> 继续按 X-Proxy 的原始 cursor 往后翻
+    fake_upstream.x_search = []
+    fake_upstream.x_cursor = "CUR-A"
+    fake_upstream.x_search_pages["CUR-A"] = x_search_payload(
+        [
+            x_tweet(
+                tweet_id="2124455279358249444",
+                text="胡桃 cosplay 原神 検索",
+                media=[x_photo_media("search-0", 0)],
+            )
+        ],
+        cursor="CUR-B",
+    )
+    provider = providers()
+    page = await provider.feed(game_of(provider, "原神"), "search", keyword="胡桃")
+
+    assert len(fake_upstream.x_requests) == 2
+    first, second = fake_upstream.x_requests
+    assert first.url.params["q"] == "胡桃 cosplay 原神"
+    assert "cursor" not in first.url.params
+    assert second.url.params["cursor"] == "CUR-A"
+    assert [post["post_id"] for post in page.posts] == ["2124455279358249444"]
+    # search 的 next_cursor 就是上游原始 cursor（不是 hot/latest 的「序号|cursor」）
+    assert page.next_cursor == "CUR-B"
+    assert page.has_more is True
+
+    # 用原始 cursor 继续翻页：直接透传，不做复合编码
+    fake_upstream.x_search_pages["CUR-B"] = x_search_payload([], cursor=None)
+    tail = await provider.feed(
+        game_of(provider, "原神"), "search", keyword="胡桃", cursor="CUR-B"
+    )
+    assert fake_upstream.x_requests[-1].url.params["cursor"] == "CUR-B"
+    assert tail.posts == []
+    assert tail.next_cursor is None
+    assert tail.has_more is False
+
+
+async def test_search_empty_pages_stop_after_three_requests(providers, fake_upstream):
+    fake_upstream.x_search = []
+    fake_upstream.x_cursor = "CUR-A"
+    fake_upstream.x_search_pages["CUR-A"] = x_search_payload([], cursor="CUR-B")
+    fake_upstream.x_search_pages["CUR-B"] = x_search_payload([], cursor="CUR-C")
+    provider = providers()
+    page = await provider.feed(game_of(provider, "原神"), "search", keyword="胡桃")
+
+    assert len(fake_upstream.x_requests) == MAX_REQUESTS_PER_FEED  # 最多往后翻 3 页
+    assert page.posts == []
+    assert page.next_cursor == "CUR-C"  # 预算用尽：透出当前 cursor，前端可继续翻
+    assert page.has_more is True
+
+
+async def test_search_requires_keyword(providers, fake_upstream):
+    provider = providers()
+    with pytest.raises(UpstreamError):
+        await provider.feed(game_of(provider, "原神"), "search")
+    with pytest.raises(UpstreamError):
+        await provider.feed(game_of(provider, "原神"), "search", keyword="   ")
+    assert fake_upstream.x_requests == []  # 空关键词绝不发请求
+
+
+async def test_search_tags_and_text(providers):
+    provider = providers()
+    page = await provider.feed(game_of(provider, "原神"), "search", keyword="胡桃")
+    video = page.posts[-1]
+    assert video["tags"] == ["原神"]  # 正文 hashtag（去掉 #）
+    assert video["text"] == "原神 cosplay 動画 #原神"
+
+    detail = await provider.post_detail(X_VIDEO_TWEET_ID)
+    assert detail["tags"] == ["原神"]
+
+
+def test_hashtag_extraction():
+    assert _hashtags("#cos #原神 #コスプレ") == ["cos", "原神", "コスプレ"]
+    assert _hashtags("#cos #cos #原神") == ["cos", "原神"]  # 去重
+    assert _hashtags("cosplay 没有话题") == []
+    assert _hashtags("") == []
+
+# ---------------------------------------------------------------------------
 # 过滤：sensitive / 纯文字 / 无 cos / 分区归类 / 综合分区
 # ---------------------------------------------------------------------------
 async def test_feed_filters_and_maps_posts(providers, fake_upstream):
@@ -214,6 +356,9 @@ async def test_feed_filters_and_maps_posts(providers, fake_upstream):
         },
     ]
     assert photo_post["cover"] == photo_post["images"][0]["url"]
+    # 二步筛选字段：正文纯文本 + hashtag（本贴没有话题标签）
+    assert photo_post["tags"] == []
+    assert photo_post["text"] == "Genshin cosplay 原神コス 0 &amp; more\n第二行不参与标题"
 
 
 async def test_feed_other_game_partitions(providers, fake_upstream):
@@ -265,6 +410,8 @@ async def test_video_feed_mapping(providers):
     assert video_post["images"] == [{"url": poster, "width": 720, "height": 1280}]
     assert video_post["image_count"] == 1
     assert video_post["cover"] == poster
+    assert video_post["tags"] == ["原神"]  # 正文里的 #原神
+    assert video_post["text"] == "原神 cosplay 動画 #原神"
 
     flat = flatten_images(page.posts)
     video_images = [image for image in flat if image["video_id"] == X_VIDEO_TWEET_ID]
@@ -380,6 +527,7 @@ async def test_detail_video_block(providers, fake_upstream):
         + "/media/video.twimg.com/ext_tw_video/gv0/pu/vid/720x1280/gv0.mp4"
     )
     assert detail["images"] == []  # images 只放普通 photo
+    assert detail["tags"] == ["原神"]
     assert detail["video"] == {
         "id": X_VIDEO_TWEET_ID,
         "cover": poster,
@@ -674,7 +822,11 @@ async def test_api_meta_and_feed_for_x(api):
     x_meta = providers[-1]
     assert x_meta["name"] == "X (Twitter)"
     assert [game["id"] for game in x_meta["games"]] == [*GAME_ORDER, COSPLAY_ID]
-    assert [source["id"] for source in x_meta["games"][0]["sources"]] == ["hot", "latest"]
+    assert [source["id"] for source in x_meta["games"][0]["sources"]] == [
+        "hot",
+        "latest",
+        "search",
+    ]
 
     feed = await api.client.get(
         "/api/feed", params={"provider": "x", "game": "原神", "source": "hot", "count": 3}
@@ -754,3 +906,31 @@ async def test_api_x_unconfigured_is_502(api_factory):
     assert response.status_code == 502
     assert "未配置 X-Proxy" in response.json()["detail"]
     assert bundle.upstream.x_requests == []
+
+
+async def test_api_search_for_x(api):
+    feed = await api.client.get(
+        "/api/feed",
+        params={
+            "provider": "x",
+            "game": "原神",
+            "source": "search",
+            "keyword": "胡桃",
+            "count": 2,
+        },
+    )
+    assert feed.status_code == 200
+    body = feed.json()
+    assert body["source"] == "search"
+    assert body["keyword"] == "胡桃"
+    assert body["posts"]
+    assert body["images"][0]["provider"] == "x"
+    params = api.upstream.x_requests[-1].url.params
+    assert params["q"] == "胡桃 cosplay 原神"
+    assert params["f"] == "latest"
+
+    missing = await api.client.get(
+        "/api/feed", params={"provider": "x", "game": "原神", "source": "search"}
+    )
+    assert missing.status_code == 400
+    assert missing.json()["code"] == "bad_request"

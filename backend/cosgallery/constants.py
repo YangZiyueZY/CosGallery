@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from typing import Final
 
+#: 二步筛选关键词上限：归一化去重后最多 20 个、每个不超过 64 字符
+MAX_KEYWORDS: Final[int] = 20
+MAX_KEYWORD_LENGTH: Final[int] = 64
+
 #: 应用展示名（/api/meta 的 app 字段）
 APP_NAME: Final[str] = "Cos 画廊"
 

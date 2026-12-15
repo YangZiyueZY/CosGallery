@@ -17,7 +17,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote
 
 import httpx
 import pytest
@@ -97,6 +97,15 @@ def miyoushe_image_url(tag: str, index: int, sub: int = 0) -> str:
     return f"https://upload-bbs.miyoushe.com/upload/{tag}/{index:03d}-{sub:02d}.jpg"
 
 
+def miyoushe_topics() -> list[dict[str, Any]]:
+    """米游社帖子标签（列表项 / 详情 outer 的 topics[]，取 name）。"""
+
+    return [
+        {"id": 547, "name": "Cosplay"},
+        {"id": 736, "name": "cos正片"},
+    ]
+
+
 def miyoushe_list_payload(
     count: int = 4,
     *,
@@ -113,17 +122,21 @@ def miyoushe_list_payload(
                 "post": {
                     "post_id": 80000000 + i,
                     "subject": f"米游社作品 {i}",
+                    "content": f"米游社正文 {i}",
                     "images": urls,
                     "cover": urls[0] if urls else "",
                     "created_at": 1796000000 + i,
                 },
                 "user": {"nickname": f"米游社作者{i}"},
+                "topics": miyoushe_topics(),
             }
         )
     return {"retcode": 0, "data": {"list": items, "last_id": last_id, "is_last": is_last}}
 
 
-def miyoushe_search_payload(count: int = 2) -> dict[str, Any]:
+def miyoushe_search_payload(
+    count: int = 2, *, last_id: Any = None, is_last: bool = True
+) -> dict[str, Any]:
     return {
         "retcode": 0,
         "data": {
@@ -132,16 +145,18 @@ def miyoushe_search_payload(count: int = 2) -> dict[str, Any]:
                     "post": {
                         "post_id": 81000000 + i,
                         "subject": f"搜索结果 {i}",
+                        "content": f"米游社搜索正文 {i}",
                         "images": [miyoushe_image_url("search", i)],
                         "cover": miyoushe_image_url("search", i),
                         "created_at": 1796100000 + i,
                     },
                     "user": {"nickname": "搜索作者"},
+                    "topics": miyoushe_topics(),
                 }
                 for i in range(count)
             ],
-            "last_id": None,
-            "is_last": True,
+            "last_id": last_id,
+            "is_last": is_last,
         },
     }
 
@@ -165,6 +180,8 @@ def miyoushe_detail_payload(
                 "forum": {"id": forum_id, "name": "COS"},
                 "user": {"nickname": "详情作者", "uid": "123"},
                 "stat": {"view_num": 100, "like_num": 20, "reply_num": 5},
+                "topics": miyoushe_topics(),
+                "vod_list": [],
                 "image_list": [
                     {"url": urls[0], "width": 2160, "height": 3840},
                     {"url": urls[1], "width": 1080, "height": 1920},
@@ -172,6 +189,118 @@ def miyoushe_detail_payload(
             }
         },
     }
+
+
+#: 米游社视频帖假数据（view_type=5 + vod_list.resolutions；1080P 存在时应被选中）
+MIYOUSHE_VIDEO_POST_ID = "80180572"
+MIYOUSHE_VIDEO_COVER = "https://upload-bbs.miyoushe.com/upload/video/cover-1080.jpg"
+MIYOUSHE_VOD_URLS = {
+    "480P": "https://prod-vod-sign.miyoushe.com/vod-480?auth_key=480",
+    "720P": "https://prod-vod-sign.miyoushe.com/vod-720?auth_key=720",
+    "1080P": "https://prod-vod-sign.miyoushe.com/vod-1080?auth_key=1080",
+    "2K": "https://prod-vod-sign.miyoushe.com/vod-2k?auth_key=2k",
+}
+#: 档位 -> (width, height, bitrate)
+MIYOUSHE_VOD_SPECS: dict[str, tuple[int, int, int]] = {
+    "480P": (480, 854, 536331),
+    "720P": (720, 1280, 1906749),
+    "1080P": (1080, 1920, 5565122),
+    "2K": (1440, 2560, 9309276),
+}
+MIYOUSHE_VIDEO_DURATION_MS = 19967
+
+
+def miyoushe_vod_list(definitions: tuple[str, ...] = ("480P", "720P", "1080P", "2K")) -> list[dict[str, Any]]:
+    """一根 vod（duration 是毫秒；resolutions 按 definition 给出可用的 mp4 档位）。"""
+
+    return [
+        {
+            "id": "2130244518715330560",
+            "duration": MIYOUSHE_VIDEO_DURATION_MS,
+            "cover": MIYOUSHE_VIDEO_COVER,
+            "resolutions": [
+                {
+                    "url": MIYOUSHE_VOD_URLS[name],
+                    "definition": name,
+                    "height": MIYOUSHE_VOD_SPECS[name][1],
+                    "width": MIYOUSHE_VOD_SPECS[name][0],
+                    "bitrate": MIYOUSHE_VOD_SPECS[name][2],
+                    "size": "1338617",
+                    "format": "MP4",
+                }
+                for name in definitions
+            ],
+            "view_num": 18378,
+            "transcoding_status": 2,
+            "review_status": 2,
+        }
+    ]
+
+
+def miyoushe_video_item(
+    *,
+    post_id: str = MIYOUSHE_VIDEO_POST_ID,
+    definitions: tuple[str, ...] = ("480P", "720P", "1080P", "2K"),
+) -> dict[str, Any]:
+    """列表项 / 详情 outer 的公共主体（视频帖：post.images 为空，image_list[0] 是封面）。"""
+
+    return {
+        "post": {
+            "post_id": post_id,
+            "f_forum_id": 49,
+            "subject": "米游社视频作品",
+            "content": '{"describe":"视频帖正文"}',
+            "view_type": 5,
+            "images": [],
+            "cover": MIYOUSHE_VIDEO_COVER,
+            "created_at": 1796000000,
+        },
+        "forum": {"id": 49, "name": "COS"},
+        "user": {"nickname": "米游社视频作者"},
+        "stat": {"view_num": 18378, "like_num": 100, "reply_num": 2},
+        "topics": [{"id": 736, "name": "cos正片"}, {"id": 762, "name": "令人心动的COS"}],
+        "vod_list": miyoushe_vod_list(definitions),
+        "image_list": [
+            {"url": MIYOUSHE_VIDEO_COVER, "width": 1080, "height": 1920, "format": "png"}
+        ],
+    }
+
+
+def miyoushe_video_list_payload(
+    *, definitions: tuple[str, ...] = ("480P", "720P", "1080P", "2K")
+) -> dict[str, Any]:
+    return {
+        "retcode": 0,
+        "data": {
+            "list": [miyoushe_video_item(definitions=definitions)],
+            "last_id": 2,
+            "is_last": False,
+        },
+    }
+
+
+def miyoushe_video_detail_payload(
+    *,
+    post_id: str = MIYOUSHE_VIDEO_POST_ID,
+    definitions: tuple[str, ...] = ("480P", "720P", "1080P", "2K"),
+) -> dict[str, Any]:
+    return {
+        "retcode": 0,
+        "data": {"post": miyoushe_video_item(post_id=post_id, definitions=definitions)},
+    }
+
+
+def skland_caption(index: int = 0) -> list[dict[str, Any]]:
+    """森空岛 item.caption 是富文本块数组（provider 要拼成纯文本 text）。"""
+
+    return [
+        {"bold": False, "kind": "text", "text": {"text": f"森空岛正文 {index}"}},
+        {"kind": "text", "text": {"text": " 尾巴"}},
+    ]
+
+
+def skland_tags() -> list[dict[str, Any]]:
+    return [{"id": 1645, "name": "创作者应援"}, {"id": 192, "name": "赫拉格"}]
 
 
 def skland_feed_payload(
@@ -188,10 +317,12 @@ def skland_feed_payload(
                     "imageList": [
                         {"url": url, "width": "8144", "height": "5424", "format": "webp"}
                     ],
+                    "caption": skland_caption(i),
                     "publishedAtTs": str(1796000000 + i),
                     "cover": {"url": url},
                 },
                 "user": {"nickname": f"森空岛作者{i}"},
+                "tags": skland_tags(),
             }
         )
     return {
@@ -215,12 +346,90 @@ def skland_item_payload(post_id: str = "6540000") -> dict[str, Any]:
                 "imageList": [
                     {"url": url, "width": "8144", "height": "5424", "format": "webp"}
                 ],
+                "caption": skland_caption(9),
                 "publishedAtTs": "1796500000",
             },
             "user": {"nickname": "森空岛详情作者"},
+            "tags": skland_tags(),
             "itemRts": {"liked": "949", "commented": "8"},
         },
     }
+
+
+def skland_search_payload(
+    count: int = 2, *, has_more: bool = True, page_token: str = "2"
+) -> dict[str, Any]:
+    """森空岛搜索：item 结构与 feed 相同（imageList / title / caption），条目带 tags[]。"""
+
+    items = []
+    for i in range(count):
+        url = f"https://bbs.hycdn.cn/image/common/2026125{i}/sk-search{i}.webp"
+        items.append(
+            {
+                "item": {
+                    "id": str(6570000 + i),
+                    "title": f"森空岛搜索结果 {i}",
+                    "imageList": [
+                        {"url": url, "width": "2048", "height": "3640", "format": "webp"}
+                    ],
+                    "caption": skland_caption(i),
+                    "publishedAtTs": str(1797000000 + i),
+                    "tagIds": [1645, 192],
+                },
+                "user": {"nickname": f"森空岛搜索作者{i}"},
+                "tags": skland_tags(),
+            }
+        )
+    return {
+        "code": 0,
+        "data": {
+            "list": items,
+            "pageToken": page_token if has_more else "",
+            "pageSize": 10,
+            "hasMore": has_more,
+        },
+    }
+
+
+def kuro_search_payload(*, has_next: bool = True, page: int = 1) -> dict[str, Any]:
+    """库街区搜索：标题/正文带 <em> 高亮标签、topicList 标签、无图帖应被跳过。"""
+
+    image = "https://prod-alicdn-community.kurobbs.com/forum/k-search.jpg"
+    video_cover = "https://prod-alicdn-community.kurobbs.com/forum/k-search-video.jpg"
+    posts = [
+        {
+            "postId": str(1574960234655563700 + page * 10),
+            "postTitle": f"到底是选<em>COS</em>心月狐还是<em>COS</em>绯雪呢 {page}",
+            "postType": 1,
+            "postContent": f"好难选 <em>cos</em> 正文 {page}",
+            "imgContent": [{"url": image, "imgWidth": 1441, "imgHeight": 1920}],
+            "topicList": [{"topicId": 90, "topicName": "Cosplay"}],
+            "createTimestamp": "1796000000000",
+            "userName": "库街区搜索作者",
+        },
+        {
+            "postId": str(1574960234655563800 + page * 10),
+            "postTitle": "库街区搜索视频帖",
+            "postType": 2,
+            "videoId": KURO_VIDEO_ID,
+            "imgContent": [],
+            "coverImages": [{"url": video_cover, "imgWidth": 720, "imgHeight": 1280}],
+            "topicList": [{"topicId": 130, "topicName": "清宵"}],
+            "createTimestamp": "1796000000001",
+            "userName": "库街区搜索视频作者",
+        },
+        {
+            "postId": str(1574960234655563900 + page * 10),
+            "postTitle": "纯文字帖（无图应跳过）",
+            "postType": 1,
+            "postContent": "没有图的帖子",
+            "imgContent": [],
+            "topicList": [],
+            "createTimestamp": "1796000000002",
+            "userName": "库街区文字作者",
+        },
+    ]
+    return {"code": 200, "data": {"postList": posts, "hasNext": has_next}}
 
 
 def kuro_list_payload(count: int = 2, *, has_next: bool = True) -> dict[str, Any]:
@@ -232,7 +441,10 @@ def kuro_list_payload(count: int = 2, *, has_next: bool = True) -> dict[str, Any
                 "postId": str(1570000000000000000 + i),
                 "postTitle": f"库街区作品 {i}",
                 "postContent": f"库街区正文 {i}",
+                # 线上普通图文帖的 postType 是 1（不是 0）：provider 必须归一化为 0
+                "postType": 1,
                 "imgContent": [{"url": url, "imgWidth": 1441, "imgHeight": 1920}],
+                "topicList": [{"topicId": 90, "topicName": "Cosplay"}],
                 "createTimestamp": str(1796000000000 + i),
                 "userName": f"库街区作者{i}",
                 "likeCount": 19054,
@@ -259,6 +471,10 @@ def kuro_detail_payload(post_id: str = "1570000000000000000") -> dict[str, Any]:
                         "imgHeight": 1920,
                     },
                     {"contentType": 1, "content": "库街区详情正文"},
+                ],
+                "topicList": [
+                    {"topicId": 90, "topicName": "Cosplay"},
+                    {"topicId": 405, "topicName": "清宵"},
                 ],
                 "createTimestamp": "1796000000000",
                 "userName": "库街区详情作者",
@@ -445,6 +661,8 @@ def hoyolab_item(
         "game_id": game_id,
         "view_type": view_type,
         "created_at": created_at,
+        # 列表项 content 与详情同样是 JSON describe（provider 要做兼容解析）
+        "content": json.dumps({"describe": f"HoYoLAB 正文 {post_id}", "imgs": []}),
     }
     if image_urls is not None:
         post["images"] = image_urls
@@ -452,6 +670,7 @@ def hoyolab_item(
         "post": post,
         "user": {"nickname": nickname},
         "stat": stat or {"like_num": 12, "reply_num": 3, "view_num": 456},
+        "topics": [{"id": HOYOLAB_TOPIC_ID, "name": "Cosplay"}],
     }
     if images is not None:
         item["image_list"] = images
@@ -864,16 +1083,24 @@ class FakeUpstream:
     #: 米游社
     miyoushe_list: dict[str, Any] = field(default_factory=miyoushe_list_payload)
     miyoushe_search: dict[str, Any] = field(default_factory=miyoushe_search_payload)
+    #: 米游社搜索翻页：按 last_id 命中的响应优先（空串 = 首页）
+    miyoushe_search_pages: dict[str, dict[str, Any]] = field(default_factory=dict)
     miyoushe_detail: dict[str, Any] | None = field(default_factory=miyoushe_detail_payload)
     miyoushe_status: int = 200
     miyoushe_retcode: int = 0
     #: 森空岛
     skland_feed: dict[str, Any] = field(default_factory=skland_feed_payload)
+    skland_search: dict[str, Any] = field(default_factory=skland_search_payload)
+    #: 搜索翻页：按 pageToken 命中的响应优先
+    skland_search_pages: dict[str, dict[str, Any]] = field(default_factory=dict)
     skland_item: dict[str, Any] | None = field(default_factory=skland_item_payload)
     skland_unauthorized_once: bool = False
     skland_token_status: int = 200
     #: 库街区
     kuro_list: dict[str, Any] = field(default_factory=kuro_list_payload)
+    kuro_search: dict[str, Any] = field(default_factory=kuro_search_payload)
+    #: 搜索翻页：按 pageIndex 命中的响应优先
+    kuro_search_pages: dict[str, dict[str, Any]] = field(default_factory=dict)
     kuro_detail: dict[str, Any] | None = field(default_factory=kuro_detail_payload)
     kuro_retry_once: bool = False
     #: 库街区视频：refreshPlayCode 的 playAuth 与失败注入
@@ -973,7 +1200,10 @@ class FakeUpstream:
                 )
             return httpx.Response(200, json=self.miyoushe_detail)
         if path == "searchPosts":
-            return httpx.Response(200, json=self.miyoushe_search)
+            last_id = request.url.params.get("last_id") or ""
+            return httpx.Response(
+                200, json=self.miyoushe_search_pages.get(last_id, self.miyoushe_search)
+            )
         return httpx.Response(200, json=self.miyoushe_list)
 
     async def _skland(self, request: httpx.Request) -> httpx.Response:
@@ -991,6 +1221,11 @@ class FakeUpstream:
             await asyncio.sleep(self.feed_delay)
         if path == "/web/v2/home/index":
             return httpx.Response(200, json=self.skland_feed)
+        if path == "/web/v2/search/item":
+            token = request.url.params.get("pageToken") or ""
+            return httpx.Response(
+                200, json=self.skland_search_pages.get(token, self.skland_search)
+            )
         if path == "/web/v2/item":
             if self.skland_item is None:
                 return httpx.Response(400, json={"code": 1019, "message": "内容找不到了"})
@@ -1009,6 +1244,10 @@ class FakeUpstream:
             return self._kuro_play_auth()
         if path == "/forum/list":
             return httpx.Response(200, json=self.kuro_list)
+        if path == "/forum/search/v2/post":
+            page_index = _form_int(request, "pageIndex", default=1)
+            payload = self.kuro_search_pages.get(str(page_index), self.kuro_search)
+            return httpx.Response(200, json=payload)
         if path == "/forum/getPostDetail":
             if self.kuro_detail is None:
                 return httpx.Response(200, json={"code": 10000, "msg": "参数错误"})
@@ -1144,6 +1383,21 @@ class FakeUpstream:
 def _int_param(request: httpx.Request, name: str, default: int = 0) -> int:
     try:
         return int(request.url.params.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+def _form_int(request: httpx.Request, name: str, default: int = 1) -> int:
+    """读取 x-www-form-urlencoded 表单里的整数字段（库街区的 POST 表单）。"""
+
+    try:
+        values = parse_qs(request.content.decode()).get(name)
+    except (UnicodeDecodeError, AttributeError):
+        return default
+    if not values:
+        return default
+    try:
+        return int(values[0])
     except (TypeError, ValueError):
         return default
 

@@ -193,7 +193,7 @@ Content-Type: application/json; charset=utf-8
 | `latest` | 最新 | 五家（HoYoLAB 暂不提供） |
 | `daily` / `weekly` / `monthly` | 日榜 / 周榜 / 月榜 | 仅米游社 |
 | `curated` | 精品 | 仅米游社，且**原神 / 星穹铁道不支持**（以 `/api/meta` 为准） |
-| `search` | 搜索（必须带 `keyword`） | 米游社 / HoYoLAB（以 meta 为准） |
+| `search` | 搜索（必须带 `keyword`） | **全部五家**（米游社 / 森空岛 / 库街区 / HoYoLAB / X） |
 | `topic` | 话题精选（服务端聚合高质量 Cos 话题） | 仅 HoYoLAB 的原神 / 星穹铁道 |
 | `cos` | Cos 关键词搜索（内部固定 `cosplay`，不需要 `keyword`） | 仅 HoYoLAB |
 | X 的 `hot` / `latest` | 上游 `Top` / `Latest` 搜索 | 仅 X（全部 9 个分区） |
@@ -218,7 +218,9 @@ Content-Type: application/json; charset=utf-8
   "images": [{ "url": "https://...jpg", "width": 2160, "height": 3840 }],
   "image_count": 4,
   "post_type": 0,
-  "video": null
+  "video": null,
+  "tags": ["Cosplay", "cos正片", "坏灭肇始之时", "安娜丝塔夏"],
+  "text": "正文纯文本（供前端二步筛选匹配）"
 }
 ```
 
@@ -235,8 +237,10 @@ Content-Type: application/json; charset=utf-8
 | `image_count` | int | 图片总数（可能大于 `images.length`，表示上游截断） |
 | `post_type` | int? | 上游帖子类型：`0` = 图文，`2` = 视频。旧客户端可忽略 |
 | `video` | object \| null? | 视频帖元信息：`{ id, cover, width, height }`；**列表里没有播放直链**，直链只在 §4.6 详情里给 |
+| `tags` | string[] | 帖子标签 / 话题 / hashtag（米游社 topics、库街区 topicList、HoYoLAB topics、X hashtags；无则为空数组）。用于展示与前端「二步筛选」 |
+| `text` | string | 帖子正文纯文本（无则空串）。前端二步筛选与 `tags`、标题、作者一起做关键词匹配 |
 
-> 视频帖（目前仅库街区）：上游 `imgContent` 为空、只有 `coverImages`，服务端会把封面放进 `images`（单张），所以画廊照常出现，不会整帖丢失。
+> 视频帖（库街区 / 米游社）：上游没有普通图片列表，服务端会用封面放进 `images`（单张），并给出 `post_type=2` + `video` 元信息，所以画廊照常出现，不会整帖丢失。
 
 ### 4.5 ImageItem（一张图）
 
@@ -264,6 +268,7 @@ Content-Type: application/json; charset=utf-8
     { "type": "image", "url": "https://...webp", "width": 8144, "height": 5424 }
   ],
   "images": [{ "url": "https://...webp", "width": 8144, "height": 5424 }],
+  "tags": ["Cosplay", "cos正片", "安娜丝塔夏"],
   "stats": { "likes": 1, "comments": 0, "views": 0 },
   "video": {
     "id": "00d9067ff63971f1816ce7e6d47b0102",
@@ -282,6 +287,7 @@ Content-Type: application/json; charset=utf-8
 | `title` / `author` / `created_at` | — | 同 PostSummary |
 | `content` | ContentBlock[] | 正文流（文本与图片按原顺序） |
 | `images` | ImageItem[] | 正文中的全部图片（扁平） |
+| `tags` | string[] | 该帖标签 / 话题（与 feed 的 tags 同源；无则空数组） |
 | `stats` | object | `likes` / `comments` / `views`（缺失时为 0） |
 | `video` | object \| null? | 视频帖：`{ id, cover, width, height, duration, url }`；`duration` 为整数秒；`url` 是可直接播放的直链 —— 优先 mp4，只有 HLS 转码时给 m3u8（客户端用 hls.js 播放） |
 | `fetched_at` | string? | 数据抓取时刻（实现可能附加，前端可忽略） |
@@ -294,9 +300,9 @@ Content-Type: application/json; charset=utf-8
 |---|---|---|
 | `text` | `text` | 一段文本 |
 | `image` | `url`, `width`, `height` | 一张图 |
-| `video` | `url`, `cover`, `width`, `height`, `duration` | 视频（仅库街区视频帖）。`duration` 为整数秒；`url` 为空串表示上游暂未解析出可播放直链，客户端应回退到封面 + 原帖链接 |
+| `video` | `url`, `cover`, `width`, `height`, `duration` | 视频（库街区 / 米游社视频帖）。`duration` 为整数秒；`url` 为空串表示上游暂未解析出可播放直链，客户端应回退到封面 + 原帖链接 |
 
-> 视频直链是服务端用视频帖的 playAuth（含 STS 临时凭证）向阿里云 VOD 换取后缓存的，可能偶尔取不到；取不到时详情照常返回（`video.url` 为空串），不会 502。
+> 视频直链：库街区用 playAuth（含 STS 临时凭证）向阿里云 VOD 换取；米游社取 `vod_list[].resolutions` 里的 mp4（优先 1080P，不选 2K）。直链都带 `ACAO:*` 且支持 Range，浏览器可直接播放；取不到时详情照常返回（`video.url` 为空串），不会 502。
 
 ### 4.7 FeedResponse（列表响应）
 
@@ -314,6 +320,7 @@ Content-Type: application/json; charset=utf-8
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `provider` `game` `source` `keyword` | string | 回显本次请求的规范化参数（`game` 回显规范名，不是别名） |
+| `keywords` | string[] | 回显归一化后的二步筛选关键词（无则 `[]`）；`keyword` 是搜索词，二者独立可叠加 |
 | `count` | int \| null | 回显请求的 `count`；省略/0 时为 `null` |
 | `cursor` | string \| null | 回显本次请求的游标 |
 | `next_cursor` | string \| null | 下一页游标 |
@@ -476,6 +483,7 @@ curl -s http://127.0.0.1:8973/api/meta | python3 -m json.tool | head -40
 | `game` | string | 否 | 该源首款游戏 | 游戏名或别名（URL 编码） |
 | `source` | string | 否 | `hot` | source id（见 §4.3；须在 meta 中该游戏支持列表内） |
 | `keyword` | string | 条件 | `""` | `source=search` 时**必填**，否则 400 |
+| `keywords` | string | 否 | `""` | **二步筛选**关键词，逗号或中文逗号分隔（如 `胡桃,kigurumi`）；全部 AND、大小写不敏感匹配标题/正文/标签/作者；服务端会把它们拼进上游搜索关键词（如 `cosplay` + `kigurumi` → `cosplay kigurumi`）并按返回校验；最多 20 个、每个 ≤64 字符 |
 | `count` | int | 否 | 省略=全部 | 图片张数；`0` 视同省略；上限 500 |
 | `cursor` | string | 否 | 无 | 上页 `next_cursor` |
 | `refresh` | 0/1 | 否 | 0 | `1`（或 `true`）= 跳过缓存回源 |
@@ -516,7 +524,20 @@ curl -s "http://127.0.0.1:8973/api/feed?provider=x&game=%E5%8E%9F%E7%A5%9E&sourc
 curl -s "http://127.0.0.1:8973/api/feed?provider=x&game=cosplay&source=latest"
 ```
 
-> 搜索（`source=search`）当前只有米游社与 HoYoLAB 开放；库街区 / 森空岛对 `search` 会返回 400。**先读 `/api/meta` 再决定是否显示搜索框。**
+**示例 6：二步筛选（服务端关键词）**
+
+```bash
+# HoYoLAB cos：上游搜索词 cosplay -> cosplay kigurumi
+curl -s "http://127.0.0.1:8973/api/feed?provider=hoyolab&game=%E5%8E%9F%E7%A5%9E&source=cos&keywords=kigurumi"
+# 米游社热门 + 二步筛选：有 keywords 时改走该源 searchPosts（cosplay + keywords）
+curl -s "http://127.0.0.1:8973/api/feed?provider=miyoushe&game=%E5%8E%9F%E7%A5%9E&source=hot&keywords=%E8%83%A1%E6%A1%83"
+# 搜索 + 二步筛选叠加
+curl -s "http://127.0.0.1:8973/api/feed?provider=x&game=%E5%8E%9F%E7%A5%9E&source=search&keyword=cosplay&keywords=kigurumi"
+```
+
+> 二步筛选（`keywords`）是**服务端筛选**：不扫描全部分区、不预取全部帖子，只把关键词拼进本次上游搜索请求，并在返回前校验本页结果（全部关键词 AND）。列表/话题来源（米游社 hot/latest 等、森空岛 hot/latest、库街区 hot/latest、HoYoLAB topic）在带 `keywords` 时改走该源搜索接口，基础词为 `cosplay`（同时保留游戏/版块过滤）；不带 `keywords` 时行为完全不变。
+
+> 搜索（`source=search`）**五家全部开放**：米游社用 `searchPosts`；森空岛用 `/web/v2/search/item`（`sortType=2`、每页 10 条、`pageToken` 翻页）；库街区用 `/forum/search/v2/post`（`pageIndex` 翻页，标题高亮标签已清理）；HoYoLAB 用 `search/wapi/search/post`；X 用 X-Proxy `/api/search`（`f=latest`，自动补 `cosplay` 与分区游戏名，仍按分区过滤）。`source=search` 缺 `keyword` 返回 400。**先读 `/api/meta` 再决定是否显示搜索框。**
 >
 > HoYoLAB 的 `topic` / `cos` 不需要 `keyword`；`search` 必须带 `keyword`。视频帖（YouTube embed）会被跳过，列表里不会出现无法内嵌播放的卡片。
 
@@ -528,6 +549,7 @@ curl -s "http://127.0.0.1:8973/api/feed?provider=x&game=cosplay&source=latest"
   "game": "原神",
   "source": "hot",
   "keyword": "",
+  "keywords": [],
   "count": 8,
   "cursor": null,
   "next_cursor": "2",
@@ -752,7 +774,7 @@ curl -s http://127.0.0.1:8973/api/docs.md | head -20
 
 | 项目 | 规则 |
 |---|---|
-| 缓存键 | `sha256(provider|feed|source|game|keyword|cursor)`；帖子 `sha256(provider|post|post_id)`；meta 为 `sha256("meta" + provider 列表)`（新增数据源时自动失效） |
+| 缓存键 | `sha256(provider|feed|source|game|keyword|cursor|keywords)`（keywords 为归一化后的二步筛选关键词；无则空）；帖子 `sha256(provider|post|post_id)`；meta 为 `sha256("meta" + provider 列表)`（新增数据源时自动失效） |
 | TTL | feed **600s**、post **1800s**、meta **86400s** |
 | SWR | 过期后先返回旧值（`X-Cache: STALE`），后台刷新（Worker 用 `ctx.waitUntil()`；FastAPI 用后台任务） |
 | 并发去重 | 同键并发 miss 只回源一次，其余等待 |

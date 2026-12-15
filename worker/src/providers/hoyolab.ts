@@ -15,11 +15,13 @@
 
 import { UpstreamError } from "../lib/errors";
 import { timeoutSignal } from "../lib/http";
+import { filterPostsByKeywords, joinQuery, normalizeKeywords } from "../lib/keywords";
 import { toUnixSeconds } from "../lib/time";
 import {
   asBoolean,
   asNumber,
   asString,
+  extractTopicNames,
   gameSupportsSource,
   isRecord,
   toImageRefs,
@@ -123,13 +125,28 @@ export class HoyolabProvider implements Provider {
     if (!gameSupportsSource(game, query.source)) {
       throw new UpstreamError(`HoYoLAB 不支持该来源：${query.source}`, this.id);
     }
+    const keywords = normalizeKeywords(query.keywords);
     if (query.source === "topic") {
+      // 话题来源带 keywords：改走搜索接口（cosplay + keywords、保留 game_id），游标沿用 page_num。
+      if (keywords.length > 0) {
+        const page = await this.fetchSearchFeed(
+          context,
+          game,
+          joinQuery(COS_KEYWORD, keywords),
+          query.cursor
+        );
+        return { ...page, posts: filterPostsByKeywords(page.posts, keywords) };
+      }
       return this.fetchTopicFeed(context, game, query.cursor);
     }
     if (query.source === "cos" || query.source === "search") {
       // cos 源固定关键词；search 用调用方关键词（缺省回退 cosplay，避免空 keyword 上游报错）。
-      const keyword = query.source === "cos" ? COS_KEYWORD : asString(query.keyword).trim() || COS_KEYWORD;
-      return this.fetchSearchFeed(context, game, keyword, query.cursor);
+      const base =
+        query.source === "cos" ? COS_KEYWORD : asString(query.keyword).trim() || COS_KEYWORD;
+      // keywords 为空时上游 keyword 与原来完全一致；非空时追加「base + keywords」。
+      const upstreamKeyword = keywords.length > 0 ? joinQuery(base, keywords) : base;
+      const page = await this.fetchSearchFeed(context, game, upstreamKeyword, query.cursor);
+      return { ...page, posts: filterPostsByKeywords(page.posts, keywords) };
     }
     throw new UpstreamError(`HoYoLAB 未知来源：${query.source}`, this.id);
   }
@@ -172,7 +189,8 @@ export class HoyolabProvider implements Provider {
         comments: asNumber(stat.reply_num, 0),
         views: asNumber(stat.view_num, 0)
       },
-      video: null
+      video: null,
+      tags: extractTopicNames(outer, post)
     };
   }
 
@@ -287,7 +305,9 @@ export class HoyolabProvider implements Provider {
       images,
       image_count: images.length,
       post_type: 0,
-      video: null
+      video: null,
+      tags: extractTopicNames(item, post),
+      text: extractContentText(post.content)
     };
   }
 

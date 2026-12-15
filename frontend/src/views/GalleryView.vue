@@ -27,17 +27,53 @@ const booting = computed(() => !gallery.meta && !gallery.metaError)
 const counts = PAGE_SIZE_OPTIONS
 const searchHint = computed(() => gallery.isSearch && !gallery.keyword.trim())
 
+/** 二步筛选输入框草稿；回车 / 点「添加」后交给 store 归一化并触发服务端重新请求 */
+const filterDraft = ref('')
+const filterHint = computed(() =>
+  gallery.filterActive ? `已筛选 · 本页 ${gallery.postCount} 帖` : '未筛选'
+)
+
+/** 服务端已返回空结果且筛选生效（用于空状态与 #filterEmptyMore 判断） */
+const filteredEmpty = computed(() => gallery.filterActive && !gallery.images.length)
+
+const filterEmptyText = computed(() =>
+  gallery.hasMore
+    ? '服务端已按关键词筛选，本页没有命中；可以继续加载下一页，或删掉一个关键词。'
+    : '没有帖子同时命中全部关键词；可以删掉一个关键词，或清除筛选回到全部。'
+)
+
 const feedNote = computed(() => {
   const bits: string[] = []
   if (gallery.activeGame) bits.push(gallery.activeGame.name)
   if (gallery.sourceLabel) bits.push(gallery.sourceLabel)
   const head = bits.join(' · ')
-  const body = `${gallery.postCount} 帖 · ${gallery.frameCount} 张`
+  const visible = `${gallery.postCount} 帖 · ${gallery.frameCount} 张`
+  // 服务端不再返回未筛选总数：筛选态只说明「已筛选 + 本页当前结果」
+  const body = gallery.filterActive
+    ? `已筛选 · 本页 ${gallery.postCount} 帖 · ${gallery.frameCount} 张`
+    : visible
   const cache = gallery.cacheState ? ` · ${gallery.cacheState}` : ''
   return head ? `${head} — ${body}${cache}` : `${body}${cache}`
 })
 
+/** 添加筛选关键词：支持逗号 / 中文逗号一次拆多个；加进去后清空输入框（store 内部只 reload 一次） */
+function addFilter(): void {
+  const added = gallery.addFilterKeyword(filterDraft.value)
+  if (added.length) filterDraft.value = ''
+}
+
+/** 点帖子标签 → 加进二步筛选 */
+function addTagFilter(tag: string): void {
+  gallery.addFilterKeyword(tag)
+}
+
+function clearFilter(): void {
+  gallery.clearFilterKeywords()
+  filterDraft.value = ''
+}
+
 function viewerItems(): ViewerItem[] {
+  // 服务端已按 keywords 过滤，灯箱直接使用当前 images
   return gallery.images.map((image) => ({
     url: image.url,
     title: image.title,
@@ -101,7 +137,17 @@ function setupObserver(): void {
   observer = new IntersectionObserver(
     (entries) => {
       const entry = entries[0]
-      if (entry?.isIntersecting && gallery.hasMore && !gallery.loading) void gallery.loadMore()
+      // 本页 0 条（筛选态空结果）时不自动翻页，交给 #filterEmptyMore 手动继续；
+      // 有内容时保持原来的无限滚动行为。
+      if (
+        entry?.isIntersecting &&
+        gallery.hasMore &&
+        !gallery.loading &&
+        !gallery.loadingMore &&
+        gallery.images.length > 0
+      ) {
+        void gallery.loadMore()
+      }
     },
     { root: document.querySelector('.scroll-area'), rootMargin: '400px 0px' }
   )
@@ -121,6 +167,13 @@ watch(sentinel, () => setupObserver())
 watch(
   () => gallery.count,
   () => setupObserver()
+)
+// 切 provider / game / source 时 store 会清空已选关键词；未提交的输入草稿也一起清掉
+watch(
+  () => `${gallery.providerId}|${gallery.gameId}|${gallery.sourceId}`,
+  () => {
+    filterDraft.value = ''
+  }
 )
 
 onBeforeUnmount(() => {
@@ -256,6 +309,51 @@ onBeforeUnmount(() => {
           搜索
         </button>
       </div>
+      <div class="filter-row filter-row--kw" id="filterRow">
+        <span class="filter-label">FILTER</span>
+        <div class="kw-field">
+          <div class="kw-bar">
+            <input
+              class="kw-input"
+              id="filterInput"
+              type="text"
+              :value="filterDraft"
+              placeholder="加关键词二次筛选（回车添加，可用逗号分隔多个）…"
+              aria-label="二次筛选关键词"
+              enterkeyhint="enter"
+              @input="filterDraft = ($event.target as HTMLInputElement).value"
+              @keyup.enter="addFilter"
+            />
+            <button class="btn btn--ghost kw-btn" id="filterAdd" type="button" @click="addFilter">
+              添加
+            </button>
+            <button
+              class="btn btn--ghost kw-btn"
+              id="filterClear"
+              type="button"
+              :disabled="!gallery.filterActive && !filterDraft"
+              @click="clearFilter"
+            >
+              清除
+            </button>
+            <p class="kw-count" id="filterCount" :class="{ 'is-on': gallery.filterActive }">
+              {{ filterHint }}
+            </p>
+          </div>
+          <ul class="kw-chips" id="filterChips" aria-label="已选筛选关键词">
+            <li v-for="word in gallery.filterKeywords" :key="word" class="kw-chip">
+              <span class="kw-chip__text">#{{ word }}</span>
+              <button
+                class="kw-chip__x"
+                type="button"
+                :data-keyword="word"
+                :aria-label="'移除筛选关键词 ' + word"
+                @click="gallery.removeFilterKeyword(word)"
+              >×</button>
+            </li>
+          </ul>
+        </div>
+      </div>
     </section>
 
     <div class="feed-status">
@@ -283,6 +381,28 @@ onBeforeUnmount(() => {
     />
 
     <StateBlock
+      v-else-if="filteredEmpty"
+      class="filter-empty"
+      eyebrow="FILTER / 无匹配"
+      :title="gallery.hasMore ? '本页没有符合关键词的帖子' : '没有符合关键词的帖子'"
+      :text="filterEmptyText"
+    >
+      <button
+        v-if="gallery.hasMore"
+        class="btn btn--accent filter-empty__more"
+        id="filterEmptyMore"
+        type="button"
+        :disabled="gallery.loadingMore"
+        @click="gallery.loadMore()"
+      >
+        {{ gallery.loadingMore ? '加载中…' : '继续加载下一页' }}
+      </button>
+      <button class="btn btn--accent" id="filterEmptyClear" type="button" @click="clearFilter">
+        清除筛选
+      </button>
+    </StateBlock>
+
+    <StateBlock
       v-else-if="!gallery.images.length"
       eyebrow="NO RESULTS / 空"
       title="没有找到相关作品"
@@ -305,6 +425,7 @@ onBeforeUnmount(() => {
           const image = group.images.find((entry) => entry.url === url)
           if (image) toggleFavorite(image)
         }"
+        @tag="addTagFilter"
       />
     </div>
 
@@ -324,7 +445,7 @@ onBeforeUnmount(() => {
           </template>
         </p>
         <button
-          v-if="gallery.hasMore"
+          v-if="gallery.hasMore && !filteredEmpty"
           class="feed-more__btn"
           type="button"
           @click="gallery.loadMore()"

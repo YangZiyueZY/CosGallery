@@ -17,7 +17,7 @@ from .errors import UpstreamError
 from .providers import PROVIDER_ORDER, build_providers
 from .providers.base import GameSpec, Provider
 from .store import CacheEntry, CacheResult, CacheStore, JsonCache
-from .utils import iso_now, sha256_key
+from .utils import iso_now, normalize_keywords, sha256_key
 
 logger = logging.getLogger(__name__)
 
@@ -273,12 +273,25 @@ class AppContext:
         *,
         keyword: str = "",
         cursor: str | None = None,
+        keywords: list[str] | None = None,
         refresh: bool = False,
     ) -> CacheResult:
-        key = sha256_key(provider.id, "feed", source, game.name, keyword or "", cursor or "")
+        # 二步筛选关键词：归一化后按逗号 join 进缓存键（空列表也占末段，与 Worker 一致）
+        keyword_terms = normalize_keywords(keywords)
+        key = sha256_key(
+            provider.id,
+            "feed",
+            source,
+            game.name,
+            keyword or "",
+            cursor or "",
+            ",".join(keyword_terms),
+        )
 
         async def loader() -> dict[str, Any]:
-            page = await provider.feed(game, source, keyword=keyword, cursor=cursor)
+            page = await provider.feed(
+                game, source, keyword=keyword, cursor=cursor, keywords=keyword_terms
+            )
             return {
                 "posts": page.posts,
                 "next_cursor": page.next_cursor,

@@ -28,6 +28,9 @@ const LIST_SAMPLE = {
       {
         postId: 123456789,
         postTitle: "鸣潮 Cosplay",
+        postType: 1,
+        postContent: "列表正文",
+        topicList: [{ topicName: "Cosplay" }, { topicName: "cos正片" }],
         imgContent: [{ url: "https://prod-alicdn-community.kurobbs.com/a.webp", imgWidth: 1200, imgHeight: 1600 }],
         imgCount: 1,
         userName: "漂泊者",
@@ -50,6 +53,7 @@ const DETAIL_SAMPLE = {
         { contentType: 1, textContent: "第一次出角" },
         { contentType: 2, url: "https://prod-alicdn-community.kurobbs.com/b.webp", imgWidth: 800, imgHeight: 600 }
       ],
+      topicList: [{ topicName: "Cosplay" }, { topicName: "cos正片" }],
       likeCount: 5,
       commentCount: 2,
       viewCount: 100
@@ -104,6 +108,47 @@ const PLAY_AUTH_JSON = {
     VideoId: "00d9067ff63971f1816ce7e6d47b0102",
     CoverURL: "https://prod-alicdn-community.kurobbs.com/forum/video-cover.jpg",
     Duration: 17.183
+  }
+};
+
+/** 搜索结果样本：postTitle 带 <em> 高亮、postContent 为纯文本、imgContent 可能为空。 */
+const SEARCH_SAMPLE = {
+  code: 200,
+  msg: "OK",
+  data: {
+    hasNext: 1,
+    postList: [
+      {
+        postId: 900001,
+        postTitle: "鸣潮 <em>COS</em> 精选",
+        postContent: "搜索正文 <em>高亮</em>",
+        topicList: [{ topicName: "Cosplay" }, { topicName: "cos正片" }],
+        postType: 1,
+        imgContent: [
+          { url: "https://prod-alicdn-community.kurobbs.com/search-a.webp", imgWidth: 1080, imgHeight: 1920 }
+        ],
+        userName: "搜索作者",
+        createShowTimestamp: 1796634034000
+      },
+      {
+        postId: 900002,
+        postTitle: "无图帖",
+        postContent: "没有图",
+        postType: 1,
+        imgContent: [],
+        userName: "无图作者",
+        createShowTimestamp: 1796634034000
+      },
+      {
+        postId: 900003,
+        postTitle: "普通帖",
+        postContent: "正文3",
+        postType: 1,
+        imgContent: [{ url: "https://prod-alicdn-community.kurobbs.com/search-c.webp", imgWidth: 800, imgHeight: 600 }],
+        userName: "作者3",
+        createShowTimestamp: 1796634034000
+      }
+    ]
   }
 };
 
@@ -254,6 +299,10 @@ describe("KuroProvider.fetchFeed", () => {
       width: 1200,
       height: 1600
     });
+    expect(post.tags).toEqual(["Cosplay", "cos正片"]);
+    expect(post.text).toBe("列表正文");
+    // 正常帖 postType=1 输出统一归一化为 0。
+    expect(post.post_type).toBe(0);
 
     expect(page.next_cursor).toBe("2");
     expect(page.has_more).toBe(true);
@@ -316,6 +365,103 @@ describe("KuroProvider.fetchFeed", () => {
     const { ctx } = makeContext({ code: 102, msg: "服务器外部错误" });
     await expect(provider().fetchFeed(ctx, query())).rejects.toBeInstanceOf(UpstreamError);
   });
+
+  it("鸣潮暴露 hot / latest / search（search 在最后）", () => {
+    expect(GAME.sources.map((source) => source.id)).toEqual(["hot", "latest", "search"]);
+    expect(GAME.sources.map((source) => source.label)).toEqual(["热门", "最新", "搜索"]);
+  });
+
+  it("无图帖跳过（feed 与 search 口径一致）", async () => {
+    const payload = {
+      code: 200,
+      data: {
+        hasNext: 0,
+        postList: [
+          {
+            postId: 1001,
+            postTitle: "无图帖",
+            postType: 1,
+            imgContent: [],
+            userName: "甲",
+            createShowTimestamp: 1796634034000
+          },
+          {
+            postId: 1002,
+            postTitle: "有图帖",
+            postType: 1,
+            imgContent: [
+              { url: "https://prod-alicdn-community.kurobbs.com/only.webp", imgWidth: 800, imgHeight: 600 }
+            ],
+            userName: "乙",
+            createShowTimestamp: 1796634034000
+          }
+        ]
+      }
+    };
+    const { ctx } = makeContext(payload);
+    const page = await provider().fetchFeed(ctx, query("latest"));
+    expect(page.posts.map((post) => post.post_id)).toEqual(["1002"]);
+  });
+
+  it("search：POST /forum/search/v2/post，去 HTML 高亮、跳过无图、pageIndex 翻页", async () => {
+    const { calls, ctx } = makeContext(SEARCH_SAMPLE);
+    const instance = provider();
+    const page = await instance.fetchFeed(ctx, query("search", { keyword: " 鸣潮 cos " }));
+
+    expect(calls[0]!.url).toBe("https://api.kurobbs.com/forum/search/v2/post");
+    expect(calls[0]!.method).toBe("POST");
+    const body = new URLSearchParams(calls[0]!.body);
+    expect(body.get("keyword")).toBe("鸣潮 cos");
+    expect(body.get("gameId")).toBe("3");
+    expect(body.get("forumId")).toBe("17");
+    expect(body.get("pageSize")).toBe("20");
+    expect(body.get("pageIndex")).toBe("1");
+    // 搜索接口没有 searchType 字段。
+    expect(body.has("searchType")).toBe(false);
+
+    expect(page.posts.map((post) => post.post_id)).toEqual(["900001", "900003"]);
+    const first = page.posts[0]!;
+    expect(first.title).toBe("鸣潮 COS 精选");
+    expect(first.text).toBe("搜索正文 高亮");
+    expect(first.tags).toEqual(["Cosplay", "cos正片"]);
+    expect(first.post_type).toBe(0);
+    expect(first.images).toEqual([
+      { url: "https://prod-alicdn-community.kurobbs.com/search-a.webp", width: 1080, height: 1920 }
+    ]);
+    expect(page.next_cursor).toBe("2");
+    expect(page.has_more).toBe(true);
+
+    await instance.fetchFeed(ctx, query("search", { keyword: "鸣潮", cursor: "2" }));
+    const secondBody = new URLSearchParams(calls[1]!.body);
+    expect(secondBody.get("pageIndex")).toBe("2");
+    expect(secondBody.get("keyword")).toBe("鸣潮");
+  });
+
+  it("search：空 keyword 直接抛 UpstreamError（不发请求）", async () => {
+    const { calls, ctx } = makeContext(SEARCH_SAMPLE);
+    await expect(
+      provider().fetchFeed(ctx, query("search", { keyword: "   " }))
+    ).rejects.toBeInstanceOf(UpstreamError);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("非法 pageIndex 游标（abc / 1.5）直接抛 UpstreamError，不发请求", async () => {
+    for (const cursor of ["abc", "1.5"]) {
+      const { calls, ctx } = makeContext(SEARCH_SAMPLE);
+      await expect(
+        provider().fetchFeed(ctx, query("search", { keyword: "cos", cursor }))
+      ).rejects.toBeInstanceOf(UpstreamError);
+      expect(calls).toHaveLength(0);
+    }
+  });
+
+  it("search：hasNext=0 时 next_cursor 为 null", async () => {
+    const payload = { ...SEARCH_SAMPLE, data: { ...SEARCH_SAMPLE.data, hasNext: 0 } };
+    const { ctx } = makeContext(payload);
+    const page = await provider().fetchFeed(ctx, query("search", { keyword: "鸣潮" }));
+    expect(page.next_cursor).toBeNull();
+    expect(page.has_more).toBe(false);
+  });
 });
 
 describe("KuroProvider.fetchPost", () => {
@@ -334,6 +480,7 @@ describe("KuroProvider.fetchPost", () => {
       { url: "https://prod-alicdn-community.kurobbs.com/b.webp", width: 800, height: 600 }
     ]);
     expect(detail!.stats).toEqual({ likes: 5, comments: 2, views: 100 });
+    expect(detail!.tags).toEqual(["Cosplay", "cos正片"]);
     expect(detail!.post_url).toBe("https://www.kurobbs.com/mc/post/123456789");
   });
 
@@ -475,5 +622,136 @@ describe("KuroProvider 视频帖", () => {
     const detail = await provider().fetchPost(ctx, "1581439916041670656");
     expect(detail).not.toBeNull();
     expect(detail!.video?.url).toBe("");
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// 二步筛选 keywords
+// ---------------------------------------------------------------------------
+
+function keywordPost(
+  postId: number,
+  postTitle: string,
+  options: { text?: string; topics?: string[]; author?: string } = {}
+): Record<string, unknown> {
+  return {
+    postId,
+    postTitle,
+    postContent: options.text ?? "正文",
+    postType: 1,
+    topicList: (options.topics ?? ["Cosplay"]).map((topicName) => ({ topicName })),
+    imgContent: [
+      {
+        url: `https://prod-alicdn-community.kurobbs.com/${postId}.webp`,
+        imgWidth: 1080,
+        imgHeight: 1920
+      }
+    ],
+    userName: options.author ?? "作者",
+    createShowTimestamp: 1796634034000
+  };
+}
+
+function keywordPayload(postList: unknown[], extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return { code: 200, msg: "OK", data: { hasNext: 1, postList, ...extra } };
+}
+
+describe("KuroProvider 二步筛选 keywords", () => {
+  it("search + keywords：keyword = 用户搜索词 + keywords；校验只针对用户 keywords", async () => {
+    const payload = keywordPayload([
+      keywordPost(1, "鸣潮 kigurumi 出图"),
+      // 只命中基础搜索词「胡桃」，未命中用户关键词 → 丢弃
+      keywordPost(2, "胡桃 出图"),
+      keywordPost(3, "kigurumi 出图", { text: "鸣潮 正文" }),
+      keywordPost(4, "普通出图", { topics: ["#鸣潮"], author: "KIGURUMI 作者" }),
+      keywordPost(5, "普通出图")
+    ]);
+    const { calls, ctx } = makeContext(payload);
+    const page = await provider().fetchFeed(
+      ctx,
+      query("search", { keyword: " 胡桃 ", keywords: ["鸣潮", "kigurumi"], cursor: "2" })
+    );
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe("https://api.kurobbs.com/forum/search/v2/post");
+    expect(calls[0]!.method).toBe("POST");
+    const body = new URLSearchParams(calls[0]!.body);
+    expect(body.get("keyword")).toBe("胡桃 鸣潮 kigurumi");
+    expect(body.get("gameId")).toBe("3");
+    expect(body.get("forumId")).toBe("17");
+    expect(body.get("pageSize")).toBe("20");
+    expect(body.get("pageIndex")).toBe("2");
+    expect(body.has("searchType")).toBe(false);
+
+    expect(page.posts.map((post) => post.post_id)).toEqual(["1", "3", "4"]);
+    expect(page.posts[0]!.tags).toEqual(["Cosplay"]);
+    expect(page.next_cursor).toBe("3");
+    expect(page.has_more).toBe(true);
+  });
+
+  it("hot / latest + keywords 改走 /forum/search/v2/post：cosplay + keywords、保留 gameId/forumId", async () => {
+    for (const source of ["hot", "latest"] as const) {
+      const { calls, ctx } = makeContext(
+        keywordPayload([keywordPost(10, "kigurumi 出图")], { hasNext: 0 })
+      );
+      const page = await provider().fetchFeed(ctx, query(source, { keywords: ["kigurumi"] }));
+
+      expect(calls[0]!.url).toBe("https://api.kurobbs.com/forum/search/v2/post");
+      const form = new URLSearchParams(calls[0]!.body);
+      expect(form.get("keyword")).toBe("cosplay kigurumi");
+      expect(form.get("gameId")).toBe("3");
+      expect(form.get("forumId")).toBe("17");
+      expect(form.get("pageSize")).toBe("20");
+      expect(form.get("pageIndex")).toBe("1");
+      // 列表接口的 searchType 不应出现
+      expect(form.has("searchType")).toBe(false);
+
+      expect(page.posts.map((post) => post.post_id)).toEqual(["10"]);
+      // hasNext=0 按原口径到底
+      expect(page.next_cursor).toBeNull();
+      expect(page.has_more).toBe(false);
+    }
+  });
+
+  it("0 命中只丢帖子，不额外翻页；has_more 仍按校验前上游结果计算", async () => {
+    const { calls, ctx } = makeContext(keywordPayload([keywordPost(21, "kigurumi 出图")]));
+    const page = await provider().fetchFeed(ctx, query("latest", { keywords: ["不存在"] }));
+    expect(calls).toHaveLength(1);
+    expect(page.posts).toEqual([]);
+    expect(page.next_cursor).toBe("2");
+    expect(page.has_more).toBe(true);
+
+    const last = makeContext(
+      keywordPayload([keywordPost(22, "kigurumi 出图")], { hasNext: 0 })
+    );
+    const lastPage = await provider().fetchFeed(last.ctx, query("latest", { keywords: ["不存在"] }));
+    expect(lastPage.posts).toEqual([]);
+    expect(lastPage.next_cursor).toBeNull();
+    expect(lastPage.has_more).toBe(false);
+  });
+
+  it("keywords 为空时保持原逻辑：hot/latest 走 /forum/list，search 仍只带 keyword", async () => {
+    for (const source of ["hot", "latest"] as const) {
+      const { calls, ctx } = makeContext(LIST_SAMPLE);
+      await provider().fetchFeed(ctx, query(source, { keywords: [] }));
+      expect(calls[0]!.url).toBe("https://api.kurobbs.com/forum/list");
+      const form = new URLSearchParams(calls[0]!.body);
+      expect(form.has("keyword")).toBe(false);
+      expect(form.has("searchType")).toBe(true);
+    }
+
+    const search = makeContext(SEARCH_SAMPLE);
+    await provider().fetchFeed(search.ctx, query("search", { keyword: " 鸣潮 cos ", keywords: [] }));
+    const form = new URLSearchParams(search.calls[0]!.body);
+    expect(form.get("keyword")).toBe("鸣潮 cos");
+  });
+
+  it("source=search 缺 keyword 时即使有 keywords 也抛错（不发请求）", async () => {
+    const { calls, ctx } = makeContext(SEARCH_SAMPLE);
+    await expect(
+      provider().fetchFeed(ctx, query("search", { keyword: "   ", keywords: ["kigurumi"] }))
+    ).rejects.toBeInstanceOf(UpstreamError);
+    expect(calls).toHaveLength(0);
   });
 });

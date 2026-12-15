@@ -9,6 +9,7 @@ import {
   type D1DatabaseLike
 } from "../src/lib/cache";
 import { feedCacheKey, metaCacheKey, normalizeCursor, normalizeKeyword, postCacheKey } from "../src/lib/cachekeys";
+import { keywordsCacheKey } from "../src/lib/keywords";
 import { sha256Hex } from "../src/lib/hash";
 
 const NOW_MS = 1796634034000;
@@ -19,19 +20,51 @@ function entry(payload: unknown, ttl = 600, createdAt = NOW): CacheEntry {
 }
 
 describe("缓存键", () => {
-  it("feed 键 = sha256(provider|feed|source|game|keyword|cursor)", async () => {
-    const key = await feedCacheKey({ provider: "miyoushe", source: "hot", game: "原神", keyword: " 心海 ", cursor: " 12 " });
-    const expected = await sha256Hex("miyoushe|feed|hot|原神|心海|12");
+  it("feed 键 = sha256(provider|feed|source|game|keyword|cursor|keywordsKey)", async () => {
+    const key = await feedCacheKey({
+      provider: "miyoushe",
+      source: "hot",
+      game: "原神",
+      keyword: " 心海 ",
+      cursor: " 12 ",
+      keywords: ["胡桃", "kigurumi"]
+    });
+    const expected = await sha256Hex("miyoushe|feed|hot|原神|心海|12|胡桃,kigurumi");
     expect(key).toBe(expected);
     expect(key).toMatch(/^[0-9a-f]{64}$/);
   });
 
-  it("缺省 keyword/cursor 归一化为空串", async () => {
+  it("缺省 keyword/cursor/keywords 归一化为空串，但仍保留第 7 段", async () => {
     const key = await feedCacheKey({ provider: "kuro", source: "latest", game: "鸣潮" });
-    expect(key).toBe(await sha256Hex("kuro|feed|latest|鸣潮||"));
+    expect(key).toBe(await sha256Hex("kuro|feed|latest|鸣潮|||"));
     expect(normalizeCursor("  ")).toBeNull();
     expect(normalizeCursor(" 7 ")).toBe("7");
     expect(normalizeKeyword(undefined)).toBe("");
+  });
+
+  it("keywords 归一化后按 ASCII 逗号 join（保留大小写与顺序）", async () => {
+    expect(keywordsCacheKey(undefined)).toBe("");
+    expect(keywordsCacheKey([])).toBe("");
+    expect(keywordsCacheKey([" #Cosplay ", "cosplay", "胡桃"])).toBe("Cosplay,胡桃");
+    expect(keywordsCacheKey("＃胡桃, Kigurumi,,kigurumi")).toBe("胡桃,Kigurumi");
+  });
+
+  it("keywords 不同 / 顺序不同 / 有无 keywords 均不命中同一缓存", async () => {
+    const base = { provider: "miyoushe", source: "hot", game: "原神", cursor: "5" };
+    const withKeywords = await feedCacheKey({ ...base, keywords: ["胡桃", "kigurumi"] });
+    // 归一化等价（去 #、去空白、去重、逗号串）命中同一键
+    expect(
+      await feedCacheKey({ ...base, keywords: [" #胡桃 ", " kigurumi ", "胡桃"] })
+    ).toBe(withKeywords);
+    expect(await feedCacheKey({ ...base, keywords: ["#胡桃,kigurumi"] })).toBe(withKeywords);
+    // 关键词集合 / 顺序 / 大小写 / 有无不同 → 不同键（缓存键保留首次出现的原大小写与顺序）
+    expect(await feedCacheKey({ ...base, keywords: ["kigurumi", "胡桃"] })).not.toBe(withKeywords);
+    expect(await feedCacheKey({ ...base, keywords: ["胡桃", "KIGURUMI"] })).not.toBe(withKeywords);
+    expect(await feedCacheKey({ ...base, keywords: ["胡桃"] })).not.toBe(withKeywords);
+    expect(await feedCacheKey({ ...base })).not.toBe(withKeywords);
+    expect(await feedCacheKey({ ...base })).toBe(
+      await feedCacheKey({ ...base, keywords: [] })
+    );
   });
 
   it("post 键 = sha256(provider|post|post_id)，与 feed 键互不冲突", async () => {

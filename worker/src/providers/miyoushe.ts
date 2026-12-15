@@ -11,19 +11,24 @@
 
 import { UpstreamError } from "../lib/errors";
 import { timeoutSignal } from "../lib/http";
+import { filterPostsByKeywords, joinQuery, normalizeKeywords } from "../lib/keywords";
 import { toUnixSeconds } from "../lib/time";
 import {
   asNumber,
   asString,
+  extractTopicNames,
   gameSupportsSource,
   isRecord,
+  toDimension,
   toImageRefs,
   type ContentBlock,
   type FeedPage,
   type FeedPost,
   type FeedQuery,
   type GameDescriptor,
+  type ImageRef,
   type PostDetail,
+  type PostVideo,
   type Provider,
   type ProviderContext,
   type SourceDescriptor,
@@ -33,6 +38,8 @@ import {
 const API_BASE = "https://bbs-api.mihoyo.com/post/wapi/";
 const PAGE_SIZE = 50;
 const SEARCH_SIZE = 50;
+/** 列表/榜单来源带 keywords 时回退搜索的固定基础词。 */
+const COS_KEYWORD = "cosplay";
 
 const UPSTREAM_HEADERS: Record<string, string> = {
   "User-Agent": "Mozilla/5.0 (compatible; cosgallery/1.0)",
@@ -96,16 +103,23 @@ export class MiyousheProvider implements Provider {
     }
 
     const cursor = query.cursor;
-    const paginated = PAGINATED_SOURCES.has(query.source);
+    // 二步筛选：source=search 用「用户搜索词 + keywords」；其它来源带 keywords 时改走
+    // searchPosts（基础词 cosplay + keywords），分页/游标沿用搜索接口的 last_id。
+    const keywords = normalizeKeywords(query.keywords);
+    const isSearchSource = query.source === "search";
+    const useSearch = isSearchSource || keywords.length > 0;
+    const paginated = useSearch || PAGINATED_SOURCES.has(query.source);
     let path: string;
     const params: Record<string, string> = {};
 
-    if (query.source === "search") {
+    if (useSearch) {
       path = "searchPosts";
       params.forum_id = String(game.forumId);
       params.size = String(SEARCH_SIZE);
       params.gids = String(game.gids);
-      params.keyword = query.keyword;
+      const base = isSearchSource ? query.keyword : COS_KEYWORD;
+      // keywords 为空时保持原样透传（source=search 的既有行为）。
+      params.keyword = keywords.length > 0 ? joinQuery(base, keywords) : base;
     } else if (query.source === "hot") {
       path = "getForumPostList";
       params.forum_id = String(game.forumId);
@@ -133,13 +147,16 @@ export class MiyousheProvider implements Provider {
 
     if (paginated && cursor) params.last_id = cursor;
 
-    const data = await this.getData(context, path, params, query.source);
+    // 回退搜索时上游按 search 口径处理（curated 的专属 404 文案不应套到 searchPosts 上）。
+    const data = await this.getData(context, path, params, useSearch ? "search" : query.source);
 
-    const rawList = query.source === "search" ? data.posts : data.list;
+    const rawList = useSearch ? data.posts : data.list;
     const items = Array.isArray(rawList) ? rawList : [];
-    const posts = items
+    const mapped = items
       .map((item) => this.normalizePost(item, game))
       .filter((post): post is FeedPost => post !== null);
+    // 返回前校验：只丢弃不命中的帖子，不改变游标/不额外翻页。
+    const posts = filterPostsByKeywords(mapped, keywords);
 
     if (!paginated) {
       return { posts, next_cursor: null, has_more: false };
@@ -235,19 +252,52 @@ export class MiyousheProvider implements Provider {
     if (!post) return null;
     const postId = String(asNumber(post.post_id, 0));
     if (!postId || postId === "0") return null;
-    const images = toImageRefs(post.images, post.image_list);
-    const cover = asString(post.cover);
     const user = isRecord(item.user) ? item.user : {};
-    return {
+    const common = {
       post_id: postId,
       provider: this.id,
       post_url: postUrl(game.slug, postId),
       title: asString(post.subject),
       author: asString(user.nickname),
       created_at: toUnixSeconds(post.created_at),
+      tags: extractTopicNames(item, post),
+      text: extractText(post.content)
+    };
+
+    const vod = findVod(item, post);
+    if (isVideoPost(vod, item, post)) {
+      const resolution = pickResolution(vod);
+      const coverRef = firstImageRef(item, post);
+      const cover = videoCover(vod, item, post);
+      const dimensions = videoDimensions(resolution, coverRef);
+      // 封面图沿用自身尺寸（来自 image_list）；video 元信息的宽高取所选 resolution。
+      const images: ImageRef[] = cover
+        ? [{ url: cover, width: coverRef?.width ?? null, height: coverRef?.height ?? null }]
+        : [];
+      return {
+        ...common,
+        cover,
+        images,
+        image_count: images.length,
+        post_type: VIDEO_POST_TYPE,
+        video: {
+          id: postId,
+          cover,
+          width: dimensions.width,
+          height: dimensions.height
+        }
+      };
+    }
+
+    const images = toImageRefs(post.images, post.image_list);
+    const cover = asString(post.cover);
+    return {
+      ...common,
       cover: cover || (images[0]?.url ?? ""),
       images,
-      image_count: images.length
+      image_count: images.length,
+      post_type: 0,
+      video: null
     };
   }
 
@@ -256,11 +306,60 @@ export class MiyousheProvider implements Provider {
     const forum = isRecord(outer.forum) ? outer.forum : {};
     const user = isRecord(outer.user) ? outer.user : {};
     const stat = isRecord(outer.stat) ? outer.stat : {};
-    const imageList = Array.isArray(outer.image_list) ? outer.image_list : post.image_list;
+    const tags = extractTopicNames(outer, post);
 
     const forumId = asNumber(post.f_forum_id ?? forum.id, 0);
     const slug = FORUM_TO_SLUG.get(forumId) ?? GIDS_TO_SLUG.get(asNumber(post.game_id, 0)) ?? null;
 
+    const stats = {
+      likes: asNumber(stat.like_num, 0),
+      comments: asNumber(stat.reply_num, 0),
+      views: asNumber(stat.view_num, 0)
+    };
+
+    const vod = findVod(outer, post);
+    if (isVideoPost(vod, outer, post)) {
+      const text = extractText(post.content);
+      const resolution = pickResolution(vod);
+      const coverRef = firstImageRef(outer, post);
+      const cover = videoCover(vod, outer, post);
+      const dimensions = videoDimensions(resolution, coverRef);
+      const duration = durationSeconds(vod?.duration);
+      const video: PostVideo = {
+        id: postId,
+        cover,
+        width: dimensions.width,
+        height: dimensions.height,
+        url: resolution ? asString(resolution.url) : "",
+        duration
+      };
+      const content: ContentBlock[] = [];
+      if (text) content.push({ type: "text", text });
+      content.push({
+        type: "video",
+        url: video.url,
+        cover: video.cover,
+        width: video.width,
+        height: video.height,
+        duration: video.duration
+      });
+      return {
+        post_id: postId,
+        provider: this.id,
+        post_url: postUrl(slug, postId),
+        title: asString(post.subject),
+        author: asString(user.nickname),
+        created_at: toUnixSeconds(post.created_at),
+        content,
+        // 视频帖的封面只作为 video.cover / 播放器封面，不再混进 images（避免被当普通图）。
+        images: [],
+        stats,
+        video,
+        tags
+      };
+    }
+
+    const imageList = Array.isArray(outer.image_list) ? outer.image_list : post.image_list;
     const images = toImageRefs(post.images, imageList);
 
     const content: ContentBlock[] = [];
@@ -279,13 +378,118 @@ export class MiyousheProvider implements Provider {
       created_at: toUnixSeconds(post.created_at),
       content,
       images,
-      stats: {
-        likes: asNumber(stat.like_num, 0),
-        comments: asNumber(stat.reply_num, 0),
-        views: asNumber(stat.view_num, 0)
-      }
+      stats,
+      video: null,
+      tags
     };
   }
+}
+
+const VIDEO_VIEW_TYPE = 5;
+const VIDEO_POST_TYPE = 2;
+/** 优先 1080P；2K/4K 文件太大（移动端画质过剩），永不选。 */
+const PREFERRED_DEFINITION = "1080P";
+const EXCLUDED_DEFINITIONS = new Set(["2K", "4K", "1440P", "2160P"]);
+
+/** 取 vod_list 里的第一条 vod；没有 vod_list 时返回 null。 */
+function findVod(...records: unknown[]): Record<string, unknown> | null {
+  for (const record of records) {
+    if (!isRecord(record) || !Array.isArray(record.vod_list)) continue;
+    // 与后端一致：跳过空对象，取第一条非空 vod。
+    const found = record.vod_list.find((entry) => isRecord(entry) && Object.keys(entry).length > 0);
+    if (isRecord(found)) return found;
+  }
+  return null;
+}
+
+/**
+ * 视频帖判定：view_type=5 或带 vod_list（个别响应缺 view_type）。
+ * view_type / vod_list 在列表项与 post、详情外层与 post 内层都出现过，逐层兜底。
+ */
+function isVideoPost(vod: Record<string, unknown> | null, ...records: unknown[]): boolean {
+  if (vod !== null) return true;
+  return records.some(
+    (record) => isRecord(record) && asNumber(record.view_type, 0) === VIDEO_VIEW_TYPE
+  );
+}
+
+/** 候选分辨率：有 MP4 时只从 MP4 里挑（没有则退回全部）；排除 2K/4K；优先 1080P，否则取最高可用。 */
+function pickResolution(vod: Record<string, unknown> | null): Record<string, unknown> | null {
+  if (!vod) return null;
+  const raw = Array.isArray(vod.resolutions) ? vod.resolutions : [];
+  const available: Record<string, unknown>[] = [];
+  for (const entry of raw) {
+    if (!isRecord(entry)) continue;
+    if (asString(entry.url).trim() === "") continue;
+    available.push(entry);
+  }
+  if (available.length === 0) return null;
+  const mp4 = available.filter((entry) => definitionFormat(entry) === "MP4");
+  const allowed = (mp4.length > 0 ? mp4 : available).filter(
+    (entry) => !EXCLUDED_DEFINITIONS.has(definitionOf(entry))
+  );
+  if (allowed.length === 0) return null;
+  const preferred = allowed.find((entry) => definitionOf(entry) === PREFERRED_DEFINITION);
+  if (preferred) return preferred;
+  let best = allowed[0]!;
+  for (const candidate of allowed.slice(1)) {
+    if (resolutionOrder(candidate, best) > 0) best = candidate;
+  }
+  return best;
+}
+
+function definitionOf(entry: Record<string, unknown>): string {
+  return asString(entry.definition).trim().toUpperCase();
+}
+
+function definitionFormat(entry: Record<string, unknown>): string {
+  return asString(entry.format).trim().toUpperCase();
+}
+
+function resolutionOrder(a: Record<string, unknown>, b: Record<string, unknown>): number {
+  const heightDiff = asNumber(a.height, 0) - asNumber(b.height, 0);
+  if (heightDiff !== 0) return heightDiff;
+  return asNumber(a.width, 0) - asNumber(b.width, 0);
+}
+
+function firstImageRef(...records: unknown[]): ImageRef | null {
+  for (const record of records) {
+    if (!isRecord(record)) continue;
+    const refs = toImageRefs(record.image_list, record.image_list);
+    if (refs.length > 0) return refs[0]!;
+  }
+  return null;
+}
+
+/** 视频封面：image_list[0] → 记录上的 cover → vod_list[].cover（与后端一致）。 */
+function videoCover(vod: Record<string, unknown> | null, ...records: unknown[]): string {
+  const ref = firstImageRef(...records);
+  if (ref) return ref.url;
+  for (const record of records) {
+    if (!isRecord(record)) continue;
+    const cover = asString(record.cover);
+    if (cover) return cover;
+  }
+  return vod ? asString(vod.cover) : "";
+}
+
+/** 封面宽高用所选 resolution 的 width/height；任一分量缺失时退回封面图自身尺寸。 */
+function videoDimensions(
+  resolution: Record<string, unknown> | null,
+  coverRef: ImageRef | null
+): { width: number | null; height: number | null } {
+  const width = resolution ? toDimension(resolution.width) : null;
+  const height = resolution ? toDimension(resolution.height) : null;
+  if (resolution && width !== null && height !== null) return { width, height };
+  return { width: coverRef?.width ?? null, height: coverRef?.height ?? null };
+}
+
+/** 时长（上游 vod_list[].duration 是毫秒）→ 四舍五入的整数秒；缺失/非法为 null。 */
+function durationSeconds(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0) return null;
+  return Math.round(value / 1000);
 }
 
 /** 米游社正文是 JSON 字符串（describe 字段）或纯文本，统一取文本。 */

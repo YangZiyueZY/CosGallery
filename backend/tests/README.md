@@ -20,6 +20,7 @@ python3 -m pytest tests/test_providers.py -q
 | `test_providers.py` | 米游社参数映射、森空岛 token 缓存 + 签名复算 + 401 重试、库街区 devCode/表单/重试 |
 | `test_hoyolab.py` | HoYoLAB 话题/搜索解析、视频/图文过滤、代理与图片白名单 |
 | `test_x.py` | X (Twitter) 9 分区/2 排序、近义+话题查询、过滤/综合排除、视频与媒体映射、长游标、X-Proxy 错误 |
+| `test_keywords.py` | 服务端二步筛选 keywords：归一化/400、各源改走搜索与 query 拼接、返回前 AND 校验、游标沿用、缓存键隔离、响应回显 |
 | `test_cache.py` | SQLite 缓存 TTL、SWR、单飞、STALE-ERROR 降级、refresh 旁路、清理 |
 | `test_ratelimit.py` | 429 + Retry-After + X-RateLimit-*、health 豁免、可信代下的 per-IP 隔离 |
 | `test_security.py` | 图片 SSRF 白名单（协议/端口/userinfo/反斜杠/空格/超长）、重定向拒绝、非图片拒绝、下载 attachment 与体积上限 |

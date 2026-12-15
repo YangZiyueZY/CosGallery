@@ -65,7 +65,9 @@ const POST_SCHEMA = {
     images: { type: "array", items: IMAGE_SCHEMA },
     image_count: { type: "integer" },
     post_type: { type: "integer", description: "0 = 图文，2 = 视频（兼容加字段）" },
-    video: { ...VIDEO_SCHEMA, nullable: true }
+    video: { ...VIDEO_SCHEMA, nullable: true },
+    tags: { type: "array", items: { type: "string" }, description: "标签 / 话题 / hashtag（二步筛选用；兼容加字段）" },
+    text: { type: "string", description: "正文纯文本（二步筛选用；兼容加字段）" }
   }
 };
 
@@ -90,12 +92,13 @@ const FLAT_IMAGE_SCHEMA = {
 
 const FEED_RESPONSE_SCHEMA = {
   type: "object",
-  required: ["provider", "game", "source", "keyword", "count", "cursor", "next_cursor", "has_more", "fetched_at", "cached", "cache", "posts", "images"],
+  required: ["provider", "game", "source", "keyword", "keywords", "count", "cursor", "next_cursor", "has_more", "fetched_at", "cached", "cache", "posts", "images"],
   properties: {
     provider: { type: "string" },
     game: { type: "string" },
     source: { type: "string" },
     keyword: { type: "string" },
+    keywords: { type: "array", items: { type: "string" } },
     count: { type: "integer", nullable: true },
     cursor: { type: "string", nullable: true },
     next_cursor: { type: "string", nullable: true },
@@ -161,6 +164,7 @@ const POST_DETAIL_SCHEMA = {
       }
     },
     video: { ...POST_VIDEO_SCHEMA, nullable: true },
+    tags: { type: "array", items: { type: "string" }, description: "标签 / 话题 / hashtag（兼容加字段）" },
     fetched_at: { type: "string" },
     cached: { type: "boolean" },
     cache: { type: "string" }
@@ -276,6 +280,12 @@ const OPENAPI = {
             }
           },
           { name: "keyword", in: "query", schema: { type: "string" }, description: "source=search 时必填" },
+          {
+            name: "keywords",
+            in: "query",
+            schema: { type: "string" },
+            description: "二步筛选关键词（逗号/中文逗号分隔）；服务端拼进上游搜索关键词并在返回前校验（全部 AND）；最多 20 个、每个 ≤64 字符"
+          },
           { name: "count", in: "query", schema: { type: "integer", minimum: 0, maximum: 500 }, description: "图片张数；省略/0 = 全部" },
           { name: "cursor", in: "query", schema: { type: "string" }, description: "上一页 next_cursor" },
           { name: "refresh", in: "query", schema: { type: "integer", enum: [0, 1], default: 0 } }
@@ -375,7 +385,7 @@ const DOCS_MARKDOWN = `# cosgallery API（Worker）
 ### /api/feed
 
 查询参数：\`provider\`（默认 miyoushe）、\`game\`（游戏名/别名）、\`source\`（默认 hot）、
-\`keyword\`（source=search 必填）、\`count\`（图片张数，省略/0=本页全部，上限 500）、\`cursor\`、\`refresh\`（1=跳过缓存）。
+\`keyword\`（source=search 必填）、\`keywords\`（二步筛选关键词，逗号分隔；服务端拼进上游搜索词并做 AND 校验）、\`count\`（图片张数，省略/0=本页全部，上限 500）、\`cursor\`、\`refresh\`（1=跳过缓存）。
 
 来源 id（各游戏可用集合以 \`/api/meta\` 为准）：\`hot\` 热门、\`latest\` 最新、\`daily\` 日榜、
 \`weekly\` 周榜、\`monthly\` 月榜、\`curated\` 精品（仅米游社部分游戏）、\`search\` 搜索、

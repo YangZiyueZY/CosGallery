@@ -37,8 +37,15 @@ const FEED_SAMPLE = {
         post: {
           post_id: 80093960,
           subject: "心海兔兔",
+          content: "列表正文",
           cover: "https://upload-bbs.miyoushe.com/cover.jpg",
           created_at: 1796634034,
+          topics: [
+            { id: 1, name: "Cosplay" },
+            { id: 2, name: "cos正片" },
+            { id: 3, name: "坏灭肇始之时" },
+            { id: 4, name: "安娜丝塔夏" }
+          ],
           images: [
             "https://upload-bbs.miyoushe.com/a.jpg",
             "https://upload-bbs.miyoushe.com/b.jpg"
@@ -47,6 +54,70 @@ const FEED_SAMPLE = {
         user: { nickname: "白昼泠泠" }
       }
     ]
+  }
+};
+
+/** 米游社 searchPosts 样本：用于二步筛选（关键词 + 返回前 AND 校验）。 */
+const MIYOUSHE_SEARCH_SAMPLE = {
+  retcode: 0,
+  message: "OK",
+  data: {
+    posts: [
+      {
+        // title 命中 胡桃 + kigurumi
+        post: {
+          post_id: 90000001,
+          subject: "胡桃 kigurumi 出图",
+          content: "搜索正文",
+          cover: "https://upload-bbs.miyoushe.com/s1.jpg",
+          created_at: 1796634034,
+          images: ["https://upload-bbs.miyoushe.com/s1.jpg"]
+        },
+        user: { nickname: "白昼泠泠" },
+        topics: [{ id: 1, name: "Cosplay" }]
+      },
+      {
+        // title 命中 胡桃、author 命中 kigurumi
+        post: {
+          post_id: 90000002,
+          subject: "胡桃 出图",
+          content: "正文",
+          cover: "https://upload-bbs.miyoushe.com/s2.jpg",
+          created_at: 1796634034,
+          images: ["https://upload-bbs.miyoushe.com/s2.jpg"]
+        },
+        user: { nickname: "kigurumi 作者" },
+        topics: [{ id: 1, name: "Cosplay" }]
+      },
+      {
+        // 两个关键词都不命中 → 应被丢弃
+        post: {
+          post_id: 90000003,
+          subject: "普通出图",
+          content: "正文",
+          cover: "https://upload-bbs.miyoushe.com/s3.jpg",
+          created_at: 1796634034,
+          images: ["https://upload-bbs.miyoushe.com/s3.jpg"]
+        },
+        user: { nickname: "普通作者" },
+        topics: [{ id: 1, name: "Cosplay" }]
+      },
+      {
+        // title 命中 kigurumi、text/tags 命中 胡桃
+        post: {
+          post_id: 90000004,
+          subject: "kigurumi 出图",
+          content: "胡桃 正文",
+          cover: "https://upload-bbs.miyoushe.com/s4.jpg",
+          created_at: 1796634034,
+          images: ["https://upload-bbs.miyoushe.com/s4.jpg"]
+        },
+        user: { nickname: "kigurumi 作者" },
+        topics: [{ id: 4, name: "#胡桃" }]
+      }
+    ],
+    last_id: 1796635000,
+    is_last: false
   }
 };
 
@@ -75,10 +146,22 @@ function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 
-function miyousheFetcher(overrides: { feed?: () => Response; detail?: () => Response } = {}): FetchLike {
+function miyousheFetcher(
+  overrides: {
+    feed?: () => Response;
+    search?: () => Response;
+    detail?: () => Response;
+    /** 记录实际打到的上游 URL（断言拼接后的 query / 回退路径用）。 */
+    calls?: string[];
+  } = {}
+): FetchLike {
   return async (input) => {
+    overrides.calls?.push(input);
     const url = new URL(input);
     if (url.hostname === "bbs-api.mihoyo.com") {
+      if (url.pathname.endsWith("/searchPosts")) {
+        return overrides.search ? overrides.search() : json(MIYOUSHE_SEARCH_SAMPLE);
+      }
       if (url.pathname.endsWith("/getForumPostList") || url.pathname.endsWith("/getImagePostList")) {
         return overrides.feed ? overrides.feed() : json(FEED_SAMPLE);
       }
@@ -229,9 +312,15 @@ describe("/api/meta", () => {
     expect(miyoushe.games[1]!.sources.map((source) => source.id)).toContain("curated");
     expect(meta.providers[1]!.games.map((game) => game.id)).toEqual(["明日方舟", "终末地"]);
     for (const game of meta.providers[1]!.games) {
-      expect(game.sources.map((source) => source.id)).toEqual(["hot", "latest"]);
+      expect(game.sources.map((source) => source.id)).toEqual(["hot", "latest", "search"]);
+      expect(game.sources.map((source) => source.label)).toEqual(["热门", "最新", "搜索"]);
     }
     expect(meta.providers[2]!.games.map((game) => game.id)).toEqual(["鸣潮"]);
+    expect(meta.providers[2]!.games[0]!.sources.map((source) => source.id)).toEqual([
+      "hot",
+      "latest",
+      "search"
+    ]);
     // HoYoLAB：原神 / 绝区零 / 星穹铁道；绝区零没有 cos 话题，只有 cos 搜索 + 搜索
     expect(meta.providers[3]!.id).toBe("hoyolab");
     expect(meta.providers[3]!.name).toBe("HoYoLAB");
@@ -240,7 +329,7 @@ describe("/api/meta", () => {
     expect(meta.providers[3]!.games[1]!.sources.map((source) => source.id)).toEqual(["cos", "search"]);
     expect(meta.providers[3]!.games[2]!.sources.map((source) => source.id)).toEqual(["topic", "cos", "search"]);
 
-    // X（Twitter）：9 个分区（8 款游戏 + cosplay 综合），每个分区固定 [热门, 最新]
+    // X（Twitter）：9 个分区（8 款游戏 + cosplay 综合），每个分区固定 [热门, 最新, 搜索]
     expect(meta.providers[4]!.id).toBe("x");
     expect(meta.providers[4]!.name).toBe("X (Twitter)");
     expect(meta.providers[4]!.games.map((game) => game.id)).toEqual([
@@ -255,8 +344,8 @@ describe("/api/meta", () => {
       "cosplay"
     ]);
     for (const game of meta.providers[4]!.games) {
-      expect(game.sources.map((source) => source.id)).toEqual(["hot", "latest"]);
-      expect(game.sources.map((source) => source.label)).toEqual(["热门", "最新"]);
+      expect(game.sources.map((source) => source.id)).toEqual(["hot", "latest", "search"]);
+      expect(game.sources.map((source) => source.label)).toEqual(["热门", "最新", "搜索"]);
     }
 
     const second = await get(app, "/api/meta");
@@ -277,6 +366,7 @@ describe("/api/feed", () => {
       game: "原神",
       source: "hot",
       keyword: "",
+      keywords: [],
       count: null,
       cursor: null,
       next_cursor: "1796634034",
@@ -286,8 +376,22 @@ describe("/api/feed", () => {
     });
     expect(body.fetched_at).toBe("2026-12-07T17:00:34+08:00");
 
-    const posts = body.posts as { post_id: string; images: { url: string }[] }[];
+    const posts = body.posts as {
+      post_id: string;
+      images: { url: string }[];
+      tags: string[];
+      text: string;
+      post_type: number;
+      video: unknown;
+    }[];
     expect(posts).toHaveLength(1);
+    expect(posts[0]).toMatchObject({
+      post_id: "80093960",
+      tags: ["Cosplay", "cos正片", "坏灭肇始之时", "安娜丝塔夏"],
+      text: "列表正文",
+      post_type: 0,
+      video: null
+    });
     const images = body.images as {
       url: string;
       post_id: string;
@@ -348,6 +452,13 @@ describe("/api/feed", () => {
     expect(noKeyword.status).toBe(400);
     expect(((await noKeyword.json()) as Record<string, unknown>).detail).toContain("keyword");
 
+    // 五家都开放 search：缺 keyword 一律 400（校验发生在回源之前，不触发上游请求）。
+    for (const provider of ["skland", "kuro", "hoyolab", "x"]) {
+      const response = await get(app, `/api/feed?provider=${provider}&source=search`);
+      expect(response.status).toBe(400);
+      expect(((await response.json()) as Record<string, unknown>).detail).toContain("keyword");
+    }
+
     const bigCount = await get(app, "/api/feed?count=501");
     expect(bigCount.status).toBe(400);
 
@@ -406,6 +517,69 @@ describe("/api/feed", () => {
     expect(rejected.status).toBe(400);
   });
 
+  it("x provider search：keyword 自动补全、f=latest、next_cursor 用原始 cursor", async () => {
+    const app = createApp({
+      providers: [new XProvider({ base: "https://x-proxy.example.com" })],
+      store: new MemoryCache(),
+      now: () => NOW_MS,
+      limiter: new TokenBucketLimiter({ limit: 1000, windowSeconds: 60 }, () => NOW_MS),
+      fetcher: async (input) => {
+        const url = new URL(input);
+        expect(url.searchParams.get("q")).toBe("胡桃 cosplay 原神");
+        expect(url.searchParams.get("f")).toBe("latest");
+        expect(url.searchParams.get("cursor")).toBe("RAW-CURSOR");
+        return json({
+          query: "胡桃 cosplay 原神",
+          product: "Latest",
+          tweets: [
+            {
+              id: "1234567890123456789",
+              url: "https://x.com/coser/status/1234567890123456789",
+              createdAt: "2026-12-10T16:01:46.000Z",
+              text: "胡桃 cosplay #原神",
+              author: { name: "Cos 玩家", screenName: "coser" },
+              stats: { likes: 1, replies: 0, views: "10" },
+              media: [
+                {
+                  type: "photo",
+                  src: "/media/pbs.twimg.com/media/AAA.jpg",
+                  poster: null,
+                  width: 1200,
+                  height: 1600
+                }
+              ],
+              sensitive: false
+            }
+          ],
+          cursor: "RAW-NEXT",
+          source: "graphql"
+        });
+      }
+    });
+    const response = await app.request(
+      "/api/feed?provider=x&game=%E5%8E%9F%E7%A5%9E&source=search&keyword=%E8%83%A1%E6%A1%83&cursor=RAW-CURSOR",
+      undefined,
+      ENV
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      source: string;
+      next_cursor: string | null;
+      has_more: boolean;
+      posts: { post_id: string; tags: string[]; text: string; post_type: number }[];
+    };
+    expect(body.source).toBe("search");
+    expect(body.next_cursor).toBe("RAW-NEXT");
+    expect(body.has_more).toBe(true);
+    expect(body.posts).toHaveLength(1);
+    expect(body.posts[0]).toMatchObject({
+      post_id: "1234567890123456789",
+      tags: ["原神"],
+      text: "胡桃 cosplay #原神",
+      post_type: 0
+    });
+  });
+
   it("x provider：428 字符的长复合游标不会被参数校验拒绝", async () => {
     const longCursor = "A".repeat(428);
     const app = createApp({
@@ -433,6 +607,168 @@ describe("/api/feed", () => {
     expect(body.game).toBe("原神");
     expect(body.next_cursor).toBe("0|" + longCursor);
     expect((body.next_cursor as string).length).toBeGreaterThan(128);
+  });
+
+  it("keywords：拼进上游搜索词（hot 回退 searchPosts）、AND 校验丢弃、响应回显；count 只截断 images", async () => {
+    const calls: string[] = [];
+    const { app } = buildApp({ fetcher: miyousheFetcher({ calls }) });
+    const response = await get(
+      app,
+      "/api/feed?keywords=" + encodeURIComponent("胡桃, kigurumi") + "&count=1"
+    );
+    expect(response.status).toBe(200);
+    expect(calls).toHaveLength(1);
+    const url = new URL(calls[0]!);
+    expect(url.pathname.endsWith("/searchPosts")).toBe(true);
+    expect(url.searchParams.get("keyword")).toBe("cosplay 胡桃 kigurumi");
+    expect(url.searchParams.get("gids")).toBe("2");
+    expect(url.searchParams.get("size")).toBe("50");
+
+    const body = (await response.json()) as {
+      provider: string;
+      source: string;
+      keyword: string;
+      keywords: string[];
+      posts: { post_id: string; tags: string[]; text: string }[];
+      images: unknown[];
+      next_cursor: string | null;
+      has_more: boolean;
+    };
+    expect(body).toMatchObject({
+      provider: "miyoushe",
+      source: "hot",
+      keyword: "",
+      keywords: ["胡桃", "kigurumi"],
+      next_cursor: "1796635000",
+      has_more: true
+    });
+    // 普通帖 90000003 两个关键词都不命中 → 丢弃
+    expect(body.posts.map((post) => post.post_id)).toEqual(["90000001", "90000002", "90000004"]);
+    // tags/text 用于校验且原样返回
+    expect(body.posts[0]!.tags).toEqual(["Cosplay"]);
+    expect(body.posts[2]!.text).toBe("胡桃 正文");
+    // count 仍只截断扁平 images，不截断 posts
+    expect(body.posts).toHaveLength(3);
+    expect(body.images).toHaveLength(1);
+  });
+
+  it("source=search + keywords：上游 keyword = 用户搜索词 + keywords，校验只针对用户 keywords", async () => {
+    const calls: string[] = [];
+    const { app } = buildApp({ fetcher: miyousheFetcher({ calls }) });
+    const response = await get(
+      app,
+      "/api/feed?source=search&keyword=" +
+        encodeURIComponent("胡桃") +
+        "&keywords=" +
+        encodeURIComponent("kigurumi")
+    );
+    expect(response.status).toBe(200);
+    expect(calls).toHaveLength(1);
+    const url = new URL(calls[0]!);
+    expect(url.pathname.endsWith("/searchPosts")).toBe(true);
+    expect(url.searchParams.get("keyword")).toBe("胡桃 kigurumi");
+
+    const body = (await response.json()) as {
+      keyword: string;
+      keywords: string[];
+      posts: { post_id: string }[];
+    };
+    expect(body.keyword).toBe("胡桃");
+    expect(body.keywords).toEqual(["kigurumi"]);
+    // 只校验用户 kigurumi：90000001(title)、90000002(author)、90000004(title)；90000003 不命中
+    expect(body.posts.map((post) => post.post_id)).toEqual(["90000001", "90000002", "90000004"]);
+  });
+
+  it("keywords 超限 / 非法返回 400 bad_request（回源前校验）；合法边界通过", async () => {
+    const calls: string[] = [];
+    const { app } = buildApp({ fetcher: miyousheFetcher({ calls }) });
+
+    const tooMany = Array.from({ length: 21 }, (_, index) => `k${index}`).join(",");
+    const many = await get(app, "/api/feed?keywords=" + encodeURIComponent(tooMany));
+    expect(many.status).toBe(400);
+    const manyBody = (await many.json()) as Record<string, unknown>;
+    expect(manyBody.code).toBe("bad_request");
+    expect(String(manyBody.detail)).toContain("20");
+
+    const long = await get(app, "/api/feed?keywords=" + encodeURIComponent("a".repeat(65)));
+    expect(long.status).toBe(400);
+    const longBody = (await long.json()) as Record<string, unknown>;
+    expect(longBody.code).toBe("bad_request");
+    expect(String(longBody.detail)).toContain("64");
+
+    // source=search 缺 keyword：即使带 keywords 仍 400
+    const noKeyword = await get(app, "/api/feed?source=search&keywords=" + encodeURIComponent("胡桃"));
+    expect(noKeyword.status).toBe(400);
+    expect(String(((await noKeyword.json()) as Record<string, unknown>).detail)).toContain("keyword");
+
+    // 以上校验都发生在回源之前
+    expect(calls).toHaveLength(0);
+
+    // 合法边界：20 个关键词、64 字符关键词 → 200，仍然回源 searchPosts
+    const twenty = Array.from({ length: 20 }, (_, index) => `k${index}`).join(",");
+    const allowed = await get(app, "/api/feed?keywords=" + encodeURIComponent(twenty));
+    expect(allowed.status).toBe(200);
+    expect(((await allowed.json()) as { keywords: string[] }).keywords).toHaveLength(20);
+
+    const edge = await get(app, "/api/feed?keywords=" + encodeURIComponent("a".repeat(64)));
+    expect(edge.status).toBe(200);
+    expect(((await edge.json()) as { keywords: string[] }).keywords).toEqual(["a".repeat(64)]);
+    expect(calls).toHaveLength(2);
+    for (const call of calls) {
+      expect(new URL(call).pathname.endsWith("/searchPosts")).toBe(true);
+    }
+  });
+
+  it("keywords 缓存键隔离：不同 keywords 不共享缓存，归一化等价命中，空 = 无 keywords", async () => {
+    const calls: string[] = [];
+    const { app } = buildApp({ fetcher: miyousheFetcher({ calls }) });
+
+    const first = await get(app, "/api/feed?keywords=" + encodeURIComponent("胡桃，kigurumi"));
+    expect(first.headers.get("X-Cache")).toBe("MISS");
+    expect(((await first.json()) as { keywords: string[] }).keywords).toEqual(["胡桃", "kigurumi"]);
+
+    const same = await get(
+      app,
+      "/api/feed?keywords=" + encodeURIComponent(" #胡桃 , kigurumi ")
+    );
+    expect(same.headers.get("X-Cache")).toBe("HIT");
+    const sameBody = (await same.json()) as { keywords: string[]; cached: boolean };
+    expect(sameBody.keywords).toEqual(["胡桃", "kigurumi"]);
+    expect(sameBody.cached).toBe(true);
+
+    // 顺序不同 → 不同缓存键
+    const other = await get(app, "/api/feed?keywords=" + encodeURIComponent("kigurumi,胡桃"));
+    expect(other.headers.get("X-Cache")).toBe("MISS");
+
+    // 无 keywords 与空 keywords 等价（同一缓存键）
+    const none = await get(app, "/api/feed");
+    expect(none.headers.get("X-Cache")).toBe("MISS");
+    const empty = await get(app, "/api/feed?keywords=" + encodeURIComponent("  "));
+    expect(empty.headers.get("X-Cache")).toBe("HIT");
+
+    expect(calls).toHaveLength(3);
+  });
+
+  it("cursor 与 keywords 一起透传并参与缓存键", async () => {
+    const calls: string[] = [];
+    const { app } = buildApp({ fetcher: miyousheFetcher({ calls }) });
+    const first = await get(app, "/api/feed?keywords=" + encodeURIComponent("胡桃"));
+    expect(first.headers.get("X-Cache")).toBe("MISS");
+
+    const second = await get(
+      app,
+      "/api/feed?keywords=" + encodeURIComponent("胡桃") + "&cursor=55"
+    );
+    expect(second.headers.get("X-Cache")).toBe("MISS");
+    expect(calls).toHaveLength(2);
+    expect(new URL(calls[1]!).searchParams.get("last_id")).toBe("55");
+
+    const third = await get(
+      app,
+      "/api/feed?keywords=" + encodeURIComponent("胡桃") + "&cursor=55"
+    );
+    expect(third.headers.get("X-Cache")).toBe("HIT");
+    expect(calls).toHaveLength(2);
   });
 });
 

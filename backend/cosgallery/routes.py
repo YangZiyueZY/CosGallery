@@ -19,7 +19,14 @@ from .errors import ERROR_RESPONSES, ApiError, ErrorCode, UpstreamError, Upstrea
 from .providers.base import flatten_images
 from .security import validate_image_url
 from .services import AppContext, ImageTooLarge
-from .utils import filename_for, iso_now, normalize_cursor, optional_count, validate_post_id
+from .utils import (
+    filename_for,
+    iso_now,
+    normalize_cursor,
+    normalize_keywords,
+    optional_count,
+    validate_post_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -145,7 +152,9 @@ async def docs_markdown(request: Request) -> FileResponse:
     description=(
         "按「数据源 + 游戏 + 来源」取一页帖子，并把每帖配图展开成扁平 images[]。"
         "count 省略/0 = 本页全部；cursor 传上页 next_cursor；has_more=false 表示到底。"
-        "服务端按 (provider|feed|source|game|keyword|cursor) 缓存 feed_ttl 秒，"
+        "keywords 为二步筛选关键词（逗号或中文逗号分隔，最多 20 个、每个 ≤64 字符）："
+        "拼进上游搜索词并在返回前做 AND 校验（title/text/tags/author），响应回显归一化数组。"
+        "服务端按 (provider|feed|source|game|keyword|cursor|keywords) 缓存 feed_ttl 秒，"
         "过期先返回旧值（STALE）并后台刷新；refresh=1 跳过缓存。"
     ),
 )
@@ -158,6 +167,13 @@ async def feed(
     game: str | None = Query(default=None, description="游戏名或别名；省略=该源首款游戏"),
     source: str = Query(default="hot", description="来源 id（见 /api/meta）"),
     keyword: str = Query(default="", description="source=search 时必填"),
+    keywords: str = Query(
+        default="",
+        description=(
+            "二步筛选关键词，逗号或中文逗号分隔（最多 20 个、每个 ≤64 字符）；"
+            "会拼进上游搜索词并做返回前 AND 校验"
+        ),
+    ),
     count: int | None = Query(default=None, description="图片张数；省略或 0 = 全部"),
     cursor: str | None = Query(default=None, description="上页 next_cursor；省略 = 第一页"),
     refresh: int = Query(default=0, ge=0, le=1, description="1 = 跳过缓存"),
@@ -172,6 +188,7 @@ async def feed(
     try:
         limit = optional_count(count, maximum=MAX_COUNT, field="图片数量")
         cursor_value = normalize_cursor(cursor)
+        keyword_values = normalize_keywords(keywords)
     except ValueError as exc:
         raise ApiError(400, str(exc), code=ErrorCode.BAD_REQUEST) from exc
 
@@ -182,6 +199,7 @@ async def feed(
             source,
             keyword=search_keyword,
             cursor=cursor_value,
+            keywords=keyword_values,
             refresh=bool(refresh),
         )
     except Exception as exc:
@@ -195,6 +213,7 @@ async def feed(
         "game": game_spec.name,
         "source": source,
         "keyword": search_keyword,
+        "keywords": keyword_values,
         "count": limit,
         "cursor": cursor_value,
         "next_cursor": payload.get("next_cursor"),

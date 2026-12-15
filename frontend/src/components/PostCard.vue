@@ -18,9 +18,16 @@ const emit = defineEmits<{
   open: [url: string]
   download: [url: string]
   favorite: [url: string]
+  /** 点标签 → 父组件把它加进二步筛选关键词 */
+  tag: [name: string]
 }>()
 
+/** 卡片上最多显示几个标签，其余收成 +N */
+const MAX_TAGS = 6
+
 const count = computed(() => props.group.images.length)
+const shownTags = computed(() => (props.group.tags ?? []).slice(0, MAX_TAGS))
+const hiddenTagCount = computed(() => Math.max(0, (props.group.tags ?? []).length - MAX_TAGS))
 const author = computed(() => props.group.author)
 const time = computed(() => relTime(props.group.created_at))
 const metaBits = computed(() => [author.value, time.value].filter(Boolean))
@@ -74,6 +81,29 @@ function seqLabel(position: number): string {
           <svg class="ic" aria-hidden="true"><use href="#i-external" /></svg>
         </a>
       </p>
+      <ul
+        v-if="group.tags.length"
+        class="post-tags"
+        :data-tags="group.tags.length"
+        aria-label="帖子标签"
+      >
+        <li v-for="tag in shownTags" :key="tag" class="post-tags__item">
+          <button
+            class="post-tag"
+            type="button"
+            :data-tag="tag"
+            :title="'按「' + tag + '」筛选'"
+            :aria-label="'添加筛选关键词：' + tag"
+            @click="emit('tag', tag)"
+          >#{{ tag }}</button>
+        </li>
+        <li v-if="hiddenTagCount" class="post-tags__item">
+          <span
+            class="post-tag post-tag--more"
+            :title="(group.tags ?? []).slice(MAX_TAGS).join('、')"
+          >+{{ hiddenTagCount }}</span>
+        </li>
+      </ul>
     </header>
     <div class="post-card__media">
       <PhotoCard

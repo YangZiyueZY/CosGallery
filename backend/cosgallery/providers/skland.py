@@ -8,7 +8,11 @@
    headers: sign / platform / timestamp / dId / vName / cred
    **query 不含问号**，且必须与真实发送的查询串逐字节一致。
 3. 列表 GET /web/v2/home/index（pageSize<=10，pageToken 游标）
-4. 详情 GET /web/v2/item?id=
+4. 搜索 GET /web/v2/search/item（keyword + gameId + sortType=2 + pageSize<=10，pageToken 游标）
+5. 详情 GET /web/v2/item?id=
+
+标签（tags）与正文：条目自带 entry.tags[]（对象，取 name）与 item.caption（富文本块数组），
+统一归一化为契约的 tags[] / text；详情取 data.tags[] 与 item.caption。
 """
 
 from __future__ import annotations
@@ -29,12 +33,14 @@ import httpx
 from ..config import Settings
 from ..constants import DEFAULT_USER_AGENT, IMAGE_WHITELIST
 from ..errors import UpstreamError
+from ..utils import SEARCH_KEYWORD_BASE, join_query, normalize_keywords
 from .base import (
     FeedPage,
     GameSpec,
     ProviderMeta,
     SourceSpec,
     clean_images,
+    filter_page,
     make_content,
     make_detail,
     make_image,
@@ -46,6 +52,7 @@ logger = logging.getLogger(__name__)
 HOST: Final[str] = "https://zonai.skland.com"
 TOKEN_PATH: Final[str] = "/web/v1/auth/refresh"
 FEED_PATH: Final[str] = "/web/v2/home/index"
+SEARCH_PATH: Final[str] = "/web/v2/search/item"
 ITEM_PATH: Final[str] = "/web/v2/item"
 
 #: 上游 pageSize 硬上限（>=11 一律 400）
@@ -63,6 +70,9 @@ SIGN_ERROR_CODES: Final[frozenset[int]] = frozenset({10000})
 #: 来源 -> 上游 sortType（实测：1=热门推荐，2=最新倒序）
 SORT_TYPES: Final[dict[str, int]] = {"hot": 1, "latest": 2}
 
+#: 搜索固定按「最新倒序」（sortType=2）
+SEARCH_SORT_TYPE: Final[int] = 2
+
 #: 游戏 -> (gameId, cateId=COS 分类)
 _GAME_ARGS: Final[dict[str, tuple[int, int]]] = {
     "明日方舟": (1, 32),
@@ -71,19 +81,20 @@ _GAME_ARGS: Final[dict[str, tuple[int, int]]] = {
 
 _HOT = SourceSpec("hot", "热门")
 _LATEST = SourceSpec("latest", "最新")
+_SEARCH = SourceSpec("search", "搜索")
 
 _GAMES: Final[tuple[GameSpec, ...]] = (
     GameSpec(
         id="明日方舟",
         name="明日方舟",
         aliases=("方舟", "Arknights", "明日方舟：罗德岛"),
-        sources=(_HOT, _LATEST),
+        sources=(_HOT, _LATEST, _SEARCH),
     ),
     GameSpec(
         id="终末地",
         name="终末地",
         aliases=("明日方舟：终末地", "明日方舟终末地", "Endfield", "终末地工业"),
-        sources=(_HOT, _LATEST),
+        sources=(_HOT, _LATEST, _SEARCH),
     ),
 )
 
@@ -146,8 +157,20 @@ class SklandProvider:
         *,
         keyword: str = "",
         cursor: str | None = None,
+        keywords: list[str] | None = None,
     ) -> FeedPage:
+        terms = normalize_keywords(keywords)
         game_id, cate_id = _GAME_ARGS[game.name]
+        # search：用户搜索词 + 关键词；其它来源带关键词时改走搜索接口（cosplay + 关键词），
+        # 分页/游标沿用搜索接口（pageSize=10、sortType=2、pageToken），保留 gameId。
+        if source == "search":
+            page = await self._search_page(game_id, join_query(keyword, terms), cursor)
+            return filter_page(page, terms)
+        if terms:
+            page = await self._search_page(
+                game_id, join_query(SEARCH_KEYWORD_BASE, terms), cursor
+            )
+            return filter_page(page, terms)
         params: dict[str, Any] = {
             "gameId": game_id,
             "cateId": cate_id,
@@ -161,6 +184,31 @@ class SklandProvider:
         data = await self._get(FEED_PATH, params)
         if data is None:
             raise UpstreamError("森空岛列表接口返回异常")
+        return self._page_from(data, cursor)
+
+    async def _search_page(
+        self, game_id: int, keyword: str, cursor: str | None
+    ) -> FeedPage:
+        """搜索：/web/v2/search/item（keyword 必填，pageToken 翻页，hasMore=false 即到底）。"""
+
+        text = (keyword or "").strip()
+        if not text:
+            raise UpstreamError("请指定搜索内容")
+        params: dict[str, Any] = {
+            "keyword": text,
+            "gameId": game_id,
+            "pageSize": PAGE_SIZE,
+            "sortType": SEARCH_SORT_TYPE,
+        }
+        token = (cursor or "").strip()
+        if token:
+            params["pageToken"] = token
+        data = await self._get(SEARCH_PATH, params)
+        if data is None:
+            raise UpstreamError("森空岛搜索接口返回异常")
+        return self._page_from(data, cursor)
+
+    def _page_from(self, data: dict[str, Any], cursor: str | None) -> FeedPage:
         items = data.get("list") if isinstance(data.get("list"), list) else []
         posts = [
             post
@@ -172,6 +220,12 @@ class SklandProvider:
         if not isinstance(next_cursor, str) or not next_cursor.strip():
             next_cursor = None
             has_more = False
+        else:
+            next_cursor = next_cursor.strip()
+            if cursor is not None and next_cursor == str(cursor).strip():
+                # 上游游标没有推进：停止翻页，避免前端死循环
+                next_cursor = None
+                has_more = False
         return FeedPage(posts=posts, next_cursor=next_cursor, has_more=has_more)
 
     async def post_detail(self, post_id: str) -> dict[str, Any] | None:
@@ -284,6 +338,8 @@ class SklandProvider:
             created_at=item.get("publishedAtTs") or item.get("createdAtTs"),
             cover=(item.get("cover") or {}).get("url") if isinstance(item.get("cover"), dict) else "",
             images=images,
+            tags=_tag_names(entry.get("tags")),
+            text=_caption_text(item.get("caption")),
         )
 
     @staticmethod
@@ -299,14 +355,49 @@ class SklandProvider:
             title=item.get("title"),
             author=user.get("nickname"),
             created_at=item.get("publishedAtTs") or item.get("createdAtTs"),
-            content=make_content(images=images),
+            content=make_content(text=_caption_text(item.get("caption")), images=images),
             images=images,
             stats={
                 "likes": rts.get("liked"),
                 "comments": rts.get("commented"),
                 "views": 0,
             },
+            tags=_tag_names(data.get("tags")),
         )
+
+
+def _tag_names(raw: Any) -> list[str]:
+    """条目 / 详情顶层的 tags[]（对象，取 name）→ 契约的 tags[]。"""
+
+    if not isinstance(raw, list):
+        return []
+    return [
+        entry["name"]
+        for entry in raw
+        if isinstance(entry, dict) and isinstance(entry.get("name"), str)
+    ]
+
+
+def _caption_text(raw: Any) -> str:
+    """item.caption 是富文本块数组（[{"kind":"text","text":{"text":"..."}}…]），拼成纯文本。"""
+
+    if isinstance(raw, str):
+        return raw.strip()
+    if not isinstance(raw, list):
+        return ""
+    parts: list[str] = []
+    for block in raw:
+        if isinstance(block, str):
+            parts.append(block)
+            continue
+        if not isinstance(block, dict):
+            continue
+        node = block.get("text")
+        if isinstance(node, str):
+            parts.append(node)
+        elif isinstance(node, dict) and isinstance(node.get("text"), str):
+            parts.append(node["text"])
+    return "".join(parts).strip()
 
 
 def _images(raw: Any) -> list[dict[str, Any]]:

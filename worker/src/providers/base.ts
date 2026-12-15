@@ -3,6 +3,14 @@
  * kind/source 在协议层归一化为 latest | hot | daily | weekly | monthly | curated | search | topic | cos。
  */
 
+// 二步筛选共享工具（实现见 lib/keywords.ts；此处 re-export，provider 与测试可统一从 base 取）。
+export {
+  filterPostsByKeywords,
+  joinQuery,
+  matchesKeywords,
+  normalizeKeywords
+} from "../lib/keywords";
+
 export type SourceId =
   | "hot"
   | "latest"
@@ -79,6 +87,10 @@ export interface FeedPost {
   post_type?: number;
   /** 视频帖的元信息；非视频帖为 null。 */
   video?: FeedVideo | null;
+  /** 帖子标签 / 话题 / hashtag（二步筛选用；无则空数组）。 */
+  tags: string[];
+  /** 正文纯文本（二步筛选用；无则空串）。 */
+  text: string;
 }
 
 export type ContentBlock =
@@ -111,6 +123,8 @@ export interface PostDetail {
   stats: PostStats;
   /** 视频帖的播放信息；非视频帖为 null。 */
   video?: PostVideo | null;
+  /** 帖子标签 / 话题 / hashtag（与 feed 的 tags 同源；无则空数组）。 */
+  tags: string[];
 }
 
 export interface FeedQuery {
@@ -118,6 +132,11 @@ export interface FeedQuery {
   source: string;
   keyword: string;
   cursor: string | null;
+  /**
+   * 二步筛选关键词（已归一化；无则省略/空数组）。
+   * 各 provider 会把它拼进上游搜索关键词，并在返回前做 AND 校验。
+   */
+  keywords?: string[];
 }
 
 export interface FeedPage {
@@ -231,6 +250,53 @@ export function toImageRefs(urls: unknown, details?: unknown): ImageRef[] {
     }
   }
   return result;
+}
+
+/**
+ * 从上游记录（含 topics 数组）中取第一个非空 topics[].name。
+ * 米游社 / HoYoLAB 的 topics 可能挂在列表项外层或 post 内层，按传入顺序兜底。
+ */
+export function extractTopicNames(...records: unknown[]): string[] {
+  for (const record of records) {
+    if (!isRecord(record)) continue;
+    const topics = record.topics;
+    if (!Array.isArray(topics)) continue;
+    const names: string[] = [];
+    const seen = new Set<string>();
+    for (const topic of topics) {
+      if (!isRecord(topic)) continue;
+      const name = asString(topic.name).trim();
+      if (name && !seen.has(name)) {
+        seen.add(name);
+        names.push(name);
+      }
+    }
+    if (names.length > 0) return names;
+  }
+  return [];
+}
+
+/**
+ * 从上游记录（含 tags 数组）中取第一个非空 tags[].name（也兼容纯字符串数组）。
+ * 森空岛的标签挂在列表项外层或 item 内层，按传入顺序兜底。
+ */
+export function extractTagNames(...records: unknown[]): string[] {
+  for (const record of records) {
+    if (!isRecord(record)) continue;
+    const tags = record.tags;
+    if (!Array.isArray(tags)) continue;
+    const names: string[] = [];
+    const seen = new Set<string>();
+    for (const tag of tags) {
+      const name = isRecord(tag) ? asString(tag.name).trim() : typeof tag === "string" ? tag.trim() : "";
+      if (name && !seen.has(name)) {
+        seen.add(name);
+        names.push(name);
+      }
+    }
+    if (names.length > 0) return names;
+  }
+  return [];
 }
 
 /** 按名称/别名解析游戏（大小写不敏感）。 */

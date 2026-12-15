@@ -69,6 +69,10 @@ export interface FeedPost {
   post_type?: number
   /** 视频帖的封面元信息；非视频帖为 null / 缺失 */
   video?: FeedVideo | null
+  /** 帖子标签（后端归一化后的短标签）；老接口 / 未打标的帖子为缺失或空数组 */
+  tags?: string[]
+  /** 帖子正文纯文本（服务端二步筛选的匹配字段之一）；老接口缺失 */
+  text?: string
 }
 
 export interface FeedImage {
@@ -92,6 +96,8 @@ export interface FeedResponse {
   game: string
   source: string
   keyword: string
+  /** 服务端实际生效的二步筛选关键词（归一化、去重、保序）；老接口缺失时前端以本次请求为准 */
+  keywords?: string[]
   count: number | null
   cursor: string | null
   next_cursor: string | null
@@ -156,6 +162,8 @@ export interface PostDetailResponse {
   cache: string
   /** 视频帖才有；图文帖为 null / 缺失 */
   video?: PostContentVideo | null
+  /** 帖子标签；未打标 / 老接口为缺失或空数组 */
+  tags?: string[]
 }
 
 /** 统一错误体：{ detail, code, request_id } */
@@ -170,6 +178,8 @@ export interface FeedQuery {
   game: string
   source: string
   keyword?: string
+  /** 二步筛选关键词（服务端 AND 匹配）；非空时以半角逗号连接成 keywords 查询参数，空数组不发送 */
+  keywords?: string[]
   /** 省略 / 0 = 本页全部，不截断 */
   count?: number | null
   cursor?: string | null

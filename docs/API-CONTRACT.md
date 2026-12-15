@@ -40,7 +40,7 @@
 | `x` | X (Twitter) | `原神` `绝区零` `星穹铁道` `鸣潮` `终末地` `异环` `蔚蓝档案` `明日方舟` `cosplay` | 经 **X-Proxy** 只读代理（`COS_X_PROXY_BASE` / Worker `X_PROXY_BASE`）；搜索需 X-Proxy 侧 Cookie，cosgallery 不保存账号 |
 
 ### source（榜单/排序）统一 id
-`hot`（热门/推荐）· `latest`（最新）· `daily` `weekly` `monthly`（米游社榜单）· `curated`（精品）· `search`（搜索，需 `keyword`）· `topic`（话题精选，HoYoLAB）· `cos`（Cos 关键词搜索，HoYoLAB）· X 的 `hot` = 上游 `Top`、`latest` = 上游 `Latest`
+`hot`（热门/推荐）· `latest`（最新）· `daily` `weekly` `monthly`（米游社榜单）· `curated`（精品）· `search`（搜索，需 `keyword`；**五家 provider 均支持**）· `topic`（话题精选，HoYoLAB）· `cos`（Cos 关键词搜索，HoYoLAB）· X 的 `hot` = 上游 `Top`、`latest` = 上游 `Latest`
 
 > 各游戏**只暴露自己支持的 source**，由 `/api/meta` 决定；前端不得硬编码。
 
@@ -75,6 +75,7 @@
 | `game` | str | 否 | 该源首款游戏 | 游戏名或别名 |
 | `source` | str | 否 | `hot` | source id |
 | `keyword` | str | 条件 | `""` | `source=search` 时必填 |
+| `keywords` | str | 否 | `""` | 二步筛选关键词（逗号/中文逗号分隔）。服务端拼进上游搜索关键词（如 `cosplay` + `kigurumi` → `cosplay kigurumi`），并在返回前校验本页（全部 AND、匹配标题/正文/tags/作者、去 `#`）；列表/话题来源带 keywords 时改走该源搜索接口并保留游戏/版块过滤；不预取全部分区、不改分页大小/限流 |
 | `count` | int | 否 | 省略=全部 | 图片张数；0 视同省略 |
 | `cursor` | str | 否 | 无 | 上页 `next_cursor` |
 | `refresh` | 0/1 | 否 | 0 | 1=跳过缓存 |
@@ -82,7 +83,7 @@
 响应：
 ```json
 {
-  "provider": "miyoushe", "game": "原神", "source": "hot", "keyword": "",
+  "provider": "miyoushe", "game": "原神", "source": "hot", "keyword": "", "keywords": [],
   "count": null, "cursor": null, "next_cursor": "2", "has_more": true,
   "fetched_at": "…", "cached": false, "cache": "MISS",
   "posts": [{
@@ -91,7 +92,9 @@
     "title": "心海兔兔", "author": "白昼泠泠", "created_at": 1796634034,
     "cover": "https://…jpg",
     "images": [{ "url": "https://…jpg", "width": 2160, "height": 3840 }],
-    "image_count": 4
+    "image_count": 4,
+    "tags": ["Cosplay", "cos正片", "胡桃"],
+    "text": "正文纯文本（供二步筛选匹配；可能为空串）"
   }],
   "images": [{
     "url": "https://…jpg", "post_id": "80093960", "post_url": "https://…",
@@ -103,7 +106,9 @@
 - `images` 是 `posts[].images` 按 `count` 截断后的扁平列表（画廊主视图用）。
 - `count` 省略/0 = 本页全部，不截断。
 - `has_more=false` 表示到底。
+- `keywords` 回显归一化后的二步筛选关键词（string[]）；`keyword`（搜索词）与 `keywords` 独立、可叠加；`keywords` 参与缓存键（`provider|feed|source|game|keyword|cursor|keywords`）。
 - **v1.1 兼容加字段**（旧客户端忽略即可）：`posts[]` 可带 `post_type`（0 图文 / 2 视频）与 `video: {id, cover, width, height} | null`；`images[]` 可带 `video_id`（非 null = 视频封面）与 `post_type`。视频帖上游没有图片，服务端用封面补一张，避免整帖丢失。
+- **二步筛选支撑字段（v1.2 兼容加字段）**：`posts[].tags`（该帖标签/话题/hashtag，`string[]`，无则空数组）与 `posts[].text`（正文纯文本，`string`，无则空串）。前端用 title + text + tags + author 对已加载帖子做本地关键词筛选（全部关键词 AND）。
 
 ### 4.4 `GET /api/posts/{post_id}`
 查询：`provider`（默认 `miyoushe`）、`refresh`（0/1）
@@ -114,11 +119,13 @@
   "title": "…", "author": "…", "created_at": 1796634034,
   "content": [{ "type": "text", "text": "…" }, { "type": "image", "url": "https://…", "width": 8144, "height": 5424 }],
   "images": [{ "url": "https://…", "width": 8144, "height": 5424 }],
+  "tags": ["Cosplay", "cos正片"],
   "stats": { "likes": 1, "comments": 0, "views": 0 },
   "cached": true, "cache": "HIT"
 }
 ```
-**v1.1 兼容加字段**：视频帖额外返回 `video: { id, cover, width, height, duration, url } | null`，并在 `content` 里追加一个 `{ "type": "video", "url", "cover", "width", "height", "duration" }` 块。`video.url` 是可直接播放的直链（优先 mp4；只有 HLS 转码的视频给 m3u8，客户端用 hls.js 或原生 HLS 播放）；为空串表示上游暂未解析出直链（客户端回退封面 + 原帖链接），**此时接口仍是 200，不报 502**。
+**v1.1 兼容加字段**：视频帖额外返回 `video: { id, cover, width, height, duration, url } | null`，并在 `content` 里追加一个 `{ "type": "video", "url", "cover", "width", "height", "duration" }` 块。`video.url` 是可直接播放的直链（优先 mp4；只有 HLS 转码的视频给 m3u8，客户端用 hls.js 或原生 HLS 播放）；为空串表示上游暂未解析出直链（客户端回退封面 + 原帖链接），**此时接口仍是 200，不报 502**。库街区与米游社的视频帖都会走这套结构（米游社取 vod_list 的 1080P mp4；2K 不选）。
+**v1.2 兼容加字段**：单帖详情增加 `tags: string[]`（与 feed 的 tags 同源）。
 
 不存在 → 404 `not_found`。
 

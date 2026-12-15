@@ -4,6 +4,7 @@ import type { Hono } from "hono";
 import { feedCacheKey, normalizeCursor, normalizeKeyword } from "../lib/cachekeys";
 import { CacheService } from "../lib/cache";
 import { jsonResponse } from "../lib/http";
+import { parseKeywords } from "../lib/keywords";
 import { parseCount, parseFlag, parseProviderId } from "../lib/query";
 import { badRequest } from "../lib/errors";
 import type { FeedPage } from "../providers/base";
@@ -28,11 +29,20 @@ export function registerFeedRoutes(app: Hono<AppEnv>): void {
     if (source === "search" && !keyword) {
       throw badRequest("搜索需要提供 keyword");
     }
+    // 二步筛选关键词：逗号/中文逗号分隔，归一化 + 上限校验（超限 400，发生在回源之前）。
+    const keywords = parseKeywords(c.req.query("keywords"));
     const count = parseCount(c.req.query("count"));
     const cursor = normalizeCursor(c.req.query("cursor"));
     const refresh = parseFlag(c.req.query("refresh"));
 
-    const key = await feedCacheKey({ provider: provider.id, source, game: game.id, keyword, cursor });
+    const key = await feedCacheKey({
+      provider: provider.id,
+      source,
+      game: game.id,
+      keyword,
+      cursor,
+      keywords
+    });
     const context = { fetch: services.fetcher, timeoutMs: services.timeoutMs, now: services.now };
 
     let result;
@@ -41,7 +51,13 @@ export function registerFeedRoutes(app: Hono<AppEnv>): void {
         key,
         services.ttl.feed,
         async () => {
-          const page = await provider.fetchFeed(context, { game, source, keyword, cursor });
+          const page = await provider.fetchFeed(context, {
+            game,
+            source,
+            keyword,
+            cursor,
+            keywords
+          });
           services.health.recordSuccess(provider.id);
           return page;
         },
@@ -58,6 +74,7 @@ export function registerFeedRoutes(app: Hono<AppEnv>): void {
       game: game.id,
       source,
       keyword,
+      keywords,
       count,
       cursor,
       next_cursor: page.next_cursor,

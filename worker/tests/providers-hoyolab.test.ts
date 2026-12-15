@@ -52,12 +52,14 @@ const SEARCH_SAMPLE = {
         post: {
           post_id: "47065045",
           subject: "周末 <hoyolab>cosplay</hoyolab> 出图",
+          content: JSON.stringify({ describe: "JSON 里的正文", imgs: [] }),
           game_id: 2,
           view_type: 2,
           created_at: 1791849283
         },
         user: { nickname: "旅行者" },
         stat: { like_num: 10, reply_num: 2, view_num: 300 },
+        topics: [{ id: 1, name: "Cosplay" }, { id: 2, name: "cos正片" }],
         image_list: [
           { url: "https://upload-os-bbs.hoyolab.com/a.webp", width: 2268, height: 3024, format: "WEBP" },
           { url: "https://upload-os-bbs.hoyolab.com/b.webp", width: 1080, height: 1440, format: "WEBP" }
@@ -68,9 +70,11 @@ const SEARCH_SAMPLE = {
         post: {
           post_id: "47065046",
           subject: "coser的日常",
+          content: "纯文本正文",
           game_id: 2,
           view_type: 2,
           created_at: 1791849290,
+          topics: [{ id: 3, name: "coser的日常" }],
           images: ["https://upload-os-bbs.hoyolab.com/c.webp"]
         },
         user: { nickname: "荧" },
@@ -139,6 +143,7 @@ const DETAIL_SAMPLE = {
       },
       user: { nickname: "旅行者" },
       stat: { like_num: 10, reply_num: 2, view_num: 300 },
+      topics: [{ id: 1, name: "Cosplay" }, { id: 2, name: "cos正片" }],
       image_list: [{ url: "https://upload-os-bbs.hoyolab.com/a.webp", width: 2268, height: 3024, format: "WEBP" }]
     }
   }
@@ -220,11 +225,17 @@ describe("HoyolabProvider.fetchFeed 搜索 / cos", () => {
       { url: "https://upload-os-bbs.hoyolab.com/a.webp", width: 2268, height: 3024 },
       { url: "https://upload-os-bbs.hoyolab.com/b.webp", width: 1080, height: 1440 }
     ]);
+    // 列表 tags 取 item.topics[].name；text 兼容 JSON describe。
+    expect(first.tags).toEqual(["Cosplay", "cos正片"]);
+    expect(first.text).toBe("JSON 里的正文");
 
     const second = page.posts[1]!;
     expect(second.images).toEqual([
       { url: "https://upload-os-bbs.hoyolab.com/c.webp", width: null, height: null }
     ]);
+    // topics 只挂在 post 内层时也能兜底取到；纯文本正文原样作为 text。
+    expect(second.tags).toEqual(["coser的日常"]);
+    expect(second.text).toBe("纯文本正文");
 
     // 视频帖与无图帖都被跳过
     expect(page.posts.map((post) => post.post_id)).not.toContain("47065047");
@@ -506,6 +517,8 @@ describe("HoyolabProvider.fetchPost", () => {
     ]);
     expect(detail!.stats).toEqual({ likes: 10, comments: 2, views: 300 });
     expect(detail!.video).toBeNull();
+    // 详情 tags 取 data.post.topics[].name。
+    expect(detail!.tags).toEqual(["Cosplay", "cos正片"]);
   });
 
   it("content 不是 JSON 时按原文去掉 HTML 标签", async () => {
@@ -570,5 +583,172 @@ describe("HoyolabProvider.fetchPost", () => {
     const fetch = vi.fn(async () => new Response("bad gateway", { status: 502 }));
     const ctx = { fetch, timeoutMs: 5000, now: () => NOW_MS };
     await expect(provider().fetchPost(ctx as never, "47065045")).rejects.toBeInstanceOf(UpstreamError);
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// 二步筛选 keywords
+// ---------------------------------------------------------------------------
+
+function keywordItem(
+  postId: string,
+  subject: string,
+  options: { text?: string; topics?: string[]; author?: string } = {}
+): Record<string, unknown> {
+  return {
+    post: {
+      post_id: postId,
+      subject,
+      content: options.text ?? "正文",
+      game_id: 2,
+      view_type: 2,
+      created_at: 1791849283
+    },
+    user: { nickname: options.author ?? "作者" },
+    topics: (options.topics ?? ["Cosplay"]).map((name) => ({ name })),
+    image_list: [
+      { url: `https://upload-os-bbs.hoyolab.com/${postId}.webp`, width: 1200, height: 1600 }
+    ]
+  };
+}
+
+function keywordPayload(list: unknown[], extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return { retcode: 0, message: "OK", data: { list, is_last: false, next_offset: 2, ...extra } };
+}
+
+describe("HoyolabProvider 二步筛选 keywords", () => {
+  it("cos + keywords：上游 keyword = cosplay + keywords；保留 game_id / page_size / page_num；校验用户 keywords", async () => {
+    const payload = keywordPayload(
+      [
+        keywordItem("1", "kigurumi 出图"),
+        // 只命中基础词 cosplay，未命中用户关键词 → 丢弃
+        keywordItem("2", "cosplay 出图"),
+        keywordItem("3", "普通出图", { text: "kigurumi 正文" }),
+        keywordItem("4", "普通出图", { author: "KIGURUMI 作者" }),
+        keywordItem("5", "普通出图", { topics: ["#kigurumi"] }),
+        keywordItem("6", "普通出图")
+      ],
+      { next_offset: 3 }
+    );
+    const { calls, ctx } = makeRoutedContext([[/search\/post/, payload]]);
+    const page = await provider().fetchFeed(
+      ctx,
+      query(YS, "cos", { keywords: ["kigurumi"], cursor: "2" })
+    );
+
+    expect(calls).toHaveLength(1);
+    const url = new URL(calls[0]!.url);
+    expect(url.pathname).toBe("/community/search/wapi/search/post");
+    expect(url.searchParams.get("keyword")).toBe("cosplay kigurumi");
+    expect(url.searchParams.get("game_id")).toBe("2");
+    expect(url.searchParams.get("page_size")).toBe("20");
+    expect(url.searchParams.get("page_num")).toBe("2");
+    expect(url.searchParams.get("scene")).toBe("SCENE_GENERAL");
+    expect(url.searchParams.get("order_type")).toBe("2");
+
+    expect(page.posts.map((post) => post.post_id)).toEqual(["1", "3", "4", "5"]);
+    // 校验用的 tags/text 仍返回
+    expect(page.posts[0]!.tags).toEqual(["Cosplay"]);
+    expect(page.posts[1]!.text).toBe("kigurumi 正文");
+    expect(page.next_cursor).toBe("3");
+    expect(page.has_more).toBe(true);
+  });
+
+  it("search + keywords：上游 keyword = 用户搜索词 + keywords；校验只针对用户 keywords", async () => {
+    const payload = keywordPayload([
+      // 不含基础搜索词「胡桃」，但命中用户关键词 kigurumi 就保留
+      keywordItem("11", "kigurumi 出图"),
+      keywordItem("12", "胡桃 出图"),
+      keywordItem("13", "普通出图", { topics: ["#kigurumi"] })
+    ]);
+    const { calls, ctx } = makeRoutedContext([[/search\/post/, payload]]);
+    const page = await provider().fetchFeed(
+      ctx,
+      query(YS, "search", { keyword: " 胡桃 ", keywords: ["kigurumi"] })
+    );
+
+    const url = new URL(calls[0]!.url);
+    expect(url.searchParams.get("keyword")).toBe("胡桃 kigurumi");
+    expect(url.searchParams.get("game_id")).toBe("2");
+    expect(url.searchParams.get("page_num")).toBe("1");
+    expect(page.posts.map((post) => post.post_id)).toEqual(["11", "13"]);
+    expect(page.next_cursor).toBe("2");
+    expect(page.has_more).toBe(true);
+  });
+
+  it("topic + keywords 改走搜索接口：cosplay + keywords、保留 game_id、游标用 page_num", async () => {
+    const payload = keywordPayload([
+      keywordItem("21", "kigurumi 合集"),
+      keywordItem("22", "普通合集"),
+      keywordItem("23", "普通合集", { topics: ["#kigurumi"] })
+    ]);
+    const { calls, ctx } = makeRoutedContext([[/search\/post/, payload]]);
+    const page = await provider().fetchFeed(ctx, query(YS, "topic", { keywords: ["kigurumi"] }));
+
+    expect(calls).toHaveLength(1);
+    const url = new URL(calls[0]!.url);
+    expect(url.origin + url.pathname).toBe(
+      "https://bbs-api-os.hoyolab.com/community/search/wapi/search/post"
+    );
+    expect(url.searchParams.get("keyword")).toBe("cosplay kigurumi");
+    expect(url.searchParams.get("game_id")).toBe("2");
+    expect(url.searchParams.get("page_size")).toBe("20");
+    expect(url.searchParams.get("page_num")).toBe("1");
+    // 不再走话题接口参数
+    expect(url.searchParams.has("topic_id")).toBe(false);
+    expect(url.searchParams.has("last_id")).toBe(false);
+
+    expect(page.posts.map((post) => post.post_id)).toEqual(["21", "23"]);
+    expect(page.next_cursor).toBe("2");
+    expect(page.has_more).toBe(true);
+
+    // 第二页：topic 的复合游标不参与，直接按 search 的 page_num 解析
+    await provider().fetchFeed(ctx, query(YS, "topic", { keywords: ["kigurumi"], cursor: "3" }));
+    expect(new URL(calls[1]!.url).searchParams.get("page_num")).toBe("3");
+  });
+
+  it("topic / cos 带 keywords 时 0 命中只丢帖子，搜索游标与 has_more 仍按上游结果返回", async () => {
+    const payload = keywordPayload([keywordItem("31", "kigurumi 出图")]);
+    const topic = makeRoutedContext([[/search\/post/, payload]]);
+    const topicPage = await provider().fetchFeed(topic.ctx, query(YS, "topic", { keywords: ["不存在"] }));
+    expect(topic.calls).toHaveLength(1);
+    expect(topicPage.posts).toEqual([]);
+    expect(topicPage.next_cursor).toBe("2");
+    expect(topicPage.has_more).toBe(true);
+
+    const cos = makeRoutedContext([[/search\/post/, payload]]);
+    const cosPage = await provider().fetchFeed(cos.ctx, query(YS, "cos", { keywords: ["不存在"] }));
+    expect(cos.calls).toHaveLength(1);
+    expect(cosPage.posts).toEqual([]);
+    expect(cosPage.next_cursor).toBe("2");
+    expect(cosPage.has_more).toBe(true);
+
+    // 上游 is_last=true 时仍按原口径到底
+    const last = makeRoutedContext([
+      [/search\/post/, keywordPayload([keywordItem("32", "kigurumi 出图")], { is_last: true })]
+    ]);
+    const lastPage = await provider().fetchFeed(last.ctx, query(YS, "cos", { keywords: ["不存在"] }));
+    expect(lastPage.posts).toEqual([]);
+    expect(lastPage.next_cursor).toBeNull();
+    expect(lastPage.has_more).toBe(false);
+  });
+
+  it("keywords 为空时保持原逻辑：topic 仍走话题接口，cos/search 的 keyword 不变", async () => {
+    const topic = makeRoutedContext([[/topic\/post\/new/, TOPIC_SAMPLE]]);
+    const topicPage = await provider().fetchFeed(topic.ctx, query(YS, "topic", { keywords: [] }));
+    const topicUrl = new URL(topic.calls[0]!.url);
+    expect(topicUrl.pathname).toBe("/community/painter/wapi/topic/post/new");
+    expect(topicUrl.searchParams.get("topic_id")).toBe("358");
+    expect(topicUrl.searchParams.get("last_id")).toBe("0");
+    expect(topicPage.next_cursor).toBe("0:4711");
+
+    const cos = makeRoutedContext([[/search\/post/, SEARCH_SAMPLE]]);
+    await provider().fetchFeed(cos.ctx, query(YS, "cos", { keywords: [] }));
+    expect(new URL(cos.calls[0]!.url).searchParams.get("keyword")).toBe("cosplay");
+
+    const search = makeRoutedContext([[/search\/post/, SEARCH_SAMPLE]]);
+    await provider().fetchFeed(search.ctx, query(YS, "search", { keyword: " 刻晴 ", keywords: [] }));
+    expect(new URL(search.calls[0]!.url).searchParams.get("keyword")).toBe("刻晴");
   });
 });

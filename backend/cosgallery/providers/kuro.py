@@ -7,6 +7,10 @@
   searchType=3 最新，=1 推荐（热门）；
 - 详情 POST /forum/getPostDetail 表单 postId/isOnlyPublisher/showOrderType；
 - 图片：列表 imgContent[]，详情 postContent[] 里 contentType==2 的条目。
+- 搜索 POST /forum/search/v2/post 表单 keyword/gameId/forumId/pageSize/pageIndex，
+  响应 data.{postList, hasNext}；标题与正文带 <em> 高亮标签，必须清掉 HTML；
+- 帖子标签：topicList[].topicName → 契约的 tags[]；正文 postContent → text（纯文本）；
+- 上游 postType：1=图文、2=视频（不是 0），归一化为契约的 0/2；无任何媒体的纯文字帖跳过；
 - 视频帖：列表 postType=2 且 imgContent 为空（只有 coverImages），详情带 videoId
   但没有播放地址。播放地址要两步取：
     1. POST /forum/video/refreshPlayCode 表单 videoId → data.playAuth（base64 的 STS 凭证）；
@@ -23,9 +27,11 @@ import hmac
 import json
 import logging
 import random
+import re
 import string
 import uuid
 from datetime import datetime, timezone
+from html import unescape
 from typing import Any, Final
 from urllib.parse import quote
 
@@ -34,12 +40,14 @@ import httpx
 from ..config import Settings
 from ..constants import DEFAULT_USER_AGENT, IMAGE_WHITELIST
 from ..errors import UpstreamError
+from ..utils import SEARCH_KEYWORD_BASE, join_query, normalize_keywords
 from .base import (
     FeedPage,
     GameSpec,
     ProviderMeta,
     SourceSpec,
     clean_images,
+    filter_page,
     make_detail,
     make_image,
     make_post,
@@ -51,6 +59,7 @@ logger = logging.getLogger(__name__)
 
 HOST: Final[str] = "https://api.kurobbs.com"
 LIST_PATH: Final[str] = "/forum/list"
+SEARCH_PATH: Final[str] = "/forum/search/v2/post"
 DETAIL_PATH: Final[str] = "/forum/getPostDetail"
 VIDEO_REFRESH_PATH: Final[str] = "/forum/video/refreshPlayCode"
 
@@ -78,13 +87,14 @@ _GAME_ARGS: Final[dict[str, tuple[int, int]]] = {"鸣潮": (3, 17)}
 
 _HOT = SourceSpec("hot", "热门")
 _LATEST = SourceSpec("latest", "最新")
+_SEARCH = SourceSpec("search", "搜索")
 
 _GAMES: Final[tuple[GameSpec, ...]] = (
     GameSpec(
         id="鸣潮",
         name="鸣潮",
         aliases=("Wuthering Waves", "鸣", "mc"),
-        sources=(_HOT, _LATEST),
+        sources=(_HOT, _LATEST, _SEARCH),
     ),
 )
 
@@ -171,12 +181,23 @@ class KuroProvider:
         *,
         keyword: str = "",
         cursor: str | None = None,
+        keywords: list[str] | None = None,
     ) -> FeedPage:
+        terms = normalize_keywords(keywords)
         game_id, forum_id = _GAME_ARGS[game.name]
-        try:
-            page_index = max(1, int(cursor)) if cursor else 1
-        except (TypeError, ValueError) as exc:
-            raise UpstreamError("翻页游标无效") from exc
+        page_index = _page_index(cursor)
+        # search：用户搜索词 + 关键词；其它来源带关键词时改走搜索接口（cosplay + 关键词），
+        # 分页/游标沿用搜索接口（pageSize=20、pageIndex、hasNext），保留 gameId/forumId。
+        if source == "search":
+            page = await self._search_page(
+                game_id, forum_id, join_query(keyword, terms), page_index
+            )
+            return filter_page(page, terms)
+        if terms:
+            page = await self._search_page(
+                game_id, forum_id, join_query(SEARCH_KEYWORD_BASE, terms), page_index
+            )
+            return filter_page(page, terms)
         form = {
             "gameId": game_id,
             "forumId": forum_id,
@@ -187,11 +208,35 @@ class KuroProvider:
         data = await self._post(LIST_PATH, form)
         if data is None:
             raise UpstreamError("库街区列表接口返回异常")
+        return self._page_from(data, page_index)
+
+    async def _search_page(
+        self, game_id: int, forum_id: int, keyword: str, page_index: int
+    ) -> FeedPage:
+        """搜索：/forum/search/v2/post（pageIndex 1 起翻页，hasNext 决定是否还有下一页）。"""
+
+        text = (keyword or "").strip()
+        if not text:
+            raise UpstreamError("请指定搜索内容")
+        form = {
+            "keyword": text,
+            "gameId": game_id,
+            "forumId": forum_id,
+            "pageSize": PAGE_SIZE,
+            "pageIndex": page_index,
+        }
+        data = await self._post(SEARCH_PATH, form)
+        if data is None:
+            raise UpstreamError("库街区搜索接口返回异常")
+        return self._page_from(data, page_index)
+
+    def _page_from(self, data: dict[str, Any], page_index: int) -> FeedPage:
         items = data.get("postList") if isinstance(data.get("postList"), list) else []
         posts = [
             post for post in (self._normalize_post(item) for item in items) if post is not None
         ]
-        has_next = str(data.get("hasNext") or "0") not in {"0", "false", "False", ""}
+        # 空页（全被过滤成纯文字帖）直接收尾，避免上游 hasNext 恒为真时无限翻页
+        has_next = _has_next(data.get("hasNext")) and bool(posts)
         next_cursor = str(page_index + 1) if has_next else None
         return FeedPage(posts=posts, next_cursor=next_cursor, has_more=bool(next_cursor))
 
@@ -388,6 +433,10 @@ class KuroProvider:
                 width=cover_image["width"] if cover_image is not None else None,
                 height=cover_image["height"] if cover_image is not None else None,
             )
+            post_type = VIDEO_POST_TYPE if video is not None else 0
+        if not images:
+            # 纯文字帖（没有任何图片/封面）在画廊里无法展示，直接跳过
+            return None
         created_ms = item.get("createTimestamp")
         try:
             created_at = int(created_ms) // 1000 if created_ms is not None else 0
@@ -397,13 +446,15 @@ class KuroProvider:
             provider="kuro",
             post_id=post_id,
             post_url=post_url(post_id),
-            title=item.get("postTitle"),
+            title=_clean_text(item.get("postTitle")),
             author=item.get("userName"),
             created_at=created_at,
             cover=cover,
             images=images,
             post_type=post_type,
             video=video,
+            tags=_topic_names(item.get("topicList")),
+            text=_clean_text(item.get("postContent")),
         )
 
     async def _normalize_detail(
@@ -435,7 +486,7 @@ class KuroProvider:
                             }
                         )
                 elif content_type == 1:
-                    text = _text_of(entry)
+                    text = _clean_text(_text_of(entry))
                     if text:
                         content.append({"type": "text", "text": text})
         created_ms = detail.get("createTimestamp")
@@ -448,7 +499,7 @@ class KuroProvider:
             provider="kuro",
             post_id=post_id,
             post_url=post_url(post_id),
-            title=detail.get("postTitle"),
+            title=_clean_text(detail.get("postTitle")),
             author=detail.get("userName"),
             created_at=created_at,
             content=content,
@@ -459,6 +510,7 @@ class KuroProvider:
                 "views": detail.get("browseCount"),
             },
             video=video,
+            tags=_topic_names(detail.get("topicList")),
         )
 
     async def _detail_video(self, detail: dict[str, Any]) -> dict[str, Any] | None:
@@ -524,13 +576,61 @@ def _text(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+_HTML_TAG: Final[re.Pattern[str]] = re.compile(r"<[^>]*>")
+
+
+def _clean_text(value: Any) -> str:
+    """去掉搜索高亮 <em> 与其它 HTML 标签、解 HTML 实体（标题 / 正文纯文本）。"""
+
+    if not isinstance(value, str):
+        return ""
+    return unescape(_HTML_TAG.sub("", value)).strip()
+
+
+def _topic_names(raw: Any) -> list[str]:
+    """帖子标签：topicList[].topicName → 契约的 tags[]。"""
+
+    if not isinstance(raw, list):
+        return []
+    return [
+        entry["topicName"]
+        for entry in raw
+        if isinstance(entry, dict) and isinstance(entry.get("topicName"), str)
+    ]
+
+
+def _page_index(cursor: str | None) -> int:
+    """翻页游标（pageIndex，1 起）；非法游标抛 UpstreamError。"""
+
+    if not cursor:
+        return 1
+    try:
+        return max(1, int(cursor))
+    except (TypeError, ValueError) as exc:
+        raise UpstreamError("翻页游标无效") from exc
+
+
+def _has_next(value: Any) -> bool:
+    """上游 hasNext：布尔 / 0-1 / "true"-"false" 都要认。"""
+
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    return str(value or "").strip().lower() not in {"", "0", "false"}
+
+
 def _post_type_of(item: dict[str, Any]) -> int:
-    """上游 postType（0=图文，2=视频）；脏值一律按 0 处理。"""
+    """上游 postType → 契约的 0/2。
+
+    实测：列表与搜索里图文帖是 1（不是 0），视频帖是 2；其余脏值一律按图文处理。
+    """
 
     try:
-        return int(item.get("postType") or 0)
+        value = int(item.get("postType") or 0)
     except (TypeError, ValueError):
         return 0
+    return VIDEO_POST_TYPE if value == VIDEO_POST_TYPE else 0
 
 
 def _int_of(value: Any) -> int | None:
