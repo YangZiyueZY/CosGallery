@@ -1,6 +1,6 @@
 # Cos 画廊 · CosGallery
 
-> 一个**公开、只读、无账号**的 Cos 作品浏览站：聚合 **米游社 / 森空岛 / 库街区 / HoYoLAB / X (Twitter)** 五家社区，覆盖 **8 款游戏 + Cosplay 综合**，浏览器打开就能看、能收藏、能单图下载。
+> 一个**公开、只读、无账号**的 Cos 作品浏览站：聚合 **米游社 / 森空岛 / 库街区 / HoYoLAB / X (Twitter)** 五家社区，覆盖 **9 款游戏 + Cosplay 综合**，浏览器打开就能看、能收藏、能单图下载。
 
 [![API](https://img.shields.io/badge/API-v1-2f6f5e?style=flat-square)](docs/API-CONTRACT.md)
 [![License](https://img.shields.io/badge/license-MIT-2f6f5e?style=flat-square)](LICENSE)
@@ -47,7 +47,7 @@
 
 ### 浏览
 
-- **五源**：米游社（原神 / 崩坏3 / 星穹铁道 / 大别野 / 绝区零）、森空岛（明日方舟 / 终末地）、库街区（鸣潮）、HoYoLAB（原神 / 绝区零 / 星穹铁道）、X（原神 / 绝区零 / 星穹铁道 / 鸣潮 / 终末地 / 异环 / 蔚蓝档案 / 明日方舟 / Cosplay 综合）。
+- **五源**：米游社（原神 / 崩坏3 / 星穹铁道 / 大别野 / 绝区零）、森空岛（明日方舟 / 终末地）、库街区（鸣潮）、HoYoLAB（原神 / 绝区零 / 星穹铁道）、X（原神 / 绝区零 / 星穹铁道 / 鸣潮 / 终末地 / 白银之城 / 异环 / 蔚蓝档案 / 明日方舟 / Cosplay 综合）。
 - **来源按游戏自适应**：热门 / 最新 / 日榜 / 周榜 / 月榜 / 精品 / 搜索 / Cos 话题 / Cos 搜索。每款游戏只显示它真正支持的来源，由 `/api/meta` 决定，前端不硬编码。**五家数据源都支持 `search` 关键词搜索。**
 - **二步筛选（服务端）**：先按「数据源 + 游戏 + 来源」选分类，再添加自定义关键词（全部需出现，AND；可多个、可点标签）。关键词随 `GET /api/feed?keywords=` 传给后端，被拼进上游搜索关键词（如 `cosplay` + `kigurumi` → `cosplay kigurumi`），返回前再校验标题/正文/标签/作者；不预取全部分区，每页仍按原有分页拉取。
 - **米游社视频与标签**：米游社视频帖（`view_type=5`）用 `vod_list` 1080P mp4 播放；帖子标签（`topics`）随 feed/detail 返回。
@@ -76,7 +76,7 @@
 | `skland` | 森空岛 | 明日方舟、终末地 | 游客 token + HMAC 签名 | **无** | `/api/download` 中转 |
 | `kuro` | 库街区 | 鸣潮 | 随机 `devCode` | `*` | 前端直下 |
 | `hoyolab` | HoYoLAB | 原神、绝区零、星穹铁道 | 公开接口（API 国内需代理） | **无** | `/api/download` 中转 |
-| `x` | X (Twitter) | 原神、绝区零、星穹铁道、鸣潮、终末地、异环、蔚蓝档案、明日方舟、Cosplay 综合 | 经 X-Proxy（服务端 X Cookie，cosgallery 不保存） | `*`（X-Proxy 媒体） | 前端直下 |
+| `x` | X (Twitter) | 原神、绝区零、星穹铁道、鸣潮、终末地、白银之城、异环、蔚蓝档案、明日方舟、Cosplay 综合 | 经 X-Proxy（服务端 X Cookie，cosgallery 不保存） | `*`（X-Proxy 媒体） | 前端直下 |
 
 来源统一 id：`hot` / `latest` / `daily` / `weekly` / `monthly` / `curated` / `search` / `topic` / `cos`。**实际支持哪些以 `/api/meta` 为准。** X 的 `hot` = 上游 `Top`、`latest` = 上游 `Latest`；`search` 五家全部支持。
 

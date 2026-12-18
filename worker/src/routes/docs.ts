@@ -361,7 +361,7 @@ const OPENAPI = {
 
 const DOCS_MARKDOWN = `# cosgallery API（Worker）
 
-公开只读画廊 API：米游社（原神 / 崩坏3 / 星穹铁道 / 大别野 / 绝区零）、森空岛（明日方舟 / 终末地）、库街区（鸣潮）、HoYoLAB（原神 / 绝区零 / 星穹铁道）、X (Twitter)（8 款游戏 + Cosplay 综合，经 X-Proxy）。
+公开只读画廊 API：米游社（原神 / 崩坏3 / 星穹铁道 / 大别野 / 绝区零）、森空岛（明日方舟 / 终末地）、库街区（鸣潮）、HoYoLAB（原神 / 绝区零 / 星穹铁道）、X (Twitter)（9 款游戏 + Cosplay 综合，经 X-Proxy）。
 
 - 基地址：当前站点，前缀 \`/api\`
 - 全部接口为 **GET**、只读、无鉴权；防滥用靠限流

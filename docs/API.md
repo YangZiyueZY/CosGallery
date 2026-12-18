@@ -16,7 +16,7 @@
 | 方法 | 全部 **GET**（只读；`OPTIONS` 仅用于 CORS 预检） |
 | 鉴权 | **无**（公开只读站点） |
 | 写入 | **没有任何写接口**（收藏在浏览器 IndexedDB、设置在 localStorage） |
-| 数据源 | 米游社 / 森空岛 / 库街区 / HoYoLAB / X (Twitter) 五家，共 8 款游戏 + Cosplay 综合分区（原神 / 绝区零 / 星穹铁道跨源重叠） |
+| 数据源 | 米游社 / 森空岛 / 库街区 / HoYoLAB / X (Twitter) 五家，共 9 款游戏 + Cosplay 综合分区（原神 / 绝区零 / 星穹铁道跨源重叠） |
 | API 版本 | `1`（响应头 `X-API-Version`） |
 
 **基地址**
@@ -196,7 +196,7 @@ Content-Type: application/json; charset=utf-8
 | `search` | 搜索（必须带 `keyword`） | **全部五家**（米游社 / 森空岛 / 库街区 / HoYoLAB / X） |
 | `topic` | 话题精选（服务端聚合高质量 Cos 话题） | 仅 HoYoLAB 的原神 / 星穹铁道 |
 | `cos` | Cos 关键词搜索（内部固定 `cosplay`，不需要 `keyword`） | 仅 HoYoLAB |
-| X 的 `hot` / `latest` | 上游 `Top` / `Latest` 搜索 | 仅 X（全部 9 个分区） |
+| X 的 `hot` / `latest` | 上游 `Top` / `Latest` 搜索 | 仅 X（全部 10 个分区） |
 
 > 森空岛：`hot` = 上游 `sortType=1`、`latest` = `sortType=2`（2026-12 实测，两条路径均 200 且数据不同）；`pageSize<=10`。
 >
@@ -453,6 +453,7 @@ curl -s http://127.0.0.1:8973/api/meta | python3 -m json.tool | head -40
         ] },
         { "id": "绝区零", "name": "绝区零", "sources": [/* hot / latest */] },
         { "id": "星穹铁道", "name": "星穹铁道", "sources": [/* hot / latest */] },
+        { "id": "白银之城", "name": "白银之城", "aliases": ["Silver Palace", "白銀の城", "실버팰리스"], "sources": [/* hot / latest */] },
         { "id": "cosplay", "name": "Cosplay 综合", "sources": [/* hot / latest */] }
       ]
     }

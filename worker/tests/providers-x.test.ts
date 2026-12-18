@@ -140,13 +140,14 @@ describe("X provider 配置与 meta", () => {
     expect(instance.games).toBe(X_GAMES);
   });
 
-  it("9 个分区顺序固定，cosplay 综合在末尾", () => {
+  it("10 个分区顺序固定，cosplay 综合在末尾", () => {
     expect(X_GAMES.map((item) => item.id)).toEqual([
       "原神",
       "绝区零",
       "星穹铁道",
       "鸣潮",
       "终末地",
+      "白银之城",
       "异环",
       "蔚蓝档案",
       "明日方舟",
@@ -158,12 +159,30 @@ describe("X provider 配置与 meta", () => {
       "星穹铁道",
       "鸣潮",
       "终末地",
+      "白银之城",
       "异环",
       "蔚蓝档案",
       "明日方舟",
       "Cosplay 综合"
     ]);
-    expect(X_GAMES[8]!.id).toBe("cosplay");
+    expect(X_GAMES[9]!.id).toBe("cosplay");
+    // 白银之城位于终末地之后、异环之前。
+    expect(X_GAMES.map((item) => item.id).indexOf("白银之城")).toBe(
+      X_GAMES.map((item) => item.id).indexOf("终末地") + 1
+    );
+    expect(X_GAMES.map((item) => item.id).indexOf("异环")).toBe(
+      X_GAMES.map((item) => item.id).indexOf("白银之城") + 1
+    );
+    expect(game("白银之城").aliases).toEqual([
+      "白银之城",
+      "白银城",
+      "白銀之城",
+      "白銀の城",
+      "silverpalace",
+      "silver palace",
+      "실버팰리스",
+      "シルバーパレス"
+    ]);
   });
 
   it("每个分区都是 [热门, 最新, 搜索] 三个来源，hot 在前（默认）", () => {
@@ -182,6 +201,20 @@ describe("X provider 配置与 meta", () => {
       "GenshinImpact cosplay",
       "原神 コスプレ"
     ]);
+    expect(X_QUERY_POOLS["白银之城"]).toEqual([
+      "#cosplay #白银之城",
+      "cosplay 白银之城",
+      "#cosplay #SilverPalace",
+      "SilverPalace cosplay",
+      "#cosplay #白銀の城",
+      "#cosplay #실버팰리스"
+    ]);
+    expect(Object.keys(X_QUERY_POOLS).indexOf("白银之城")).toBe(
+      Object.keys(X_QUERY_POOLS).indexOf("终末地") + 1
+    );
+    expect(Object.keys(X_QUERY_POOLS).indexOf("异环")).toBe(
+      Object.keys(X_QUERY_POOLS).indexOf("白银之城") + 1
+    );
     expect(X_QUERY_POOLS["cosplay"]).toEqual(["cosplay", "#cosplay", "cos", "#cos #cosplay", "#cosplay cos"]);
     for (const item of X_GAMES) {
       expect(X_QUERY_POOLS[item.id]!.length).toBeGreaterThan(0);
@@ -275,6 +308,16 @@ describe("hasCos 与分区别名过滤", () => {
     expect(acceptsTweet("Genshin Impact cosplay", "原神")).toBe(true);
     expect(acceptsTweet("Wuthering Waves cosplay", "鸣潮")).toBe(true);
     expect(acceptsTweet("neverness-to-everness cosplay", "异环")).toBe(true);
+    expect(acceptsTweet("#cosplay #白银之城", "白银之城")).toBe(true);
+    expect(acceptsTweet("#cosplay #白银城", "白银之城")).toBe(true);
+    expect(acceptsTweet("#cosplay #白銀之城", "白银之城")).toBe(true);
+    expect(acceptsTweet("#cosplay #白銀の城", "白银之城")).toBe(true);
+    expect(acceptsTweet("#cosplay #SilverPalace", "白银之城")).toBe(true);
+    expect(acceptsTweet("Silver Palace cosplay", "白银之城")).toBe(true);
+    expect(acceptsTweet("#cosplay #실버팰리스", "白银之城")).toBe(true);
+    expect(acceptsTweet("#cosplay #シルバーパレス", "白银之城")).toBe(true);
+    expect(acceptsTweet("cosplay #白银之城", "异环")).toBe(false);
+    expect(acceptsTweet("cosplay #SilverPalace", "原神")).toBe(false);
     expect(acceptsTweet("#ブルアカ cosplay", "蔚蓝档案")).toBe(true);
     expect(acceptsTweet("#崩坏星穹铁道 cosplay", "星穹铁道")).toBe(true);
     expect(acceptsTweet("cosplay 原神", "绝区零")).toBe(false);
@@ -286,6 +329,7 @@ describe("hasCos 与分区别名过滤", () => {
     expect(acceptsTweet("cosplay #NTE", "异环")).toBe(true);
     expect(acceptsTweet("cosplay zzzzz", "绝区零")).toBe(false);
     expect(acceptsTweet("cosplay #ZZZ", "绝区零")).toBe(true);
+    expect(acceptsTweet("cosplay asilverpalace", "白银之城")).toBe(false);
   });
 
   it("cosplay 综合：排除任何一款游戏别名，其他游戏照收", () => {
@@ -295,6 +339,11 @@ describe("hasCos 与分区别名过滤", () => {
     expect(acceptsTweet("cosplay #Arknights", "cosplay")).toBe(false);
     expect(acceptsTweet("cosplay #ブルアカ", "cosplay")).toBe(false);
     expect(acceptsTweet("cosplay #WutheringWaves", "cosplay")).toBe(false);
+    expect(acceptsTweet("cosplay #白银之城", "cosplay")).toBe(false);
+    expect(acceptsTweet("cosplay #SilverPalace", "cosplay")).toBe(false);
+    expect(acceptsTweet("cosplay #白銀の城", "cosplay")).toBe(false);
+    expect(acceptsTweet("cosplay #실버팰리스", "cosplay")).toBe(false);
+    expect(acceptsTweet("cosplay #シルバーパレス", "cosplay")).toBe(false);
     expect(acceptsTweet("cosplay #Fate", "cosplay")).toBe(true);
   });
 });
@@ -316,13 +365,41 @@ describe("XProvider.fetchFeed 过滤", () => {
     expect(page.posts.map((post) => post.post_id)).toEqual([0, 1, 2, 3, 4, 5, 6, 7].map(tweetId));
   });
 
-  it("cosplay 综合分区排除 8 款游戏的帖子", async () => {
+  it("白银之城：含该分区标签的 Cos 帖归入该分区，非 Cos 帖与其他游戏帖被过滤", async () => {
+    const list = [
+      tweet(0, { text: "白银之城 cosplay 出图" }),
+      tweet(1, { text: "cosplay #SilverPalace" }),
+      tweet(2, { text: "cosplay #白銀の城" }),
+      tweet(3, { text: "cosplay #白銀之城" }),
+      tweet(4, { text: "cosplay #실버팰리스" }),
+      tweet(5, { text: "cosplay #シルバーパレス" }),
+      tweet(6, { text: "Silver Palace cosplay" }),
+      tweet(7, { text: "白银城 cos" }),
+      tweet(10, { text: "白银之城 新情报" }),
+      tweet(11, { text: "cosplay #原神" }),
+      tweet(12, { text: "白银之城 cosplay", sensitive: true }),
+      tweet(13, { text: "白银之城 cosplay", media: [] })
+    ];
+    const { calls, ctx } = feedContext(list, "CURSOR1");
+    const page = await provider().fetchFeed(ctx, query(game("白银之城")));
+
+    expect(calls).toHaveLength(1);
+    expect(new URL(calls[0]!.url).searchParams.get("q")).toBe("#cosplay #白银之城");
+    expect(page.posts.map((post) => post.post_id)).toEqual([0, 1, 2, 3, 4, 5, 6, 7].map(tweetId));
+  });
+
+  it("cosplay 综合分区排除 9 款游戏的帖子", async () => {
     const list: Record<string, unknown>[] = [];
     for (let index = 0; index < 8; index += 1) {
       list.push(tweet(index, { text: "cosplay 随手拍 " + String(index) }));
     }
     list.push(tweet(30, { text: "cosplay #原神" }));
     list.push(tweet(31, { text: "cosplay #明日方舟" }));
+    list.push(tweet(32, { text: "cosplay #白银之城" }));
+    list.push(tweet(33, { text: "cosplay #SilverPalace" }));
+    list.push(tweet(34, { text: "cosplay #白銀の城" }));
+    list.push(tweet(35, { text: "cosplay #실버팰리스" }));
+    list.push(tweet(36, { text: "cosplay #シルバーパレス" }));
 
     const { ctx } = feedContext(list, "CURSOR2");
     const page = await provider().fetchFeed(ctx, query(game("cosplay")));
@@ -661,12 +738,16 @@ describe("XProvider.fetchFeed search（关键词搜索）", () => {
     expect(page.posts.map((post) => post.post_id)).toEqual([tweetId(0), tweetId(1)]);
   });
 
-  it("search：cosplay 综合分区仍排除 8 款游戏的帖子", async () => {
+  it("search：cosplay 综合分区仍排除 9 款游戏的帖子", async () => {
     const list = [
       tweet(0, { text: "cosplay 随手拍" }),
       tweet(1, { text: "cosplay #原神" }),
       tweet(2, { text: "cosplay #明日方舟" }),
-      tweet(3, { text: "cosplay #Fate" })
+      tweet(3, { text: "cosplay #Fate" }),
+      tweet(4, { text: "cosplay #白银之城" }),
+      tweet(5, { text: "cosplay #SilverPalace" }),
+      tweet(6, { text: "cosplay #白銀の城" }),
+      tweet(7, { text: "cosplay #실버팰리스" })
     ];
     const { ctx, calls } = feedContext(list, "C1");
     const page = await provider().fetchFeed(ctx, query(game("cosplay"), "search", { keyword: "胡桃" }));

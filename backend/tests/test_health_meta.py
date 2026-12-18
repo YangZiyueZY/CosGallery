@@ -43,6 +43,7 @@ async def test_meta_shape(api):
         "星穹铁道",
         "鸣潮",
         "终末地",
+        "白银之城",
         "异环",
         "蔚蓝档案",
         "明日方舟",
@@ -70,7 +71,7 @@ async def test_meta_shape(api):
     x_sources = providers["x"]["games"][-1]["sources"]
     assert [source["id"] for source in x_sources] == ["hot", "latest", "search"]
     assert [source["label"] for source in x_sources] == ["热门", "最新", "搜索"]
-    # 9 个分区（8 个游戏 + cosplay 综合）都开放搜索
+    # 10 个分区（9 个游戏 + cosplay 综合）都开放搜索
     assert all(
         "search" in [source["id"] for source in game["sources"]]
         for game in providers["x"]["games"]

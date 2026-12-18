@@ -37,7 +37,7 @@
 | `skland` | 森空岛 | `明日方舟` `终末地` | 游客 token + HMAC 签名，`pageSize<=10` |
 | `kuro` | 库街区 | `鸣潮` | 随机 devCode，无需登录 |
 | `hoyolab` | HoYoLAB | `原神` `绝区零` `星穹铁道` | 公开社区接口；**API 国内需代理**（`COS_HOYOLAB_PROXY`），图片 CDN 可直连 |
-| `x` | X (Twitter) | `原神` `绝区零` `星穹铁道` `鸣潮` `终末地` `异环` `蔚蓝档案` `明日方舟` `cosplay` | 经 **X-Proxy** 只读代理（`COS_X_PROXY_BASE` / Worker `X_PROXY_BASE`）；搜索需 X-Proxy 侧 Cookie，cosgallery 不保存账号 |
+| `x` | X (Twitter) | `原神` `绝区零` `星穹铁道` `鸣潮` `终末地` `白银之城` `异环` `蔚蓝档案` `明日方舟` `cosplay` | 经 **X-Proxy** 只读代理（`COS_X_PROXY_BASE` / Worker `X_PROXY_BASE`）；搜索需 X-Proxy 侧 Cookie，cosgallery 不保存账号 |
 
 ### source（榜单/排序）统一 id
 `hot`（热门/推荐）· `latest`（最新）· `daily` `weekly` `monthly`（米游社榜单）· `curated`（精品）· `search`（搜索，需 `keyword`；**五家 provider 均支持**）· `topic`（话题精选，HoYoLAB）· `cos`（Cos 关键词搜索，HoYoLAB）· X 的 `hot` = 上游 `Top`、`latest` = 上游 `Latest`

@@ -3,7 +3,7 @@
 cosgallery 的公开只读 API（Cloudflare Workers + Hono + D1 + Cache API）。
 接口形状以 [`docs/API-CONTRACT.md`](../docs/API-CONTRACT.md) 为唯一真源，本目录是其 TS 端口。
 
-- 五源全接：`miyoushe`（原神 / 崩坏3 / 星穹铁道 / 大别野 / 绝区零）、`skland`（明日方舟 / 终末地）、`kuro`（鸣潮）、`hoyolab`（原神 / 绝区零 / 星穹铁道）、`x`（8 游戏 + Cosplay 综合，经 X-Proxy）
+- 五源全接：`miyoushe`（原神 / 崩坏3 / 星穹铁道 / 大别野 / 绝区零）、`skland`（明日方舟 / 终末地）、`kuro`（鸣潮）、`hoyolab`（原神 / 绝区零 / 星穹铁道）、`x`（9 游戏 + Cosplay 综合，经 X-Proxy）
 - 全部 GET、只读、无鉴权；防滥用靠限流 + 缓存
 - 服务端只缓存 JSON（帖子元数据 + 图片直链），**不缓存图片字节**
 

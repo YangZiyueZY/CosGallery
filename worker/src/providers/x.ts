@@ -83,18 +83,20 @@ const GAME_TERMS: Record<string, readonly string[]> = {
   星穹铁道: ["星穹铁道", "星穹鐵道", "崩坏星穹铁道", "崩壞星穹鐵道", "星铁", "星鐵", "honkaistarrail", "honkaistairail", "starrail", "hsr", "スターレイル"],
   鸣潮: ["鸣潮", "鳴潮", "wutheringwaves", "wuwa"],
   终末地: ["终末地", "終末地", "endfield", "arknightsendfield", "エンドフィールド"],
+  白银之城: ["白银之城", "白银城", "白銀之城", "白銀の城", "silverpalace", "silver palace", "실버팰리스", "シルバーパレス"],
   异环: ["异环", "異環", "neverness to everness", "neverness-to-everness", "nte"],
   蔚蓝档案: ["蔚蓝档案", "蔚藍檔案", "碧蓝档案", "碧藍檔案", "bluearchive", "ブルアカ", "ブルーアーカイブ"],
   明日方舟: ["明日方舟", "arknights", "アークナイツ"]
 };
 
-/** 8 个游戏分区（cosplay 综合不在其中，用于综合分区的排除判定）。 */
+/** 9 个游戏分区（cosplay 综合不在其中，用于综合分区的排除判定）。 */
 const GAME_IDS: readonly string[] = [
   "原神",
   "绝区零",
   "星穹铁道",
   "鸣潮",
   "终末地",
+  "白银之城",
   "异环",
   "蔚蓝档案",
   "明日方舟"
@@ -107,19 +109,21 @@ export const X_QUERY_POOLS: Record<string, readonly string[]> = {
   星穹铁道: ["#cosplay #星穹铁道", "cosplay 星穹铁道", "#cosplay #HonkaiStarRail", "HonkaiStarRail cosplay", "スターレイル コスプレ"],
   鸣潮: ["#cosplay #鸣潮", "cosplay 鸣潮", "#cosplay #WutheringWaves", "WutheringWaves cosplay", "鳴潮 コスプレ"],
   终末地: ["#cosplay #终末地", "cosplay 终末地", "#cosplay #ArknightsEndfield", "Endfield cosplay", "エンドフィールド コスプレ"],
+  白银之城: ["#cosplay #白银之城", "cosplay 白银之城", "#cosplay #SilverPalace", "SilverPalace cosplay", "#cosplay #白銀の城", "#cosplay #실버팰리스"],
   异环: ["#cosplay #异环", "cosplay 异环", "#cosplay #NTE", "NTE cosplay"],
   蔚蓝档案: ["#cosplay #蔚蓝档案", "cosplay 蔚蓝档案", "#cosplay #BlueArchive", "BlueArchive cosplay", "ブルアカ コスプレ"],
   明日方舟: ["#cosplay #明日方舟", "cosplay 明日方舟", "#cosplay #Arknights", "Arknights cosplay", "アークナイツ コスプレ"],
   cosplay: ["cosplay", "#cosplay", "cos", "#cos #cosplay", "#cosplay cos"]
 };
 
-/** 9 个分区（顺序固定，meta 与后端一致）。 */
+/** 10 个分区（顺序固定，meta 与后端一致）。 */
 const GAME_DEFS: ReadonlyArray<readonly [id: string, name: string]> = [
   ["原神", "原神"],
   ["绝区零", "绝区零"],
   ["星穹铁道", "星穹铁道"],
   ["鸣潮", "鸣潮"],
   ["终末地", "终末地"],
+  ["白银之城", "白银之城"],
   ["异环", "异环"],
   ["蔚蓝档案", "蔚蓝档案"],
   ["明日方舟", "明日方舟"],
@@ -591,7 +595,7 @@ export function hasCosText(raw: string): boolean {
 }
 
 /**
- * 搜索词补全：缺 cos 词补 " cosplay"；8 个游戏分区缺该游戏任一别名时末尾补 " {gameId}"；
+ * 搜索词补全：缺 cos 词补 " cosplay"；9 个游戏分区缺该游戏任一别名时末尾补 " {gameId}"；
  * cosplay 综合分区不补游戏名。
  */
 export function buildXSearchQuery(gameId: string, keyword: string): string {

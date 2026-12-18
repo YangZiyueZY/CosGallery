@@ -329,7 +329,7 @@ describe("/api/meta", () => {
     expect(meta.providers[3]!.games[1]!.sources.map((source) => source.id)).toEqual(["cos", "search"]);
     expect(meta.providers[3]!.games[2]!.sources.map((source) => source.id)).toEqual(["topic", "cos", "search"]);
 
-    // X（Twitter）：9 个分区（8 款游戏 + cosplay 综合），每个分区固定 [热门, 最新, 搜索]
+    // X（Twitter）：10 个分区（9 款游戏 + cosplay 综合），每个分区固定 [热门, 最新, 搜索]
     expect(meta.providers[4]!.id).toBe("x");
     expect(meta.providers[4]!.name).toBe("X (Twitter)");
     expect(meta.providers[4]!.games.map((game) => game.id)).toEqual([
@@ -338,6 +338,7 @@ describe("/api/meta", () => {
       "星穹铁道",
       "鸣潮",
       "终末地",
+      "白银之城",
       "异环",
       "蔚蓝档案",
       "明日方舟",

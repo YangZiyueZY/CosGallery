@@ -15,7 +15,7 @@
 过滤规则：
 - hasCos：正文含 cosplay / cosplayer / cos（拉丁词边界）/ コスプレ / コスプレイヤー；
 - 游戏分区：hasCos 且命中该分区任一别名/话题；
-- cosplay 综合：hasCos 且不含 8 个游戏的任一别名/话题（其他游戏允许）；
+- cosplay 综合：hasCos 且不含 9 个游戏的任一别名/话题（其他游戏允许）；
 - 跳过 sensitive=true、没有可用媒体的纯文字帖、重复 id。
 
 翻页游标（对外不透明）：`"{queryPoolIndex}|{X cursor}"`，如 `"0|DAAD..."`；
@@ -79,17 +79,18 @@ COS_QUERY_TERM: Final[str] = "cosplay"
 #: 正文 hashtag（#cosplay / #原神 / #コスプレ …）
 _HASHTAG: Final[re.Pattern[str]] = re.compile(r"#(\w+)")
 
-#: 综合分区（固定排在 8 个游戏之后）
+#: 综合分区（固定排在 9 个游戏之后）
 COSPLAY_ID: Final[str] = "cosplay"
 COSPLAY_NAME: Final[str] = "Cosplay 综合"
 
-#: 8 个游戏分区的固定顺序（/api/meta 与前端筛选行的唯一来源）
+#: 9 个游戏分区的固定顺序（/api/meta 与前端筛选行的唯一来源）
 GAME_ORDER: Final[tuple[str, ...]] = (
     "原神",
     "绝区零",
     "星穹铁道",
     "鸣潮",
     "终末地",
+    "白银之城",
     "异环",
     "蔚蓝档案",
     "明日方舟",
@@ -124,6 +125,16 @@ GAME_ALIASES: Final[dict[str, tuple[str, ...]]] = {
     ),
     "鸣潮": ("鸣潮", "鳴潮", "wutheringwaves", "wuwa"),
     "终末地": ("终末地", "終末地", "endfield", "arknightsendfield", "エンドフィールド"),
+    "白银之城": (
+        "白银之城",
+        "白银城",
+        "白銀之城",
+        "白銀の城",
+        "silverpalace",
+        "silver palace",
+        "실버팰리스",
+        "シルバーパレス",
+    ),
     "异环": ("异环", "異環", "neverness to everness", "neverness-to-everness", "nte"),
     "蔚蓝档案": ("蔚蓝档案", "蔚藍檔案", "碧蓝档案", "碧藍檔案", "bluearchive", "ブルアカ", "ブルーアーカイブ"),
     "明日方舟": ("明日方舟", "arknights", "アークナイツ"),
@@ -166,6 +177,14 @@ QUERY_POOLS: Final[dict[str, tuple[str, ...]]] = {
         "#cosplay #ArknightsEndfield",
         "Endfield cosplay",
         "エンドフィールド コスプレ",
+    ),
+    "白银之城": (
+        "#cosplay #白银之城",
+        "cosplay 白银之城",
+        "#cosplay #SilverPalace",
+        "SilverPalace cosplay",
+        "#cosplay #白銀の城",
+        "#cosplay #실버팰리스",
     ),
     "异环": (
         "#cosplay #异环",

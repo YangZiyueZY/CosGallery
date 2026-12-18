@@ -901,6 +901,8 @@ X_WUWA_TWEET_ID = "2124455279358248401"
 X_BA_TWEET_ID = "2124455279358248501"
 X_OTHER_GAME_TWEET_ID = "2124455279358248601"
 X_TAG_COS_TWEET_ID = "2124455279358248701"
+X_SILVER_COS_TWEET_ID = "2124455279358248801"
+X_SILVER_NO_COS_TWEET_ID = "2124455279358248901"
 X_MISSING_TWEET_ID = "2124455279358249999"
 
 
@@ -1065,6 +1067,16 @@ def x_search_tweets() -> list[dict[str, Any]]:
                 tweet_id=X_TAG_COS_TWEET_ID,
                 text="#cos #コスプレ 今日のコーデ",
                 media=[x_photo_media("tag", 0)],
+            ),
+            x_tweet(
+                tweet_id=X_SILVER_COS_TWEET_ID,
+                text="白银之城 cosplay SilverPalace シルバーパレス",
+                media=[x_photo_media("silver", 0)],
+            ),
+            x_tweet(
+                tweet_id=X_SILVER_NO_COS_TWEET_ID,
+                text="白银之城 新角色 PV",
+                media=[x_photo_media("silver-nocos", 0)],
             ),
             dict(tweets[0]),  # 同一次响应里的重复 id
         ]

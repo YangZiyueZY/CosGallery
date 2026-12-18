@@ -1,6 +1,6 @@
 # 架构说明（cosgallery）
 
-> 目标：一个**公开、只读、无账号**的 Cos 作品浏览站，聚合米游社 / 森空岛 / 库街区 / HoYoLAB / X (Twitter) 五家社区，覆盖 8 款游戏 + Cosplay 综合。
+> 目标：一个**公开、只读、无账号**的 Cos 作品浏览站，聚合米游社 / 森空岛 / 库街区 / HoYoLAB / X (Twitter) 五家社区，覆盖 9 款游戏 + Cosplay 综合。
 > 本文说明**为什么这样拆**、**数据怎么流**、**哪些不变量不能破**。接口字段以 [API-CONTRACT.md](./API-CONTRACT.md) 为准。
 
 ---
@@ -173,10 +173,10 @@ export interface Provider {
 | 认证 | 无 | 游客 token（`/web/v1/auth/refresh`）+ `sign` 头 | 随机 `devCode`（驼峰）+ `distinct_id`、`source: h5`、`version: 4.0.0` | 公开接口；**API 国内需代理**（`COS_HOYOLAB_PROXY`） | 经 X-Proxy；搜索 Cookie 在其 Worker secret（cosgallery 不保存） |
 | 签名 | 无 | `md5(hmac_sha256(token, path+query+ts+json))` | 无 | 无 | X-Proxy 内部处理 |
 | 分页 | 页码 `page` | `pageToken`（`pageSize` 上限 10） | `pageIndex` + `hasNext` | 搜索 `page_num` + `next_offset`；话题 `last_id` | `查询序号|上游 cursor`（cursor 约 428 字符） |
-| 榜单 | hot/latest/daily/weekly/monthly + curated（原神/星穹铁道不支持）/ search | hot（`sortType=1`）/ latest（`sortType=2`） | hot（searchType=1）/ latest（searchType=3） | topic（话题聚合）/ cos（固定关键词 cosplay）/ search | hot=Top / latest=Latest；9 个 Cos 分区，多近义 query 轮换 |
+| 榜单 | hot/latest/daily/weekly/monthly + curated（原神/星穹铁道不支持）/ search | hot（`sortType=1`）/ latest（`sortType=2`） | hot（searchType=1）/ latest（searchType=3） | topic（话题聚合）/ cos（固定关键词 cosplay）/ search | hot=Top / latest=Latest；10 个 Cos 分区，多近义 query 轮换 |
 | 图片字段 | `image_list[].url` | `item.imageList[].url` | `postList[].imgContent[].url` | `image_list[].url` | X-Proxy `media[].src/poster` → 绝对 URL |
 | 图片 CORS | `ACAO: *` | **无** | `ACAO: *` | **无** | X-Proxy `/media/*` `ACAO: *` |
-| 游戏 | 原神/崩坏3/星穹铁道/大别野/绝区零 | 明日方舟(gameId=1,cateId=32) / 终末地(3,33) | 鸣潮(gameId=3, forumId=17, Cos topicId=90) | 原神(gameId=2) / 星穹铁道(6) / 绝区零(8) | 原神/绝区零/星穹铁道/鸣潮/终末地/异环/蔚蓝档案/明日方舟/Cosplay 综合 |
+| 游戏 | 原神/崩坏3/星穹铁道/大别野/绝区零 | 明日方舟(gameId=1,cateId=32) / 终末地(3,33) | 鸣潮(gameId=3, forumId=17, Cos topicId=90) | 原神(gameId=2) / 星穹铁道(6) / 绝区零(8) | 原神/绝区零/星穹铁道/鸣潮/终末地/白银之城/异环/蔚蓝档案/明日方舟/Cosplay 综合 |
 
 ### 4.3 森空岛签名（唯一有状态的部分）
 

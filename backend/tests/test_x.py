@@ -20,6 +20,8 @@ from conftest import (
     X_PROXY_BASE,
     X_PROXY_HOST,
     X_SENSITIVE_TWEET_ID,
+    X_SILVER_COS_TWEET_ID,
+    X_SILVER_NO_COS_TWEET_ID,
     X_TAG_COS_TWEET_ID,
     X_VIDEO_TWEET_ID,
     X_WUWA_TWEET_ID,
@@ -78,7 +80,7 @@ def game_of(provider, name: str):
 
 
 # ---------------------------------------------------------------------------
-# meta：9 个分区 / 固定来源顺序
+# meta：10 个分区 / 固定来源顺序
 # ---------------------------------------------------------------------------
 def test_meta_games_sources_and_cosplay(providers):
     provider = providers()
@@ -93,6 +95,7 @@ def test_meta_games_sources_and_cosplay(providers):
         "星穹铁道",
         "鸣潮",
         "终末地",
+        "白银之城",
         "异环",
         "蔚蓝档案",
         "明日方舟",
@@ -112,6 +115,20 @@ def test_meta_games_sources_and_cosplay(providers):
     assert meta.game("Genshin").id == "原神"
     assert meta.game("星铁").id == "星穹铁道"
     assert meta.game("ZZZ").id == "绝区零"
+    # 白银之城插在终末地之后、异环之前；各语言/写法别名都能解析到同一分区
+    assert GAME_ORDER.index("白银之城") == GAME_ORDER.index("终末地") + 1
+    assert GAME_ORDER.index("异环") == GAME_ORDER.index("白银之城") + 1
+    for alias in (
+        "白银之城",
+        "白银城",
+        "白銀之城",
+        "白銀の城",
+        "SilverPalace",
+        "silver palace",
+        "실버팰리스",
+        "シルバーパレス",
+    ):
+        assert meta.game(alias).id == "白银之城"
     assert meta.game(None).id == "原神"  # 省略 game -> 第一个分区
 
 
@@ -173,6 +190,27 @@ async def test_every_partition_has_query_pool_and_aliases():
         "ブルアカ",
         "ブルーアーカイブ",
     )
+    assert GAME_ALIASES["白银之城"] == (
+        "白银之城",
+        "白银城",
+        "白銀之城",
+        "白銀の城",
+        "silverpalace",
+        "silver palace",
+        "실버팰리스",
+        "シルバーパレス",
+    )
+    assert QUERY_POOLS["白银之城"] == (
+        "#cosplay #白银之城",
+        "cosplay 白银之城",
+        "#cosplay #SilverPalace",
+        "SilverPalace cosplay",
+        "#cosplay #白銀の城",
+        "#cosplay #실버팰리스",
+    )
+    assert len(GAME_ORDER) == 9
+    assert len(GAME_ALIASES) == 9
+    assert len(QUERY_POOLS) == 10
 
 
 # ---------------------------------------------------------------------------
@@ -196,6 +234,9 @@ def test_search_source_in_every_partition(providers):
         ("原神", "Genshin 胡桃 cos", "Genshin 胡桃 cos"),
         ("原神", "原神 胡桃 cosplay", "原神 胡桃 cosplay"),
         ("鸣潮", "长离", "长离 cosplay 鸣潮"),
+        ("白银之城", "胡桃", "胡桃 cosplay 白银之城"),
+        ("白银之城", "SilverPalace 胡桃", "SilverPalace 胡桃 cosplay"),
+        ("白银之城", "실버팰리스 胡桃 cos", "실버팰리스 胡桃 cos"),
         # cosplay 综合分区不追加游戏名
         (COSPLAY_ID, "原神摄影", "原神摄影 cosplay"),
         (COSPLAY_ID, "cos 摄影", "cos 摄影"),
@@ -330,6 +371,8 @@ async def test_feed_filters_and_maps_posts(providers, fake_upstream):
         X_NO_COS_TWEET_ID,  # 与 cos 无关
         X_WUWA_TWEET_ID,  # 鸣潮
         X_BA_TWEET_ID,  # 蔚蓝档案
+        X_SILVER_COS_TWEET_ID,  # 白银之城
+        X_SILVER_NO_COS_TWEET_ID,  # 白银之城但没有 cos
         X_OTHER_GAME_TWEET_ID,  # 其他游戏
         X_TAG_COS_TWEET_ID,  # cos 但没有原神别名
     ):
@@ -373,15 +416,65 @@ async def test_feed_other_game_partitions(providers, fake_upstream):
     assert [post["post_id"] for post in blue.posts] == [X_BA_TWEET_ID]
 
 
+async def test_feed_silver_palace_partition_and_cos_exclusion(providers, fake_upstream):
+    """白银之城 Cos 帖归入白银之城分区；无 cos 帖被过滤；Cosplay 综合排除白银之城。"""
+
+    aliases = (
+        "白银之城",
+        "白银城",
+        "白銀之城",
+        "白銀の城",
+        "SilverPalace",
+        "silver palace",
+        "실버팰리스",
+        "シルバーパレス",
+    )
+    tweets = [
+        x_tweet(
+            tweet_id=f"21244552793582495{i:02d}",
+            text=f"{alias} cosplay 作品 {i}",
+            media=[x_photo_media(f"silver{i}", 0)],
+        )
+        for i, alias in enumerate(aliases)
+    ]
+    tweets.append(
+        x_tweet(
+            tweet_id="2124455279358249599",
+            text="白银之城 新角色 PV SilverPalace",
+            media=[x_photo_media("silver-nocos", 0)],
+        )
+    )
+    fake_upstream.x_search = tweets
+    provider = providers()
+
+    silver = await provider.feed(game_of(provider, "白银之城"), "hot")
+    assert [post["post_id"] for post in silver.posts] == [
+        f"21244552793582495{i:02d}" for i in range(len(aliases))
+    ]
+    assert "2124455279358249599" not in [post["post_id"] for post in silver.posts]
+    assert len(fake_upstream.x_requests) == 1  # 8 条 >= MIN_PAGE_POSTS
+    assert fake_upstream.x_requests[0].url.params["q"] == QUERY_POOLS["白银之城"][0]
+    assert fake_upstream.x_requests[0].url.params["f"] == "top"
+    assert silver.next_cursor == "1|"
+
+    # Cosplay 综合分区：所有命中白银之城的 cos 帖与无 cos 帖都被排除
+    cosplay = await provider.feed(game_of(provider, COSPLAY_ID), "hot")
+    assert cosplay.posts == []
+    assert len(fake_upstream.x_requests) == 1 + MAX_REQUESTS_PER_FEED
+    assert cosplay.next_cursor == "3|"
+
+
 async def test_cosplay_partition_excludes_known_games(providers, fake_upstream):
     provider = providers()
     page = await provider.feed(game_of(provider, "cosplay"), "hot")
 
-    # 只收「其他游戏」与「纯 #cos」的 cos 帖；8 个游戏的帖子全部排除
+    # 只收「其他游戏」与「纯 #cos」的 cos 帖；9 个游戏（含白银之城）的帖子全部排除
     assert [post["post_id"] for post in page.posts] == [
         X_OTHER_GAME_TWEET_ID,
         X_TAG_COS_TWEET_ID,
     ]
+    assert X_SILVER_COS_TWEET_ID not in [post["post_id"] for post in page.posts]
+    assert X_SILVER_NO_COS_TWEET_ID not in [post["post_id"] for post in page.posts]
     assert page.posts[0]["title"] == "碧蓝航线 cosplay 企业"
     # 2 条 < 8：继续同 query 下一页 / 切下一个 query，最多 3 次请求
     assert len(fake_upstream.x_requests) == MAX_REQUESTS_PER_FEED
@@ -800,6 +893,16 @@ def test_has_cos(text, expected):
         ("ブルアカ cosplay", "ブルアカ", True),
         ("スターレイル コスプレ", "スターレイル", True),
         ("Genshin Impact", "genshinimpact", True),  # 去分隔符形式互相匹配
+        ("SilverPalace cosplay", "silverpalace", True),
+        ("silver palace cosplay", "silver palace", True),
+        ("silver-palace cosplay", "silverpalace", True),
+        ("Silver Palace cosplay", "silverpalace", True),  # 去分隔符形式互相匹配
+        ("실버팰리스 cosplay", "실버팰리스", True),
+        ("シルバーパレス cosplay", "シルバーパレス", True),
+        ("白銀の城 cosplay", "白銀の城", True),
+        ("白銀之城 cosplay", "白銀之城", True),
+        ("白银城 cosplay", "白银城", True),
+        ("silverpale cosplay", "silverpalace", False),
     ],
 )
 def test_matches_alias(text, alias, expected):
