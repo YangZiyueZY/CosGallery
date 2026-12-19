@@ -66,7 +66,7 @@ class Settings(BaseModel):
     # ---- 缓存 TTL（秒，契约 §5）----------------------------------------
     feed_ttl: int = Field(default=600, ge=0)
     post_ttl: int = Field(default=1800, ge=0)
-    meta_ttl: int = Field(default=86400, ge=0)
+    meta_ttl: int = Field(default=600, ge=0)
     #: SWR 宽限（秒）：过期不超过该值时先返回旧值并后台刷新
     cache_stale_grace: int = Field(default=3600, ge=0)
 

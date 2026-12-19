@@ -35,7 +35,7 @@ API_VERSION = "1"
 # 缓存 TTL（秒），见 docs/API-CONTRACT.md 第 5 节
 FEED_TTL = "600"
 POST_TTL = "1800"
-META_TTL = "86400"
+META_TTL = "600"
 
 # CORS 白名单：除了本站前端，还要放行个人博客 ZZZBlog 的各个部署域名，
 # 否则博客里的「Cos 画廊」页签直接 fetch /api/* 会被浏览器按跨域拦掉。

@@ -1437,7 +1437,7 @@ BASE_SETTINGS: dict[str, Any] = {
     "concurrency": 4,
     "feed_ttl": 600,
     "post_ttl": 1800,
-    "meta_ttl": 86400,
+    "meta_ttl": 600,
     # 测试默认给足配额，避免用例之间互相触发限流
     "rate_limit_capacity": 10000,
     "rate_limit_refill_per_sec": 10000.0,

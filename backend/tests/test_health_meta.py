@@ -78,6 +78,42 @@ async def test_meta_shape(api):
     )
 
 
+def test_meta_default_ttl_is_600_seconds():
+    from cosgallery.config import Settings
+
+    assert Settings().meta_ttl == 600
+
+
+async def test_meta_cache_invalidates_when_catalog_changes(api, monkeypatch):
+    first = await api.client.get("/api/meta")
+    assert first.headers["X-Cache"] == "MISS"
+    second = await api.client.get("/api/meta")
+    assert second.headers["X-Cache"] == "HIT"
+
+    original = api.ctx.meta_payload
+
+    def changed_payload():
+        payload = original()
+        payload["providers"][-1]["games"].append(
+            {
+                "id": "测试新分区",
+                "name": "测试新分区",
+                "aliases": ["test-zone"],
+                "sources": [{"id": "hot", "label": "热门"}],
+            }
+        )
+        return payload
+
+    monkeypatch.setattr(api.ctx, "meta_payload", changed_payload)
+    third = await api.client.get("/api/meta")
+    assert third.headers["X-Cache"] == "MISS"
+    x_games = [game["id"] for game in third.json()["providers"][-1]["games"]]
+    assert "测试新分区" in x_games
+    fourth = await api.client.get("/api/meta")
+    assert fourth.headers["X-Cache"] == "HIT"
+    assert [game["id"] for game in fourth.json()["providers"][-1]["games"]] == x_games
+
+
 async def test_standard_headers(api):
     response = await api.client.get("/api/health", headers={"X-Request-ID": "abc123"})
     assert response.headers["X-Request-ID"] == "abc123"

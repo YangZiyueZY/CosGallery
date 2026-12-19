@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from collections.abc import AsyncIterator
@@ -255,11 +256,23 @@ class AppContext:
         }
 
     async def meta(self, *, refresh: bool = False) -> CacheResult:
-        # 缓存键带上 provider 列表：新增/下线数据源时自动失效，不会被旧的 meta 缓存挡住
-        key = sha256_key("meta", API_VERSION, ",".join(self.provider_ids))
+        # 缓存键带上 API 版本、provider 列表与游戏目录指纹：新增/下线数据源或
+        # 游戏/别名/来源变化时自动失效，不会被旧的 meta 缓存挡住。
+        payload = self.meta_payload()
+        catalog_fingerprint = sha256_key(
+            json.dumps(
+                payload["providers"],
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+        )
+        key = sha256_key(
+            "meta", API_VERSION, ",".join(self.provider_ids), catalog_fingerprint
+        )
         return await self.cache.get_or_load(
             key,
-            lambda: _as_awaitable(self.meta_payload()),
+            lambda: _as_awaitable(payload),
             ttl=self.settings.meta_ttl,
             refresh=refresh,
         )

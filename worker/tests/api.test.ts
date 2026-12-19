@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app";
 import type { AppDeps } from "../src/services";
-import { sharedHealth } from "../src/services";
+import { buildServices, sharedHealth } from "../src/services";
 import { MemoryCache } from "../src/lib/cache";
 import { TokenBucketLimiter } from "../src/lib/ratelimit";
 import { MemoryStringCache } from "../src/lib/stringcache";
@@ -19,7 +19,7 @@ const ENV: Env = {
   CORS_ORIGINS: "*",
   FEED_TTL: "600",
   POST_TTL: "1800",
-  META_TTL: "86400",
+  META_TTL: "600",
   RATE_LIMIT_MAX: "1000",
   RATE_LIMIT_WINDOW: "60",
   UPSTREAM_TIMEOUT_MS: "5000",
@@ -351,6 +351,38 @@ describe("/api/meta", () => {
 
     const second = await get(app, "/api/meta");
     expect(second.headers.get("X-Cache")).toBe("HIT");
+  });
+
+  it("未配置 META_TTL 时默认 600 秒", () => {
+    const services = buildServices({} as Env, {}, () => {});
+    expect(services.ttl.meta).toBe(600);
+  });
+
+  it("游戏目录变化后自动换键，不复用旧缓存", async () => {
+    const providers = createProviders({ stringCache: new MemoryStringCache() });
+    const { app } = buildApp({ providers });
+    const first = await get(app, "/api/meta");
+    expect(first.headers.get("X-Cache")).toBe("MISS");
+    const second = await get(app, "/api/meta");
+    expect(second.headers.get("X-Cache")).toBe("HIT");
+
+    const x = providers.find((provider) => provider.id === "x")!;
+    x.games.push({
+      id: "新分区",
+      name: "新分区",
+      aliases: ["new-zone"],
+      sources: [{ id: "hot", label: "热门" }]
+    });
+    const third = await get(app, "/api/meta");
+    expect(third.headers.get("X-Cache")).toBe("MISS");
+    const body = (await third.json()) as {
+      providers: { id: string; games: { id: string }[] }[];
+    };
+    expect(
+      body.providers.find((provider) => provider.id === "x")!.games.map((game) => game.id)
+    ).toContain("新分区");
+    const fourth = await get(app, "/api/meta");
+    expect(fourth.headers.get("X-Cache")).toBe("HIT");
   });
 });
 

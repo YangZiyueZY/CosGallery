@@ -250,7 +250,7 @@ APP_VERSION = "1.0.0"
 API_VERSION = "1"
 FEED_TTL = "600"
 POST_TTL = "1800"
-META_TTL = "86400"
+META_TTL = "600"
 CORS_ORIGINS = "*"                 # 生产改成站点域名
 RATE_LIMIT_MAX = "120"
 RATE_LIMIT_WINDOW = "60"
@@ -375,7 +375,7 @@ pnpm exec wrangler rollback             # 回滚上一版本
 | `APP_NAME` | `Cos 画廊` | meta 里的应用名 |
 | `APP_VERSION` | `1.0.0` | 版本号 |
 | `API_VERSION` | `1` | 契约版本 |
-| `FEED_TTL` / `POST_TTL` / `META_TTL` | 600 / 1800 / 86400 | 缓存秒数 |
+| `FEED_TTL` / `POST_TTL` / `META_TTL` | 600 / 1800 / 600 | 缓存秒数 |
 | `CORS_ORIGINS` | `*` | 逗号分隔白名单；生产收紧 |
 | `RATE_LIMIT_MAX` / `RATE_LIMIT_WINDOW` | 120 / 60 | 每 IP 每窗口请求数 |
 | `UPSTREAM_TIMEOUT_MS` | 15000 | 上游超时 |
@@ -396,7 +396,7 @@ pnpm exec wrangler rollback             # 回滚上一版本
 | `COS_X_MEDIA_BASE` | 空（跟随 `COS_X_PROXY_BASE`） | X 图片/视频的公开基址；本地开发建议设 `https://x.ailian.kdns.fr`，让浏览器从线上 X-Proxy 取媒体 |
 | `COS_TIMEOUT` | `20.0` | 上游超时（秒） |
 | `COS_CONCURRENCY` | `4` | 每 provider 的上游并发上限 |
-| `COS_FEED_TTL` / `COS_POST_TTL` / `COS_META_TTL` | 600 / 1800 / 86400 | 缓存秒数（契约 §5） |
+| `COS_FEED_TTL` / `COS_POST_TTL` / `COS_META_TTL` | 600 / 1800 / 600 | 缓存秒数（契约 §5） |
 | `COS_RATE_LIMIT_CAPACITY` | `60` | 令牌桶容量（每 IP） |
 | `COS_RATE_LIMIT_REFILL` | `1.0` | 每秒回填令牌数（≈60 次/分） |
 | `COS_CORS_ORIGINS` | 本地 5173/4173 | 逗号分隔来源白名单；生产改成站点域名 |

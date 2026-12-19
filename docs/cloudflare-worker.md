@@ -32,7 +32,7 @@
 | 接口 | 上游动作 | 计算量 | 可缓存 |
 |---|---|---|---|
 | `GET /api/health` | 无 | 极低 | 否 |
-| `GET /api/meta` | 无（常量表）或一次上游游戏表 | 低 | 是（86400s） |
+| `GET /api/meta` | 无（常量表）或一次上游游戏表 | 低 | 是（600s） |
 | `GET /api/feed` | 1 次上游列表（森空岛 +1 次 token 刷新） | 中：解析 100~300 KB JSON 并整形 | 是（600s） |
 | `GET /api/posts/{id}` | 1 次上游详情 | 中 | 是（1800s） |
 | `GET /api/image?url=` | 1 次上游图片，流式透传 | 低（不缓冲） | 是（86400s，但只在客户端无法直连时用） |
@@ -129,7 +129,7 @@ CREATE INDEX IF NOT EXISTS idx_api_cache_expires ON api_cache (expires_at);
 | 层 | 介质 | 范围 | 命中成本 | TTL |
 |---|---|---|---|---|
 | L0 | isolate 内 `MemoryCache`（1024 条） | 单 isolate | 纯内存 | 同上；随实例销毁 |
-| L1 | Cache API（`caches.default`） | 单个 COLO | `cache.match()`，不占 subrequest | feed 600s / post 1800s / meta 86400s |
+| L1 | Cache API（`caches.default`） | 单个 COLO | `cache.match()`，不占 subrequest | feed 600s / post 1800s / meta 600s |
 | L2 | D1 `api_cache` | 全局（主区域） | 1 次 D1 查询（算 subrequest） | 同上，含 `expires_at` |
 | 回源 | 上游 | — | 1~2 次 `fetch`（森空岛 +token） | — |
 
@@ -296,7 +296,7 @@ APP_VERSION = "1.0.0"
 API_VERSION = "1"
 FEED_TTL = "600"
 POST_TTL = "1800"
-META_TTL = "86400"
+META_TTL = "600"
 CORS_ORIGINS = "https://cosgallery.pages.dev"
 RATE_LIMIT_MAX = "120"
 RATE_LIMIT_WINDOW = "60"

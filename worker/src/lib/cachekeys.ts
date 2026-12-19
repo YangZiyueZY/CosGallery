@@ -45,7 +45,11 @@ export async function postCacheKey(provider: string, postId: string): Promise<st
   return sha256Hex(`${provider}|post|${String(postId).trim()}`);
 }
 
-/** meta 是进程内生成；键带上 provider 列表，新增/下线数据源时自动失效。 */
-export async function metaCacheKey(providerIds: string): Promise<string> {
-  return sha256Hex(`meta|meta|meta|||${providerIds}`);
+/** meta 是进程内生成；键带 API 版本、provider 列表与游戏目录指纹。 */
+export async function metaCacheKey(
+  providerIds: string,
+  catalogFingerprint: string,
+  apiVersion = "1"
+): Promise<string> {
+  return sha256Hex(`meta|${apiVersion}|${providerIds}|${catalogFingerprint}`);
 }

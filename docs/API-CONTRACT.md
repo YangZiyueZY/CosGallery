@@ -143,8 +143,8 @@
 `GET /api/openapi.json` · `GET /api/docs.md`
 
 ## 5. 缓存契约（服务端）
-- 键：`sha256(provider|feed|source|game|keyword|cursor)` 与 `sha256(provider|post|post_id)`
-- TTL：feed 600s、post 1800s、meta 86400s
+- 键：feed `sha256(provider|feed|source|game|keyword|cursor|keywords)`；帖子 `sha256(provider|post|post_id)`；meta `sha256(meta|api_version|provider_ids|catalog_fingerprint)`（目录指纹由游戏清单/别名/来源生成，目录变化自动换键）
+- TTL：feed 600s、post 1800s、meta 600s
 - 过期后先返回旧值（`X-Cache: STALE`）并后台刷新（SWR）
 - 同键并发 miss 只回源一次
 - 上游失败且已有旧值 → 返回旧值 `X-Cache: STALE-ERROR`

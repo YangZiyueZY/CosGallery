@@ -105,7 +105,7 @@ export function buildServices(
     ttl: {
       feed: envInt(env.FEED_TTL, 600, 0, 604_800),
       post: envInt(env.POST_TTL, 1800, 0, 604_800),
-      meta: envInt(env.META_TTL, 86_400, 0, 2_592_000)
+      meta: envInt(env.META_TTL, 600, 0, 2_592_000)
     },
     health: healthRegistry
   };

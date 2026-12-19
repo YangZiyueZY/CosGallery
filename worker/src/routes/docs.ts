@@ -393,7 +393,7 @@ const DOCS_MARKDOWN = `# cosgallery API（Worker）
 
 ### 缓存
 
-服务端两层缓存：Cache API（L1）+ D1 \`api_cache\`（L2）；TTL feed 600s / post 1800s / meta 86400s；
+服务端两层缓存：Cache API（L1）+ D1 \`api_cache\`（L2）；TTL feed 600s / post 1800s / meta 600s；
 过期后先返回旧值（\`X-Cache: STALE\`）并后台刷新；上游失败回落旧值（\`X-Cache: STALE-ERROR\`）。
 只缓存 JSON（帖子元数据 + 图片直链），不缓存图片字节。
 

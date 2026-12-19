@@ -282,7 +282,7 @@ onMounted(async () => {
           </p>
           <p class="about-row">
             <span class="about-row__key mono">服务端缓存</span>
-            <span class="about-row__val">feed 600s · post 1800s · meta 86400s（只缓存 JSON）</span>
+            <span class="about-row__val">feed 600s · post 1800s · meta 600s（只缓存 JSON）</span>
           </p>
           <p class="about-row">
             <span class="about-row__key mono">收藏条数</span>

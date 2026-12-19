@@ -470,7 +470,7 @@ curl -s http://127.0.0.1:8973/api/meta | python3 -m json.tool | head -40
 
 > 示例为节选（后端实际返回）。原神 / 星穹铁道没有 `curated`，崩坏3 / 大别野 / 绝区零才有；**前端一律读 meta，不硬编码**。
 
-**错误**：无。**缓存**：86400s（`X-Cache` 通常 `HIT`）。
+**错误**：无。**缓存**：600s（10 分钟，`X-Cache` 通常 `HIT`）。
 
 ---
 
@@ -775,8 +775,8 @@ curl -s http://127.0.0.1:8973/api/docs.md | head -20
 
 | 项目 | 规则 |
 |---|---|
-| 缓存键 | `sha256(provider|feed|source|game|keyword|cursor|keywords)`（keywords 为归一化后的二步筛选关键词；无则空）；帖子 `sha256(provider|post|post_id)`；meta 为 `sha256("meta" + provider 列表)`（新增数据源时自动失效） |
-| TTL | feed **600s**、post **1800s**、meta **86400s** |
+| 缓存键 | 帖子 `sha256(provider|post|post_id)`；feed `sha256(provider|feed|source|game|keyword|cursor|keywords)`（keywords 为归一化后的二步筛选关键词；无则空）；meta `sha256(meta|api_version|provider_ids|catalog_fingerprint)`（`catalog_fingerprint` 由游戏清单/别名/来源生成，目录变化自动换键） |
+| TTL | feed **600s**、post **1800s**、meta **600s** |
 | SWR | 过期后先返回旧值（`X-Cache: STALE`），后台刷新（Worker 用 `ctx.waitUntil()`；FastAPI 用后台任务） |
 | 并发去重 | 同键并发 miss 只回源一次，其余等待 |
 | 降级 | 上游失败且已有旧值 → 返回旧值 `X-Cache: STALE-ERROR` |

@@ -226,9 +226,9 @@ headers = {sign, platform:"3", timestamp, dId:"", vName:"1.0.0", cred: token}
 > - 对外讲"两层缓存"指 **Cache API（L1）+ D1/SQLite（L2）**；L0 只是同 isolate 内的快取，不改变架构语义。
 > - Cache API 条目过期后仍保留 7 天，专供上游故障时回落（`STALE-ERROR`）。
 
-**键**：`sha256(provider|feed|source|game|keyword|cursor)`、`sha256(provider|post|post_id)`、`sha256("meta")`。
+**键**：`sha256(provider|feed|source|game|keyword|cursor|keywords)`、`sha256(provider|post|post_id)`、`sha256(meta|api_version|provider_ids|catalog_fingerprint)`（目录指纹由游戏清单/别名/来源生成）。
 
-**TTL**：feed 600s、post 1800s、meta 86400s。
+**TTL**：feed 600s、post 1800s、meta 600s。
 
 **写入/读取规则**：
 

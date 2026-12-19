@@ -143,8 +143,8 @@ headers: devCode=<32位随机, 与 distinct_id 同值> / distinct_id / source=h5
 请求 → L0 进程内 Map → L1 Cache API(caches.default) → L2 D1 api_cache → 上游
 ```
 
-- 键：`sha256("provider|feed|source|game|keyword|cursor")`、`sha256("provider|post|post_id")`；meta 键固定。
-- TTL：feed 600s、post 1800s、meta 86400s（`wrangler.toml` 的 `FEED_TTL/POST_TTL/META_TTL`）。
+- 键：`sha256(provider|feed|source|game|keyword|cursor|keywords)`、`sha256(provider|post|post_id)`；meta `sha256(meta|api_version|provider_ids|catalog_fingerprint)`（目录指纹由游戏清单/别名/来源生成）。
+- TTL：feed 600s、post 1800s、meta 600s（`wrangler.toml` 的 `FEED_TTL/POST_TTL/META_TTL`）。
 - SWR：过期后先返回旧值（`X-Cache: STALE`），`ctx.waitUntil()` 后台刷新；访客不等上游。
 - 上游失败且有旧值 → 返回旧值 `X-Cache: STALE-ERROR`（refresh=1 时同）。
 - 同键并发 miss 只回源一次（isolate 内 single-flight Map）。
@@ -180,7 +180,7 @@ Worker 内 per-IP 令牌桶（`CF-Connecting-IP`，回退 `X-Forwarded-For` / `X
 | `APP_NAME` | `Cos 画廊` | /api/meta 的 app |
 | `APP_VERSION` | `1.0.0` | /api/health、/api/meta |
 | `API_VERSION` | `1` | `X-API-Version` |
-| `FEED_TTL` / `POST_TTL` / `META_TTL` | 600 / 1800 / 86400 | 缓存 TTL（秒） |
+| `FEED_TTL` / `POST_TTL` / `META_TTL` | 600 / 1800 / 600 | 缓存 TTL（秒） |
 | `CORS_ORIGINS` | `*` | 逗号分隔来源白名单 |
 | `RATE_LIMIT_MAX` / `RATE_LIMIT_WINDOW` | 120 / 60 | 令牌桶 |
 | `UPSTREAM_TIMEOUT_MS` | 15000 | 上游超时 |
