@@ -40,14 +40,19 @@ function onProviderChange(): void {
 }
 
 function save(): void {
-  settings.save({
+  const ok = settings.save({
     defaultProvider: form.defaultProvider,
     defaultGame: form.defaultGame,
     pageSize: Number(form.pageSize),
     imageMode: form.imageMode
   })
-  savedHint.value = `已保存到 localStorage（${SETTINGS_KEY}）`
-  toast.push('已保存偏好')
+  if (ok) {
+    savedHint.value = `已保存到 localStorage（${SETTINGS_KEY}）`
+    toast.push('已保存偏好')
+  } else {
+    savedHint.value = '浏览器存储不可用，仅本次会话生效'
+    toast.push('保存失败：浏览器存储不可用，仅本次会话生效', 'error')
+  }
 }
 
 function restoreDefaults(): void {
@@ -90,8 +95,12 @@ async function onFileChange(event: Event): Promise<void> {
 
 async function doClear(): Promise<void> {
   confirmClear.value = false
-  await favorites.clear()
-  toast.push('已清空收藏')
+  try {
+    await favorites.clear()
+    toast.push('已清空收藏')
+  } catch {
+    toast.push('操作失败：存储不可用或空间不足', 'error')
+  }
 }
 
 onMounted(async () => {
@@ -100,10 +109,16 @@ onMounted(async () => {
     providers.value.find((provider) => provider.id === settings.defaultProvider)?.id ??
     providers.value[0]?.id ??
     ''
-  form.defaultGame = settings.defaultGame || games.value[0]?.id || ''
+  form.defaultGame = games.value.some((game) => game.id === settings.defaultGame)
+    ? settings.defaultGame
+    : games.value[0]?.id || ''
   form.pageSize = settings.pageSize
   form.imageMode = settings.imageMode
-  await favorites.load()
+  try {
+    await favorites.load()
+  } catch {
+    toast.push('操作失败：存储不可用或空间不足', 'error')
+  }
 })
 </script>
 
@@ -128,7 +143,8 @@ onMounted(async () => {
     </div>
   </header>
 
-  <div class="settings">
+  <div class="page-body settings-body-wrap">
+    <div class="settings">
     <section class="section">
       <div class="section__head">
         <span class="section__no">01</span>
@@ -310,6 +326,7 @@ onMounted(async () => {
         <ApiReference />
       </div>
     </section>
+    </div>
   </div>
 
   <ConfirmDialog

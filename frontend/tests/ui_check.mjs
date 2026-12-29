@@ -1362,7 +1362,10 @@ async function interactionChecks(cdp) {
   await navigate(cdp, 'gallery', 'providers');
   await waitForReady(cdp, 'gallery');
   const metaBody = (await fetchJson(API + '/api/meta')).body || {};
-  const providers = (metaBody.providers || []).map((provider) => ({
+  // 前端当前隐藏 X (Twitter) 源（代码保留），UI 验收只检查可见数据源
+  const providers = (metaBody.providers || [])
+    .filter((provider) => provider.id !== 'x')
+    .map((provider) => ({
     id: provider.id,
     label: provider.name,
     game: (provider.games || [])[0]?.id || '',

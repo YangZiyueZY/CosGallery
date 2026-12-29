@@ -98,15 +98,32 @@ async function onFileChange(event: Event): Promise<void> {
   }
 }
 
+async function removeFavorite(url: string): Promise<void> {
+  try {
+    await favorites.remove(url)
+    toast.push('已取消收藏')
+  } catch {
+    toast.push('操作失败：存储不可用或空间不足', 'error')
+  }
+}
+
 async function doClear(): Promise<void> {
   confirmClear.value = false
-  await favorites.clear()
-  toast.push('已清空收藏')
+  try {
+    await favorites.clear()
+    toast.push('已清空收藏')
+  } catch {
+    toast.push('操作失败：存储不可用或空间不足', 'error')
+  }
 }
 
 onMounted(async () => {
   await gallery.ensureMeta()
-  await favorites.load()
+  try {
+    await favorites.load()
+  } catch {
+    toast.push('操作失败：存储不可用或空间不足', 'error')
+  }
 })
 </script>
 
@@ -199,6 +216,7 @@ onMounted(async () => {
         v-for="(item, index) in favorites.items"
         :key="item.key"
         :src="favorites.displayUrl(item.url, item.provider, settings.imageMode)"
+        :original-url="item.url"
         :title="item.title"
         :author="item.author"
         :provider="item.provider"
@@ -209,8 +227,8 @@ onMounted(async () => {
         mode="fav"
         @open="openFavorite(item.url)"
         @download="downloadFavorite(item.url, item.provider)"
-        @favorite="favorites.remove(item.url)"
-        @unfavorite="favorites.remove(item.url)"
+        @favorite="removeFavorite(item.url)"
+        @unfavorite="removeFavorite(item.url)"
       />
     </div>
   </template>

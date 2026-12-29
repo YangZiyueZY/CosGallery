@@ -1,5 +1,8 @@
 <script setup lang="ts">
-defineProps<{
+import { computed, ref } from 'vue'
+import { useDialogA11y } from '@/lib/dialog'
+
+const props = defineProps<{
   open: boolean
   title: string
   message: string
@@ -7,16 +10,28 @@ defineProps<{
 }>()
 
 const emit = defineEmits<{ confirm: []; cancel: [] }>()
+
+const rootEl = ref<HTMLElement | null>(null)
+const openRef = computed(() => props.open)
+const { onBackdropClick } = useDialogA11y(
+  openRef,
+  rootEl,
+  () => emit('cancel'),
+  { backdropClose: true }
+)
 </script>
 
 <template>
   <div
+    ref="rootEl"
     class="modal"
     :class="{ 'is-open': open }"
     role="dialog"
     aria-modal="true"
     aria-labelledby="modalTitle"
     :aria-hidden="open ? 'false' : 'true'"
+    :inert="!open"
+    @click="onBackdropClick"
   >
     <div class="modal__panel">
       <p class="eyebrow">CONFIRM</p>

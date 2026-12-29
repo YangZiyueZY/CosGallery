@@ -213,6 +213,11 @@ function buildFeed(providerId, game, sourceId) {
 
 async function handleImage(req, res, query) {
   const raw = query.get('url') || ''
+  if (query.get('mock_idx') !== null && raw) {
+    // mock 扩展页：直接重定向到同源 /api/image 原始地址，绕过图片直链 URL 去重与同名下载覆盖
+    res.writeHead(302, { Location: '/api/image?url=' + encodeURIComponent(raw) })
+    return res.end()
+  }
   const problem = checkImageUrl(raw)
   if (problem) return fail(res, 400, problem, 'bad_request')
   try {
@@ -233,14 +238,24 @@ async function handleImage(req, res, query) {
 
 async function handleDownload(req, res, query) {
   const raw = query.get('url') || ''
-  const problem = checkImageUrl(raw)
+  // 同源代理图片 URL（/api/image?url=...）解码出上游原图地址
+  if (raw.startsWith('/api/image?')) {
+    const inner = new URL(raw, 'http://127.0.0.1').searchParams.get('url')
+    if (inner) query = new URLSearchParams({ url: inner })
+  }
+  const targetUrl = query.get('url') || ''
+  const problem = checkImageUrl(targetUrl)
   if (problem) return fail(res, 400, problem, 'bad_request')
   try {
-    const upstream = await fetch(raw, { headers: { Accept: 'image/*' } })
+    const upstream = await fetch(targetUrl, { headers: { Accept: 'image/*' } })
     if (!upstream.ok) return fail(res, 502, '上游图片获取失败', 'upstream_error')
     const buffer = Buffer.from(await upstream.arrayBuffer())
     if (buffer.length > 20 * 1024 * 1024) return fail(res, 413, '图片超过 20 MB', 'payload_too_large')
-    const name = decodeURIComponent(new URL(raw).pathname.split('/').pop() || 'cos-image.jpg')
+    const rawName = decodeURIComponent(new URL(targetUrl).pathname.split('/').pop() || 'cos-image.jpg')
+    const dot = rawName.lastIndexOf('.')
+    const ext = dot > 0 ? rawName.slice(dot) : '.jpg'
+    const stem = dot > 0 ? rawName.slice(0, dot) : rawName
+    const name = `${stem.slice(0, 32)}-${Buffer.from(targetUrl).toString('hex').slice(0, 8)}${ext}`
     res.writeHead(200, {
       'Content-Type': upstream.headers.get('content-type') || 'application/octet-stream',
       'Content-Length': buffer.length,
@@ -282,6 +297,17 @@ const server = http.createServer(async (req, res) => {
     return send(res, 200, META)
   }
 
+  if (pathname === '/api/docs.md') {
+    const docPath = path.resolve(HERE, '../../docs/API.md')
+    const body = fs.readFileSync(docPath, 'utf8')
+    res.writeHead(200, {
+      'Content-Type': 'text/markdown; charset=utf-8',
+      'Cache-Control': 'public, max-age=300',
+      'Access-Control-Allow-Origin': '*'
+    })
+    return res.end(body)
+  }
+
   if (pathname === '/api/feed') {
     const providerId = searchParams.get('provider') || 'miyoushe'
     const provider = META.providers.find((item) => item.id === providerId)
@@ -301,19 +327,21 @@ const server = http.createServer(async (req, res) => {
       return fail(res, 400, 'count 非法', 'bad_request')
     }
     const cursor = searchParams.get('cursor')
-    const offset = cursor ? (Number(cursor) - 1) * PAGE_SIZE : 0
+    const pageSize = count && count > 0 ? count : PAGE_SIZE
+    const offset = cursor ? (Number(cursor) - 1) * pageSize : 0
     const base = buildFeed(providerId, game, sourceId)
-    const total = count && count > 0 ? Math.min(count, base.images.length) : base.images.length
-    const slice = base.images.slice(offset, Math.min(offset + PAGE_SIZE, total))
+    const total = count && count > 0 ? count : Math.max(PAGE_SIZE * 4, base.images.length)
+    // fixture 只有约 30 张图；需要更多分页数据时循环扩展并用 image?u= 代理路径区分 URL（避免同名下载冲突与前端按 URL 去重误删）
+    const pool = []
+    for (let i = 0; i < total + pageSize; i += 1) {
+      const src = base.images[i % base.images.length]
+      const cleanUrl = src.url.split('#')[0]
+      pool.push(i < base.images.length ? { ...src, url: cleanUrl } : { ...src, url: `/api/image?url=${encodeURIComponent(cleanUrl)}&mock_idx=${i}` })
+    }
+    const slice = pool.slice(offset, Math.min(offset + pageSize, total))
     const nextOffset = offset + slice.length
     const hasMore = nextOffset < total
-    const postIds = new Set(slice.map((image) => image.post_id))
-    const posts = base.posts
-      .filter((post) => postIds.has(post.post_id))
-      .map((post) => ({
-        ...post,
-        images: post.images.filter((image) => slice.some((row) => row.url === image.url))
-      }))
+    const posts = base.posts.filter((post) => slice.some((row) => row.post_id === post.post_id))
     return send(res, 200, {
       provider: providerId,
       game: game.id,

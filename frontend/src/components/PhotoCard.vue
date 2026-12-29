@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { safeHttpUrl } from '@/lib/url'
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     src: string
+    /** 原图直链：「新窗口打开原图」优先用它，未传时回退到 src */
+    originalUrl?: string
     title: string
     author?: string
     provider?: string
@@ -19,10 +22,11 @@ withDefaults(
     faved?: boolean
     meta?: string
     postUrl?: string
-    /** 视频帖封面：角标「▶ 视频」 */
+    /** 视频帖封面：角标「视频」 */
     video?: boolean
   }>(),
   {
+    originalUrl: '',
     author: '',
     provider: '',
     no: '',
@@ -45,6 +49,24 @@ const emit = defineEmits<{
 }>()
 
 const broken = ref(false)
+const loaded = ref(false)
+const isLoading = computed(() => !loaded.value && !broken.value)
+
+watch(
+  () => props.src,
+  () => {
+    broken.value = false
+    loaded.value = false
+  }
+)
+
+function onImgLoad(): void {
+  loaded.value = true
+  broken.value = false
+}
+
+const postLink = computed(() => safeHttpUrl(props.postUrl))
+const imageLink = computed(() => safeHttpUrl(props.originalUrl || props.src))
 
 function onOpen(): void {
   emit('open')
@@ -58,7 +80,7 @@ function onOpen(): void {
     @click="onOpen"
   >
     <div class="photo-card__frame">
-      <div class="photo-card__media">
+      <div class="photo-card__media" :class="{ 'is-loaded': loaded && !broken, 'is-loading': isLoading }">
         <button
           class="photo-card__open"
           type="button"
@@ -72,7 +94,8 @@ function onOpen(): void {
             loading="lazy"
             decoding="async"
             referrerpolicy="no-referrer"
-            @error="broken = true"
+            @error="broken = true; loaded = false"
+            @load="onImgLoad"
           />
           <div v-else class="photo-card__fallback">
             <div>
@@ -83,7 +106,7 @@ function onOpen(): void {
         </button>
         <span v-if="no" class="photo-card__no">{{ no }}</span>
         <span v-if="seq" class="photo-card__seq" aria-hidden="true">{{ seq }}</span>
-        <span v-if="video" class="photo-card__video">▶ 视频</span>
+        <span v-if="video" class="photo-card__video"><svg class="ic" aria-hidden="true"><use href="#i-play" /></svg>视频</span>
         <span v-if="mode === 'fav'" class="photo-card__remove">
           <button
             class="act"
@@ -96,9 +119,9 @@ function onOpen(): void {
         </span>
         <div class="photo-card__actions">
           <a
-            v-if="postUrl && !inPost"
+            v-if="postLink && !inPost"
             class="act"
-            :href="postUrl"
+            :href="postLink"
             target="_blank"
             rel="noopener noreferrer"
             aria-label="打开原帖"
@@ -109,12 +132,13 @@ function onOpen(): void {
           </a>
           <button
             v-if="mode === 'fav'"
-            class="act is-on"
+            class="act is-on act--fav-heart"
             type="button"
-            aria-label="取消收藏"
-            @click.stop="emit('favorite')"
+            aria-label="下载收藏原图"
+            title="下载"
+            @click.stop="emit('download')"
           >
-            <svg class="ic"><use href="#i-heart" /></svg>
+            <svg class="ic"><use href="#i-download" /></svg>
           </button>
           <button
             v-else
@@ -131,8 +155,9 @@ function onOpen(): void {
             <svg class="ic"><use href="#i-download" /></svg>
           </button>
           <a
+            v-if="imageLink"
             class="act"
-            :href="src"
+            :href="imageLink"
             target="_blank"
             rel="noopener noreferrer"
             aria-label="新窗口打开原图"

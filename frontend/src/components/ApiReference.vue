@@ -4,19 +4,13 @@
  *
  * 文档真源是后端 `/api/docs.md`（由仓库 docs/API.md 提供），前端只负责渲染：
  * - 用 marked 解析 Markdown（gfm 表格）；
- * - 解析结果过一遍 DOMParser：剥掉 script/style/iframe 与所有 on* 内联事件，
- *   把相对链接降级成不可点文本（静态站里 ./API-CONTRACT.md 这类路径没有意义）；
+ * - 用 DOMPurify（html profile + 禁表单/SVG/math 等）严格消毒，再统一校验链接 URL；
  * - 自动生成 h2/h3 目录，点击在容器内滚动定位。
  */
 import { onMounted, ref } from 'vue'
-import { marked } from 'marked'
 import { apiUrl } from '@/api/client'
-
-interface TocItem {
-  id: string
-  text: string
-  level: number
-}
+import { sanitizeApiMarkdown } from '@/lib/apiDoc'
+import type { TocItem } from '@/lib/apiDoc'
 
 const html = ref('')
 const toc = ref<TocItem[]>([])
@@ -27,42 +21,6 @@ const bodyEl = ref<HTMLElement | null>(null)
 
 /** 同一次会话内只拉一次 */
 let cached: { html: string; toc: TocItem[] } | null = null
-
-function sanitizeAndDecorate(markdown: string): { html: string; toc: TocItem[] } {
-  const raw = marked.parse(markdown, { async: false }) as string
-  const doc = new DOMParser().parseFromString(raw, 'text/html')
-
-  doc.querySelectorAll('script, style, iframe, object, embed').forEach((node) => node.remove())
-  doc.querySelectorAll('*').forEach((el) => {
-    for (const attr of Array.from(el.attributes)) {
-      if (/^on/i.test(attr.name)) el.removeAttribute(attr.name)
-    }
-  })
-
-  const items: TocItem[] = []
-  doc.querySelectorAll('h2, h3').forEach((heading, index) => {
-    const id = `api-doc-h${index}`
-    heading.id = id
-    items.push({
-      id,
-      text: (heading.textContent || '').trim(),
-      level: heading.tagName === 'H2' ? 2 : 3
-    })
-  })
-
-  doc.querySelectorAll('a[href]').forEach((anchor) => {
-    const href = anchor.getAttribute('href') || ''
-    if (/^https?:/i.test(href)) {
-      anchor.setAttribute('target', '_blank')
-      anchor.setAttribute('rel', 'noopener noreferrer')
-    } else if (!href.startsWith('#')) {
-      anchor.removeAttribute('href')
-      anchor.classList.add('api-doc__deadlink')
-    }
-  })
-
-  return { html: doc.body.innerHTML, toc: items }
-}
 
 async function load(): Promise<void> {
   if (cached) {
@@ -77,7 +35,7 @@ async function load(): Promise<void> {
     const response = await fetch(apiUrl('/api/docs.md'), { credentials: 'omit' })
     if (!response.ok) throw new Error('HTTP ' + response.status)
     const markdown = await response.text()
-    cached = sanitizeAndDecorate(markdown)
+    cached = sanitizeApiMarkdown(markdown)
     html.value = cached.html
     toc.value = cached.toc
   } catch (cause) {
@@ -90,7 +48,12 @@ async function load(): Promise<void> {
 function jumpTo(id: string): void {
   const target = bodyEl.value?.querySelector('#' + id)
   if (target && bodyEl.value) {
-    bodyEl.value.scrollTo({ top: (target as HTMLElement).offsetTop - 8, behavior: 'smooth' })
+    const top =
+      target.getBoundingClientRect().top -
+      bodyEl.value.getBoundingClientRect().top +
+      bodyEl.value.scrollTop -
+      8
+    bodyEl.value.scrollTo({ top, behavior: 'smooth' })
   }
 }
 
@@ -100,7 +63,12 @@ onMounted(load)
 <template>
   <div class="api-doc">
     <div class="api-doc__bar">
-      <button class="btn btn--ghost" type="button" @click="expanded = !expanded">
+      <button
+        class="btn btn--ghost"
+        type="button"
+        :aria-expanded="expanded"
+        @click="expanded = !expanded"
+      >
         {{ expanded ? '收起文档' : '展开文档' }}
       </button>
       <a class="btn btn--ghost" :href="apiUrl('/api/docs.md')" target="_blank" rel="noopener noreferrer">
@@ -118,7 +86,7 @@ onMounted(load)
       <a :href="apiUrl('/api/docs.md')" target="_blank" rel="noopener noreferrer">/api/docs.md</a>。
     </p>
 
-    <div v-else-if="expanded" class="api-doc__layout">
+    <div v-else v-show="expanded" class="api-doc__layout">
       <nav class="api-doc__toc" aria-label="接口文档目录">
         <button
           v-for="item in toc"

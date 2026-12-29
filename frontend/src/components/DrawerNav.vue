@@ -1,13 +1,23 @@
 <script setup lang="ts">
-import { RouterLink } from 'vue-router'
+import { computed, ref } from 'vue'
+import { RouterLink, useRoute } from 'vue-router'
+import { useDialogA11y } from '@/lib/dialog'
 
-defineProps<{
-  open: boolean
-  statusText: string
-  version: string
-}>()
+const props = withDefaults(
+  defineProps<{
+    open: boolean
+    statusText: string
+    version: string
+    statusTone?: 'pending' | 'ok' | 'down'
+  }>(),
+  { statusTone: 'pending' }
+)
 
 const emit = defineEmits<{ close: []; navigate: [path: string] }>()
+
+const route = useRoute()
+const rootEl = ref<HTMLElement | null>(null)
+useDialogA11y(computed(() => props.open), rootEl, () => emit('close'))
 
 const links = [
   { path: '/gallery', num: '01', cn: '画廊', en: 'GALLERY' },
@@ -18,6 +28,7 @@ const links = [
 
 <template>
   <div
+    ref="rootEl"
     class="drawer"
     id="drawer"
     :class="{ 'is-open': open }"
@@ -25,6 +36,7 @@ const links = [
     aria-modal="true"
     aria-label="导航菜单"
     :aria-hidden="open ? 'false' : 'true'"
+    :inert="!open"
   >
     <div class="drawer__head">
       <span class="drawer__label">MENU / 导航</span>
@@ -33,7 +45,6 @@ const links = [
         id="drawerClose"
         type="button"
         aria-label="关闭导航菜单"
-        :aria-expanded="open ? 'true' : 'false'"
         @click="emit('close')"
       >
         <span class="menu-btn__lines menu-btn__lines--close" aria-hidden="true"><i /><i /></span>
@@ -44,6 +55,7 @@ const links = [
         v-for="link in links"
         :key="link.path"
         class="dnav"
+        :class="{ 'is-active': route.path === link.path }"
         :to="link.path"
         :data-route="link.path.slice(1)"
         @click="emit('navigate', link.path)"
@@ -54,7 +66,11 @@ const links = [
       </RouterLink>
     </nav>
     <div class="drawer__foot">
-      <span class="status-dot" aria-hidden="true" />
+      <span
+        class="status-dot"
+        :class="{ 'is-on': statusTone === 'ok', 'is-down': statusTone === 'down', 'is-pending': statusTone === 'pending' }"
+        aria-hidden="true"
+      />
       <span>{{ statusText }}</span>
       <span class="drawer__ver mono">{{ version }}</span>
     </div>

@@ -2,7 +2,7 @@
 withDefaults(defineProps<{ count?: number; posts?: number }>(), { count: 8, posts: 0 })
 
 const shapes = ['a', 'b', 'c', 'd', 'e', 'f']
-const layout = [4, 2, 3, 6, 2, 5, 3, 4]
+const layout = [4, 3, 5, 6, 2, 5, 3, 4]
 </script>
 
 <template>
@@ -14,17 +14,16 @@ const layout = [4, 2, 3, 6, 2, 5, 3, 4]
       :data-count="layout[group % layout.length]"
       :data-odd="layout[group % layout.length] % 2"
     >
-      <div class="post-head">
-        <p class="post-head__top"><span class="post-head__no">POST --</span></p>
-        <div class="sk-line" />
-        <div class="sk-line sk-line--short" />
-      </div>
       <div class="post-card__media">
         <div v-for="i in layout[group % layout.length]" :key="i" class="sk-card">
           <div class="sk-frame">
             <div class="sk-img" :class="'sk-img--' + shapes[i % shapes.length]" />
           </div>
         </div>
+      </div>
+      <div class="post-head post-head--sk">
+        <div class="sk-line sk-line--meta" />
+        <div class="sk-line sk-line--title" />
       </div>
     </article>
   </div>

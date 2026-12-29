@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { fetchPost, imageUrl } from '@/api'
+import { thumbUrl } from '@/api/client'
 import type { PostDetailResponse } from '@/api'
 import type { ViewerItem } from '@/stores/viewer'
 import { useFavoritesStore } from '@/stores/favorites'
@@ -9,6 +10,8 @@ import { useToastStore } from '@/stores/toast'
 import { useViewerStore } from '@/stores/viewer'
 import { downloadImage } from '@/lib/download'
 import { imageModeFor } from '@/lib/thumb'
+import { safeHttpUrl } from '@/lib/url'
+import { useDialogA11y } from '@/lib/dialog'
 
 const viewer = useViewerStore()
 const settings = useSettingsStore()
@@ -35,6 +38,7 @@ interface HlsLike {
   on(event: string, callback: (event: string, data: { fatal?: boolean }) => void): void
 }
 let hlsPlayer: HlsLike | null = null
+let attachSeq = 0
 
 function destroyHls(): void {
   const player = hlsPlayer
@@ -49,27 +53,39 @@ function destroyHls(): void {
 
 /** 按直链类型挂播放源：mp4 直接给 <video>，m3u8 优先原生 HLS，否则懒加载 hls.js */
 async function attachVideoSource(): Promise<void> {
+  const token = ++attachSeq
   const el = videoEl.value
-  if (!el || !videoSrc.value) return
+  const url = videoSrc.value
+  if (!el || !url) return
   destroyHls()
   if (!isHls.value) {
-    el.src = videoSrc.value
+    el.src = url
     void el.play().catch(() => undefined)
     return
   }
   if (el.canPlayType('application/vnd.apple.mpegurl')) {
-    el.src = videoSrc.value
+    el.src = url
     void el.play().catch(() => undefined)
     return
   }
   try {
     const { default: Hls } = await import('hls.js')
-    if (!videoSrc.value || !videoEl.value) return
+    // 在途懒加载期间切帧 / 关灯箱 / 换源：代次、url 或元素任一不匹配则直接丢弃
+    if (token !== attachSeq || videoSrc.value !== url || videoEl.value !== el) return
     if (!Hls.isSupported()) {
-      el.src = videoSrc.value
+      el.src = url
       return
     }
+    destroyHls()
     const player = new Hls({ enableWorker: true }) as unknown as HlsLike
+    if (token !== attachSeq || videoSrc.value !== url || videoEl.value !== el) {
+      try {
+        player.destroy()
+      } catch {
+        /* 忽略 */
+      }
+      return
+    }
     hlsPlayer = player
     player.on(Hls.Events.ERROR, (_event, data) => {
       if (data?.fatal) {
@@ -78,13 +94,13 @@ async function attachVideoSource(): Promise<void> {
       }
     })
     player.on(Hls.Events.MANIFEST_PARSED, () => {
-      const target = videoEl.value
-      if (target) void target.play().catch(() => undefined)
+      if (token !== attachSeq || videoSrc.value !== url) return
+      if (el) void el.play().catch(() => undefined)
     })
-    player.loadSource(videoSrc.value)
+    player.loadSource(url)
     player.attachMedia(el)
   } catch {
-    onVideoError()
+    if (token === attachSeq && videoSrc.value === url) onVideoError()
   }
 }
 
@@ -379,20 +395,29 @@ function onVolumeChange(): void {
   muted.value = el.muted
 }
 
-/** 视频帧下接管键盘：空格播放/暂停、←/→ 快退快进、M 静音、F 全屏 */
+/** 视频帧下接管键盘：空格播放/暂停、←/→ 快退快进、M 静音、F 全屏；焦点在交互控件上时不抢键 */
 function onPlayerKeydown(event: KeyboardEvent): void {
-  if (!viewer.open || !isVideo.value || !videoSrc.value) return
-  const target = event.target as HTMLElement | null
-  if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
+  if (!viewer.open || !isVideo.value || !videoSrc.value || videoFailed.value) return
+  const target = event.target as Element | null
+  if (
+    target &&
+    typeof target.closest === 'function' &&
+    target.closest('button, a, input, textarea, select, [contenteditable="true"], [role="slider"]')
+  ) {
+    return
+  }
   if (event.metaKey || event.ctrlKey || event.altKey) return
   if (event.key === ' ' || event.key === 'k' || event.key === 'K') {
     event.preventDefault()
+    event.stopImmediatePropagation()
     void togglePlay()
   } else if (event.key === 'ArrowLeft') {
     event.preventDefault()
+    event.stopImmediatePropagation()
     seekBy(-5)
   } else if (event.key === 'ArrowRight') {
     event.preventDefault()
+    event.stopImmediatePropagation()
     seekBy(5)
   } else if (event.key === 'm' || event.key === 'M') {
     event.preventDefault()
@@ -451,6 +476,7 @@ function pickVideoUrl(detail: PostDetailResponse): string {
 
 /** 中止在途请求并清空播放源（切帧 / 关闭灯箱 / 卸载时调用，避免旧视频继续播） */
 function stopVideo(): void {
+  attachSeq += 1
   videoController?.abort()
   videoController = null
   destroyHls()
@@ -531,15 +557,16 @@ watch(
 
 onBeforeUnmount(stopVideo)
 
-function toggleFavorite(): void {
+async function toggleFavorite(): Promise<void> {
   const target = item.value
   if (!target) return
-  if (favorites.has(target.url)) {
-    void favorites.remove(target.url).then(() => toast.push('已取消收藏'))
-    return
-  }
-  void favorites
-    .add({
+  try {
+    if (favorites.has(target.url)) {
+      await favorites.remove(target.url)
+      toast.push('已取消收藏')
+      return
+    }
+    const added = await favorites.add({
       url: target.url,
       provider: target.provider,
       post_id: target.post_id,
@@ -551,7 +578,49 @@ function toggleFavorite(): void {
       width: target.width,
       height: target.height
     })
-    .then((added) => toast.push(added ? '已收藏' : '已在收藏中'))
+    toast.push(added ? '已收藏' : '已在收藏中')
+  } catch {
+    toast.push('操作失败：存储不可用或空间不足', 'error')
+  }
+}
+
+const lightboxRoot = ref<HTMLElement | null>(null)
+useDialogA11y(computed(() => viewer.open), lightboxRoot, () => viewer.close())
+const postLink = computed(() => safeHttpUrl(item.value?.post_url))
+const openImageLink = computed(() => safeHttpUrl(item.value?.url))
+
+interface FilmFrame {
+  key: string
+  index: number
+  src: string
+  active: boolean
+}
+
+const filmstrip = computed<FilmFrame[]>(() => {
+  const current = item.value
+  if (!current || viewer.items.length < 2) return []
+  const all = viewer.items.map((entry, index) => ({ entry, index }))
+  const samePost = all.filter(
+    (row) => row.entry.post_id === current.post_id && row.entry.provider === current.provider
+  )
+  const chosen = samePost.length > 1 ? samePost : all
+  return chosen.slice(0, 48).map(({ entry, index }) => ({
+    key: entry.url + '#' + index,
+    index,
+    src: thumbUrl(entry.url, imageModeFor(entry.provider, settings.imageMode), 160),
+    active: index === viewer.index
+  }))
+})
+
+function jumpToFrame(globalIndex: number): void {
+  if (globalIndex !== viewer.index) viewer.step(globalIndex - viewer.index)
+}
+
+function onLightboxBackdropClick(event: MouseEvent): void {
+  const target = event.target as HTMLElement | null
+  if (target && (target.classList.contains('lightbox') || target.classList.contains('lb__stage') || target.classList.contains('lb__figure'))) {
+    viewer.close()
+  }
 }
 
 async function download(): Promise<void> {
@@ -573,6 +642,7 @@ async function download(): Promise<void> {
 
 <template>
   <div
+    ref="lightboxRoot"
     class="lightbox"
     id="lightbox"
     :class="{ 'is-open': viewer.open }"
@@ -580,6 +650,8 @@ async function download(): Promise<void> {
     aria-modal="true"
     :aria-label="isVideo ? '视频查看器' : '图片查看器'"
     :aria-hidden="viewer.open ? 'false' : 'true'"
+    :inert="!viewer.open"
+    @click="onLightboxBackdropClick"
   >
     <div class="lb__top">
       <p class="lb__crumb mono">
@@ -726,8 +798,8 @@ async function download(): Promise<void> {
         </p>
         <p v-if="isVideo && videoFailed" class="lb__video-note mono">
           <a
-            v-if="item?.post_url"
-            :href="item.post_url"
+            v-if="postLink"
+            :href="postLink"
             target="_blank"
             rel="noopener noreferrer"
           >视频无法内嵌播放，打开原帖</a>
@@ -737,6 +809,20 @@ async function download(): Promise<void> {
       </figure>
       <button class="lb__nav lb__nav--next" id="lbNext" type="button" aria-label="下一张（→）" @click="viewer.step(1)">
         <svg class="ic"><use href="#i-chevron-right" /></svg>
+      </button>
+    </div>
+    <div v-if="filmstrip.length" class="lb-film" role="list" aria-label="同帖缩略图胶片">
+      <button
+        v-for="frame in filmstrip"
+        :key="frame.key"
+        type="button"
+        class="lb-film__item"
+        :class="{ 'is-active': frame.active }"
+        :aria-label="'跳到第 ' + (frame.index + 1) + ' 张'"
+        :aria-current="frame.active ? 'true' : undefined"
+        @click="jumpToFrame(frame.index)"
+      >
+        <img :src="frame.src" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />
       </button>
     </div>
     <div class="lb__bar">
@@ -767,10 +853,10 @@ async function download(): Promise<void> {
           <svg class="ic"><use href="#i-download" /></svg><span>下载</span>
         </button>
         <a
-          v-if="item?.post_url"
+          v-if="postLink"
           class="lb__btn"
           id="lbPost"
-          :href="item.post_url"
+          :href="postLink"
           target="_blank"
           rel="noopener noreferrer"
           title="打开原帖"
@@ -778,10 +864,10 @@ async function download(): Promise<void> {
           <svg class="ic"><use href="#i-post" /></svg><span>原帖</span>
         </a>
         <a
-          v-if="!isVideo"
+          v-if="!isVideo && openImageLink"
           class="lb__btn"
           id="lbOpen"
-          :href="item?.url || '#'"
+          :href="openImageLink"
           target="_blank"
           rel="noopener noreferrer"
           title="原图"

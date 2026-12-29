@@ -10,11 +10,23 @@ import { fetchHealth } from '@/api'
 import { useFavoritesStore } from '@/stores/favorites'
 import { useGalleryStore } from '@/stores/gallery'
 import { useViewerStore } from '@/stores/viewer'
+import { useSettingsStore } from '@/stores/settings'
 
 const route = useRoute()
 const viewer = useViewerStore()
 const gallery = useGalleryStore()
 const favorites = useFavoritesStore()
+const settings = useSettingsStore()
+
+watch(
+  () => settings.theme,
+  (theme) => {
+    const mode = theme === 'dark' ? 'dark' : 'light'
+    document.documentElement.dataset.theme = mode
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', mode === 'dark' ? '#121013' : '#F5F1EA')
+  },
+  { immediate: true }
+)
 
 const drawerOpen = ref(false)
 const statusTone = ref<'pending' | 'ok' | 'down'>('pending')
@@ -47,8 +59,8 @@ function onKeydown(event: KeyboardEvent): void {
     return
   }
   if (!viewer.open) return
-  // 视频帧：←/→ 交给播放器做快退/快进（见 LightboxPane 的键盘处理），不切换帧
-  if (viewer.current?.video_id) return
+  // 视频播放源已就绪时 LightboxPane 会拦截 ←/→ 快退/快进并 stopImmediatePropagation；
+  // 只有未就绪 / 播放失败 / 非视频时才走到这里切换帧
   if (event.key === 'ArrowRight') {
     event.preventDefault()
     viewer.step(1)
@@ -69,7 +81,7 @@ watch(
 onMounted(() => {
   void checkHealth()
   healthTimer = window.setInterval(() => void checkHealth(), 60_000)
-  void favorites.load()
+  void favorites.load().catch(() => undefined)
   void gallery.ensureMeta()
   window.addEventListener('keydown', onKeydown)
 })
@@ -91,8 +103,17 @@ onBeforeUnmount(() => {
       @menu="drawerOpen = !drawerOpen"
     />
 
-    <div class="scroll-area" id="scrollArea" :class="{ 'is-locked': viewer.open }">
-      <main class="page" id="page" tabindex="-1">
+    <div
+      class="scroll-area"
+      id="scrollArea"
+      :class="{ 'is-locked': viewer.open || drawerOpen }"
+    >
+      <main
+        class="page"
+        id="page"
+        tabindex="-1"
+        :class="'page--' + String(route.name || 'gallery')"
+      >
         <RouterView />
       </main>
 
@@ -114,6 +135,7 @@ onBeforeUnmount(() => {
     :open="drawerOpen"
     :status-text="statusText"
     :version="version"
+    :status-tone="statusTone"
     @close="drawerOpen = false"
     @navigate="drawerOpen = false"
   />

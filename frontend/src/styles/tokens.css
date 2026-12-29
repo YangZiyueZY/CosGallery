@@ -1,0 +1,97 @@
+/* ==========================================================================
+   COS 档案 · Cos 写真展廊 — Design Tokens
+   白日写真（默认亮色）：奶油纸白 + 胭脂绯红 + 暖墨
+   夜间展廊（暗色）：暗房墨 + 低饱和绯红 + 暖白相纸字
+   ========================================================================== */
+
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #F5F1EA;
+  --surface: #FCFAF5;
+  --surface-2: #ECE5DA;
+  --glass-bg: rgba(252, 250, 245, .88);
+  --ink: #1C1814;
+  --ink-2: #4F463C;
+  --muted: #6B6154;
+  --placeholder: #7D7264;
+  --line: #E3DBCF;
+  --line-strong: #C4B8A6;
+  --accent: #B52B36;
+  --accent-hover: #9B202B;
+  --accent-ink: #8E1D27;
+  --accent-soft: #F5E3E1;
+  --on-accent: #FFFFFF;
+  --ok: #2E6B4E;
+  --danger: #C62828;
+  --photo-bg: #EAE4DA;
+  --night: #0B0A0C;
+
+  /* 兼容 style.css / app.css 的旧变量名 */
+  --paper: var(--bg);
+  --paper-2: var(--surface);
+  --paper-3: var(--surface-2);
+  --text: var(--ink);
+  --text-2: var(--ink-2);
+
+  /* 形状 / 阴影 / 动效 */
+  --r-card: 14px;
+  --r-inner: 9px;
+  --r-chip: 999px;
+  --r1: 6px;
+  --r2: 10px;
+  --shadow-card: 0 1px 2px rgba(28, 24, 20, .03), 0 6px 20px -12px rgba(28, 24, 20, .09);
+  --shadow-card-hover: 0 12px 32px -14px rgba(28, 24, 20, .18), 0 3px 8px -4px rgba(28, 24, 20, .06);
+  --shadow-float: 0 18px 48px -18px rgba(28, 24, 20, .22);
+  --shimmer-highlight: rgba(252, 250, 245, .85);
+  --lb-scrim: rgba(11, 10, 12, .72);
+
+  /* 字体与排版 */
+  --serif: "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", "STSong", Georgia, serif;
+  --sans: system-ui, -apple-system, "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  --fs-title: clamp(26px, 2.4vw, 36px);
+  --masthead-h: 64px;
+  --page-max: 1520px;
+  --gutter: clamp(20px, 3.2vw, 48px);
+  --dur: 220ms;
+  --dur-fast: 160ms;
+  --ease: cubic-bezier(.22, 1, .36, 1);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #121013;
+  --surface: #1B191E;
+  --surface-2: #27242B;
+  --glass-bg: rgba(27, 25, 30, .86);
+  --ink: #F3EEE6;
+  --ink-2: #CFC7BB;
+  --muted: #A89E91;
+  --placeholder: #9A9084;
+  --line: #2C2930;
+  --line-strong: #4A4550;
+  --accent: #E05260;
+  --accent-hover: #EA6976;
+  --accent-ink: #FF8E99;
+  --accent-soft: rgba(224, 82, 96, .15);
+  --on-accent: #160B0D;
+  --ok: #52B788;
+  --danger: #FF6B6B;
+  --photo-bg: #1E1C22;
+  --night: #0B0A0C;
+
+  --paper: var(--bg);
+  --paper-2: var(--surface);
+  --paper-3: var(--surface-2);
+  --text: var(--ink);
+  --text-2: var(--ink-2);
+
+  --shadow-card: 0 1px 0 rgba(255, 255, 255, .025) inset, 0 8px 24px -14px rgba(0, 0, 0, .55);
+  --shadow-card-hover: 0 14px 36px -14px rgba(0, 0, 0, .65);
+  --shadow-float: 0 20px 52px -18px rgba(0, 0, 0, .65);
+  --shimmer-highlight: rgba(255, 255, 255, .045);
+}
+
+@media (max-width: 900px) {
+  :root { --masthead-h: 56px; }
+}

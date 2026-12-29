@@ -1,6 +1,10 @@
+<script lang="ts">
+/** 跨路由实例记住上次应用的非主题偏好签名（避免切换主题改变 settingsVersion 后重置用户浏览位置） */
+let lastDefaultsSignature = ''
+</script>
+
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { RouterLink } from 'vue-router'
 import type { FeedImage } from '@/api'
 import { downloadImage } from '@/lib/download'
 import { pad3 } from '@/lib/format'
@@ -25,7 +29,38 @@ let observer: IntersectionObserver | null = null
 
 const booting = computed(() => !gallery.meta && !gallery.metaError)
 const counts = PAGE_SIZE_OPTIONS
-const searchHint = computed(() => gallery.isSearch && !gallery.keyword.trim())
+/** 搜索框本地草稿：回车 / 点「搜索」才提交，避免每敲一个字就发请求 */
+const draftKeyword = ref(gallery.keyword)
+const isComposing = ref(false)
+const searchHint = computed(() => gallery.isSearch && !draftKeyword.value.trim())
+
+/** 外部（切源 / applyDefaults 等）清空 store.keyword 时同步本地草稿 */
+watch(
+  () => gallery.keyword,
+  (value) => {
+    draftKeyword.value = value
+  }
+)
+
+function onSearchCompositionStart(): void {
+  isComposing.value = true
+}
+
+function onSearchCompositionEnd(): void {
+  isComposing.value = false
+}
+
+function onSearchEnter(event: KeyboardEvent): void {
+  if (isComposing.value || event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  submitSearch()
+}
+
+function onFilterKeydown(event: KeyboardEvent): void {
+  if (isComposing.value || event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  addFilter()
+}
 
 /** 二步筛选输入框草稿；回车 / 点「添加」后交给 store 归一化并触发服务端重新请求 */
 const filterDraft = ref('')
@@ -106,13 +141,14 @@ async function download(url: string, provider: string): Promise<void> {
   }
 }
 
-function toggleFavorite(image: FeedImage): void {
-  if (favorites.has(image.url)) {
-    void favorites.remove(image.url).then(() => toast.push('已取消收藏'))
-    return
-  }
-  void favorites
-    .add({
+async function toggleFavorite(image: FeedImage): Promise<void> {
+  try {
+    if (favorites.has(image.url)) {
+      await favorites.remove(image.url)
+      toast.push('已取消收藏')
+      return
+    }
+    const added = await favorites.add({
       url: image.url,
       provider: image.provider,
       post_id: image.post_id,
@@ -124,11 +160,14 @@ function toggleFavorite(image: FeedImage): void {
       width: image.width ?? null,
       height: image.height ?? null
     })
-    .then((added) => toast.push(added ? '已收藏' : '已在收藏中'))
+    toast.push(added ? '已收藏' : '已在收藏中')
+  } catch {
+    toast.push('操作失败：存储不可用或空间不足', 'error')
+  }
 }
 
 function submitSearch(): void {
-  void gallery.reload()
+  gallery.setKeyword(draftKeyword.value.trim())
 }
 
 function setupObserver(): void {
@@ -154,20 +193,53 @@ function setupObserver(): void {
   observer.observe(sentinel.value)
 }
 
+function defaultsSignature(): string {
+  return [settings.defaultProvider, settings.defaultGame, settings.pageSize].join('|')
+}
+
+let unmounted = false
+let appliedSettingsVersion = -1
+
 onMounted(async () => {
   await gallery.ensureMeta()
+  if (unmounted) return
   if (gallery.meta) {
-    gallery.applyDefaults()
-    await gallery.reload()
+    const sig = defaultsSignature()
+    const needDefaults =
+      !gallery.initialized ||
+      !gallery.loaded ||
+      !gallery.images.length ||
+      lastDefaultsSignature !== sig
+    if (needDefaults) {
+      gallery.applyDefaults()
+      lastDefaultsSignature = sig
+      await gallery.reload()
+      if (unmounted) return
+    }
+    appliedSettingsVersion = settings.settingsVersion
   }
   setupObserver()
 })
 
-watch(sentinel, () => setupObserver())
+// 用户在设置页保存了新默认值（仅默认源/游戏/每页张数变化时重载；切换亮暗主题不重置画廊）
 watch(
-  () => gallery.count,
-  () => setupObserver()
+  () => [settings.defaultProvider, settings.defaultGame, settings.pageSize] as const,
+  (vals) => {
+    const version = settings.settingsVersion
+    if (unmounted || version === appliedSettingsVersion || !gallery.meta) return
+    const sig = vals.join('|')
+    if (sig === lastDefaultsSignature) {
+      appliedSettingsVersion = version
+      return
+    }
+    lastDefaultsSignature = sig
+    appliedSettingsVersion = version
+    gallery.applyDefaults()
+    void gallery.reload()
+  }
 )
+
+watch(sentinel, () => setupObserver())
 // 切 provider / game / source 时 store 会清空已选关键词；未提交的输入草稿也一起清掉
 watch(
   () => `${gallery.providerId}|${gallery.gameId}|${gallery.sourceId}`,
@@ -177,6 +249,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  unmounted = true
   observer?.disconnect()
   observer = null
 })
@@ -196,8 +269,7 @@ onBeforeUnmount(() => {
         </p>
         <h1 class="page-head__title">画廊</h1>
         <p class="page-head__sub">
-          米游社 / 森空岛 / 库街区 / HoYoLAB 公开 cos 作品的每日选辑。按行铺排，每帖首图标注标题与张数，
-          点开查看大图，也可收藏或下载。
+          米游社 / 森空岛 / 库街区 / HoYoLAB · 每日 cos 写真选辑
         </p>
       </div>
       <div class="page-head__aside">
@@ -212,7 +284,7 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <section class="filters" aria-label="筛选">
+    <section class="filters filter-panel" aria-label="筛选">
       <div class="filter-row">
         <span class="filter-label">PROVIDER</span>
         <div class="filter-scroll">
@@ -249,7 +321,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </div>
-      <div class="filter-row">
+      <div class="filter-row filter-row--source">
         <span class="filter-label">SOURCE</span>
         <div class="filter-scroll">
           <div class="tabs" id="kindTabs">
@@ -299,11 +371,13 @@ onBeforeUnmount(() => {
           id="searchInput"
           type="search"
           placeholder="输入关键词，回车搜索…"
-          :value="gallery.keyword"
+          :value="draftKeyword"
           aria-label="搜索关键词"
           enterkeyhint="search"
-          @input="gallery.keyword = ($event.target as HTMLInputElement).value"
-          @keyup.enter="submitSearch"
+          @input="draftKeyword = ($event.target as HTMLInputElement).value"
+          @compositionstart="onSearchCompositionStart"
+          @compositionend="onSearchCompositionEnd"
+          @keydown.enter="onSearchEnter"
         />
         <button class="btn btn--ghost" id="searchBtn" type="button" @click="submitSearch">
           搜索
@@ -318,11 +392,13 @@ onBeforeUnmount(() => {
               id="filterInput"
               type="text"
               :value="filterDraft"
-              placeholder="加关键词二次筛选（回车添加，可用逗号分隔多个）…"
+              placeholder="关键词二次筛选（回车添加，逗号分隔）…"
               aria-label="二次筛选关键词"
               enterkeyhint="enter"
               @input="filterDraft = ($event.target as HTMLInputElement).value"
-              @keyup.enter="addFilter"
+              @compositionstart="onSearchCompositionStart"
+              @compositionend="onSearchCompositionEnd"
+              @keydown.enter="onFilterKeydown"
             />
             <button class="btn btn--ghost kw-btn" id="filterAdd" type="button" @click="addFilter">
               添加
@@ -364,7 +440,7 @@ onBeforeUnmount(() => {
     <SkeletonGrid v-if="gallery.loading" :posts="6" />
 
     <StateBlock
-      v-else-if="gallery.error"
+      v-else-if="gallery.error && !gallery.images.length"
       tone="boxed"
       eyebrow="ERROR / 请求失败"
       title="暂时没能取到内容"
@@ -408,7 +484,7 @@ onBeforeUnmount(() => {
       title="没有找到相关作品"
       text="试试切换游戏或来源，也可以回到热门榜单重新开始。"
     >
-      <RouterLink class="btn btn--accent" to="/gallery">回到画廊</RouterLink>
+      <button class="btn btn--accent" type="button" @click="gallery.reload()">重新加载</button>
     </StateBlock>
 
     <div v-else class="masonry masonry--posts" id="feedGrid">
@@ -432,12 +508,17 @@ onBeforeUnmount(() => {
     <div
       ref="sentinel"
       class="feed-more"
-      :class="{ 'is-loading': gallery.loadingMore, 'is-done': !gallery.hasMore && !!gallery.images.length }"
+      :class="{
+        'is-loading': gallery.loadingMore,
+        'is-error': !!gallery.loadMoreError,
+        'is-done': !gallery.hasMore && !gallery.loadMoreError && !!gallery.images.length
+      }"
     >
       <span class="feed-more__line" aria-hidden="true" />
       <div class="feed-more__inner">
-        <p class="feed-more__text">
+        <p class="feed-more__text" role="status">
           <template v-if="gallery.loadingMore">加载中…</template>
+          <template v-else-if="gallery.loadMoreError">{{ gallery.loadMoreError }}</template>
           <template v-else-if="!gallery.images.length">—</template>
           <template v-else-if="gallery.hasMore">继续下滑加载更多</template>
           <template v-else-if="!gallery.hasMore">
@@ -445,7 +526,16 @@ onBeforeUnmount(() => {
           </template>
         </p>
         <button
-          v-if="gallery.hasMore && !filteredEmpty"
+          v-if="gallery.loadMoreError && gallery.images.length"
+          class="feed-more__btn feed-more__btn--retry"
+          type="button"
+          :disabled="gallery.loadingMore"
+          @click="gallery.loadMore()"
+        >
+          加载更多失败 · 点击重试
+        </button>
+        <button
+          v-else-if="gallery.hasMore && !filteredEmpty"
           class="feed-more__btn"
           type="button"
           @click="gallery.loadMore()"
