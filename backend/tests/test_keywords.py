@@ -10,7 +10,6 @@ from typing import Any
 from urllib.parse import parse_qs
 
 import pytest
-
 from conftest import (
     HOYOLAB_POST_ID,
     hoyolab_image_url,
@@ -21,6 +20,7 @@ from conftest import (
     x_search_payload,
     x_tweet,
 )
+
 from cosgallery.providers.x import QUERY_POOLS
 from cosgallery.utils import join_query, matches_keywords, normalize_keywords
 

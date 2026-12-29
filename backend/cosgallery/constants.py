@@ -8,6 +8,12 @@ from typing import Final
 MAX_KEYWORDS: Final[int] = 20
 MAX_KEYWORD_LENGTH: Final[int] = 64
 
+#: feed 搜索关键词（keyword）最大长度：trim 后不超过 100 字符
+MAX_SEARCH_KEYWORD_LENGTH: Final[int] = 100
+
+#: 帖子 ID 规则（契约 §4.4）：纯 ASCII 数字或森空岛安全字符
+NUMERIC_POST_ID_PROVIDERS: Final[frozenset[str]] = frozenset({"miyoushe", "kuro", "hoyolab", "x"})
+
 #: 应用展示名（/api/meta 的 app 字段）
 APP_NAME: Final[str] = "Cos 画廊"
 

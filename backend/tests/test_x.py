@@ -9,7 +9,6 @@ from __future__ import annotations
 import httpx
 import pytest
 import pytest_asyncio
-
 from conftest import (
     X_BA_TWEET_ID,
     X_MISSING_TWEET_ID,
@@ -32,6 +31,7 @@ from conftest import (
     x_tweet,
     x_video_media,
 )
+
 from cosgallery.constants import MAX_CURSOR_LENGTH
 from cosgallery.errors import UpstreamError
 from cosgallery.providers.base import Provider, flatten_images
@@ -776,7 +776,7 @@ async def test_long_x_cursor_roundtrip(providers, fake_upstream):
     ]
     assert page.next_cursor == "1|"
     # 后端游标上限必须放得下「索引 + 428 字符 cursor」
-    assert MAX_CURSOR_LENGTH >= len(f"0|{long_cursor}")
+    assert len(f"0|{long_cursor}") <= MAX_CURSOR_LENGTH
 
 
 @pytest.mark.parametrize("cursor", ["abc", "0", "9|", "-1|", "1.5|", "|DAAD"])
@@ -822,7 +822,7 @@ async def test_unconfigured_base_raises(tmp_path, fake_upstream):
     try:
         with pytest.raises(UpstreamError) as excinfo:
             await provider.feed(game_of(provider, "原神"), "hot")
-        assert "未配置 X-Proxy（COS_X_PROXY_BASE）" == excinfo.value.detail
+        assert excinfo.value.detail == "未配置 X-Proxy（COS_X_PROXY_BASE）"
         with pytest.raises(UpstreamError):
             await provider.post_detail(X_PHOTO_TWEET_ID)
     finally:

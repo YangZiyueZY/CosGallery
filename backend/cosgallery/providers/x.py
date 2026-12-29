@@ -37,7 +37,7 @@ import httpx
 
 from ..config import Settings
 from ..constants import DEFAULT_USER_AGENT
-from ..errors import UpstreamError
+from ..errors import InvalidCursorError, UpstreamError
 from ..utils import join_query, normalize_keywords
 from .base import (
     FeedPage,
@@ -386,6 +386,8 @@ class XProvider:
         base = self._base()
         media_base = self.media_base
         cursor_value = _text(cursor)
+        if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cursor_value):
+            raise InvalidCursorError("翻页游标无效")
         seen: set[str] = set()
         posts: list[dict[str, Any]] = []
         next_cursor: str | None = None
@@ -493,12 +495,17 @@ def _parse_cursor(cursor: str | None, pool_size: int) -> tuple[int, str]:
     if not text:
         return 0, ""
     index_text, sep, raw = text.partition("|")
-    if not sep:
-        raise UpstreamError("翻页游标无效")
-    index = _int_or_none(index_text)
-    if index is None or index < 0 or index >= pool_size:
-        raise UpstreamError("翻页游标无效")
-    return index, raw.strip()
+    if not sep or not re.fullmatch(r"[0-9]+", index_text):
+        raise InvalidCursorError("翻页游标无效")
+    index = int(index_text)
+    cursor_part = raw.strip()
+    if (
+        index < 0
+        or index >= pool_size
+        or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cursor_part)
+    ):
+        raise InvalidCursorError("翻页游标无效")
+    return index, cursor_part
 
 
 # ---------------------------------------------------------------------------

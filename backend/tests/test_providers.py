@@ -11,7 +11,6 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 import pytest_asyncio
-
 from conftest import (
     KURO_VIDEO_COVER,
     KURO_VIDEO_ID,
@@ -38,6 +37,7 @@ from conftest import (
     skland_search_payload,
     vod_signature,
 )
+
 from cosgallery.errors import UpstreamError
 from cosgallery.providers.base import flatten_images
 from cosgallery.providers.kuro import KuroProvider, video_signature

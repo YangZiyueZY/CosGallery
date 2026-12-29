@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import pytest
-
 from conftest import IMAGE_BYTES
+
 from cosgallery.security import validate_image_url
 
 GOOD = "https://upload-bbs.miyoushe.com/upload/2026/12/07/a.jpg"
@@ -118,7 +118,7 @@ async def test_download_is_attachment(api, fake_upstream):
     assert response.content == IMAGE_BYTES
     assert response.headers["content-disposition"].startswith("attachment;")
     assert "a.webp" in response.headers["content-disposition"]
-    assert response.headers["content-length"] == str(len(IMAGE_BYTES))
+    assert "content-length" not in response.headers  # 契约 §4.6 不转发上游 Content-Length
 
 
 async def test_download_rejects_bad_url(api):

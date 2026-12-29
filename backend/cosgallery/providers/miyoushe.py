@@ -26,7 +26,7 @@ import httpx
 
 from ..config import Settings
 from ..constants import DEFAULT_USER_AGENT, IMAGE_WHITELIST
-from ..errors import UpstreamError
+from ..errors import InvalidCursorError, UpstreamError
 from ..utils import SEARCH_KEYWORD_BASE, join_query, matches_keywords, normalize_keywords
 from .base import (
     FeedPage,
@@ -213,6 +213,8 @@ class MiyousheProvider:
             paginated = source in PAGINATED_SOURCES
 
         last_id = (cursor or "").strip()
+        if last_id and (not last_id.isascii() or not last_id.isdigit()):
+            raise InvalidCursorError("翻页游标无效")
         if paginated and last_id:
             params["last_id"] = last_id
 

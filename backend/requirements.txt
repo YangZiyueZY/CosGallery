@@ -1,4 +1,6 @@
-fastapi>=0.110
-uvicorn>=0.27
-httpx>=0.27
-pydantic>=2.5
+# 运行时依赖：与 pyproject.toml [project.dependencies] 保持一致（当前测试通过版本为下限，同大版本内可复现）。
+# 升级方法：在虚拟环境中升级依赖并跑通 pytest -q 后，同步更新本文件与 pyproject.toml 的版本约束。
+fastapi>=0.162.7,<1.0
+uvicorn>=0.54.0,<1.0
+httpx>=0.28.1,<1.0
+pydantic>=2.14.3,<3.0

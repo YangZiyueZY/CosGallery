@@ -7,16 +7,20 @@
 from __future__ import annotations
 
 import logging
+import re
 import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator
+from typing import Any
 
 import httpx
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import Message, Receive, Scope, Send
 
 from . import __version__
 from .config import Settings
@@ -35,6 +39,8 @@ SECURITY_HEADERS: dict[str, str] = {
     "X-Frame-Options": "DENY",
 }
 
+REQUEST_ID_PATTERN: re.Pattern[str] = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
 OPENAPI_TAGS: list[dict[str, Any]] = [
     {"name": "基础", "description": "健康检查、元信息与文档"},
     {"name": "画廊", "description": "帖子/图片列表（按数据源 + 游戏 + 来源）"},
@@ -42,26 +48,122 @@ OPENAPI_TAGS: list[dict[str, Any]] = [
     {"name": "图片", "description": "白名单图片代理与单图下载中转"},
 ]
 
-API_DESCRIPTION = """
-cosgallery 公开只读 API（v{version}）。
+API_DESCRIPTION = f"""
+cosgallery 公开只读 API（v{__version__}）。
 
 - 基地址：http://<host>:<port>，接口统一前缀 /api，全部为 GET 只读。
-- 语义版本：当前 v{api_version}，随每个响应头 X-API-Version 返回。
+- 语义版本：当前 v{API_VERSION}，随每个响应头 X-API-Version 返回。
 - 响应头：X-Request-ID、X-API-Version、X-Cache(HIT|MISS|STALE|STALE-ERROR|BYPASS)、
   X-RateLimit-Limit/Remaining/Reset（限流）。
 - 错误模型：失败统一返回 detail / code / request_id 三个字段。
-- 数据源：米游社（miyoushe）、森空岛（skland）、库街区（kuro）、HoYoLAB（hoyolab），
-  游戏与来源以 /api/meta 为准。
-- 缓存：feed 600s、帖子 1800s、meta 600s；过期先返回旧值并后台刷新。
-""".format(version=__version__, api_version=API_VERSION)
+- 数据源：米游社（miyoushe）、森空岛（skland）、库街区（kuro）、HoYoLAB（hoyolab）、
+  X (Twitter)（x，经 X-Proxy 只读代理），游戏与来源以 /api/meta 为准。
+- 缓存：feed 600s、帖子 1800s（404 空结果仅 90s）、meta 600s；过期先返回旧值并后台刷新，
+  后台刷新失败后返回 STALE-ERROR 旧值。
+- 下载中转 /api/download：供无 CORS 的森空岛 / HoYoLAB 等来源下载，上限 20MB。
+"""
 
 
-def _error_payload(request: Request, detail: str, code: str) -> dict[str, Any]:
+def _error_payload(
+    request_id: str | None, detail: str, code: str
+) -> dict[str, Any]:
     return {
         "detail": detail,
         "code": code,
-        "request_id": getattr(request.state, "request_id", None),
+        "request_id": request_id,
     }
+
+
+def _apply_response_headers(
+    headers: MutableHeaders,
+    *,
+    path: str,
+    status_code: int,
+    request_id: str,
+    cache: str,
+) -> None:
+    headers["X-Request-ID"] = request_id
+    headers["X-API-Version"] = API_VERSION
+    headers["X-Cache"] = cache
+    is_media = path in {"/api/image", "/api/download"}
+    success = 200 <= status_code < 300
+
+    if is_media and success:
+        headers["Cache-Control"] = "public, max-age=86400"
+        headers["X-Content-Type-Options"] = "nosniff"
+        return
+
+    if path == "/api/docs.md" and success:
+        headers["Cache-Control"] = "public, max-age=300"
+    else:
+        headers["Cache-Control"] = "no-store"
+    for name, value in SECURITY_HEADERS.items():
+        headers.setdefault(name, value)
+
+
+class _HeaderEnvelopeMiddleware:
+    """最外层纯 ASGI 中间件：统一兜底 500 并给所有响应（含 4xx/5xx）写齐契约响应头。
+
+    纯 ASGI 实现而非 BaseHTTPMiddleware，避免 ServerErrorMiddleware 在更外层生成 500
+    响应时丢失自定义头与 CORS 头的竞态。
+    """
+
+    def __init__(self, app: Any, cors_origins: list[str] | None = None) -> None:
+        self.app = app
+        self.cors_origins = cors_origins or []
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        request = Request(scope)
+        incoming = request.headers.get("X-Request-ID") or ""
+        request_id = (
+            incoming if REQUEST_ID_PATTERN.fullmatch(incoming) else uuid.uuid4().hex
+        )
+        scope.setdefault("state", {})
+        scope["state"]["request_id"] = request_id
+        scope["state"].setdefault("cache", "BYPASS")
+
+        path = scope.get("path", "")
+        started = False
+
+        async def send_wrapper(message: Message) -> None:
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+                raw = list(message.get("headers", []))
+                headers = MutableHeaders(raw=raw)
+                cache = str(scope["state"].get("cache") or "BYPASS")
+                _apply_response_headers(
+                    headers,
+                    path=path,
+                    status_code=message["status"],
+                    request_id=request_id,
+                    cache=cache,
+                )
+                message = {**message, "headers": headers.raw}
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_wrapper)
+        except Exception as exc:
+            if started:
+                raise
+            logger.exception("未处理异常 %s：%s", path, exc)
+            response: Response = JSONResponse(
+                status_code=500,
+                content=_error_payload(
+                    request_id, "服务器内部错误", ErrorCode.INTERNAL_ERROR
+                ),
+            )
+            origin = request.headers.get("origin")
+            if origin and ("*" in self.cors_origins or origin in self.cors_origins):
+                response.headers["Access-Control-Allow-Origin"] = (
+                    "*" if "*" in self.cors_origins else origin
+                )
+            await response(scope, receive, send_wrapper)
 
 
 def create_app(
@@ -109,7 +211,9 @@ def create_app(
         logger.debug("请求参数校验失败 %s：%s", request.url.path, exc.errors())
         return JSONResponse(
             status_code=400,
-            content=_error_payload(request, "请求参数校验失败", ErrorCode.BAD_REQUEST),
+            content=_error_payload(
+                request.state.request_id, "请求参数校验失败", ErrorCode.BAD_REQUEST
+            ),
         )
 
     @app.exception_handler(StarletteHTTPException)
@@ -126,24 +230,18 @@ def create_app(
         )
         return JSONResponse(
             status_code=exc.status_code,
-            content=_error_payload(request, detail, code),
+            content=_error_payload(request.state.request_id, detail, code),
             headers=getattr(exc, "headers", None),
         )
 
-    @app.exception_handler(Exception)
-    async def _unhandled_handler(request: Request, exc: Exception) -> JSONResponse:
-        logger.exception("未处理异常 %s：%s", request.url.path, exc)
-        return JSONResponse(
-            status_code=500,
-            content=_error_payload(request, "服务器内部错误", ErrorCode.INTERNAL_ERROR),
-        )
-
-    # ---- 中间件：先注册的在内层，后注册的在外层 -------------------------
-    # 执行顺序（外 -> 内）：CORS -> 安全响应头 -> 请求上下文 -> 限流 -> 路由
+    # ---- 中间件：后注册在外层 -------------------------------------------
     limiter: RateLimiter = app.state.limiter
 
     @app.middleware("http")
-    async def _rate_limit(request: Request, call_next):  # type: ignore[no-untyped-def]
+    async def _rate_limit(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
         path = request.url.path
         if not path.startswith("/api") or path == "/api/health":
             return await call_next(request)
@@ -152,32 +250,18 @@ def create_app(
         if not decision.allowed:
             return JSONResponse(
                 status_code=429,
-                content=_error_payload(request, "请求过于频繁，请稍后重试", ErrorCode.RATE_LIMITED),
+                content=_error_payload(
+                    request.state.request_id,
+                    "请求过于频繁，请稍后重试",
+                    ErrorCode.RATE_LIMITED,
+                ),
                 headers=decision.headers(),
             )
         response = await call_next(request)
         response.headers.update(decision.headers())
         return response
 
-    @app.middleware("http")
-    async def _request_context(request: Request, call_next):  # type: ignore[no-untyped-def]
-        incoming = (request.headers.get("X-Request-ID") or "").strip()[:64]
-        request_id = incoming or uuid.uuid4().hex[:12]
-        request.state.request_id = request_id
-        request.state.cache = "BYPASS"
-        response = await call_next(request)
-        response.headers["X-Request-ID"] = request_id
-        response.headers["X-API-Version"] = API_VERSION
-        response.headers["X-Cache"] = getattr(request.state, "cache", "BYPASS")
-        return response
-
-    @app.middleware("http")
-    async def _security_headers(request: Request, call_next):  # type: ignore[no-untyped-def]
-        response = await call_next(request)
-        for name, value in SECURITY_HEADERS.items():
-            response.headers.setdefault(name, value)
-        return response
-
+    # CORS 在限流之外：预检请求不受限流，跨域错误响应也带 CORS 头
     app.add_middleware(
         CORSMiddleware,
         allow_origins=resolved.cors_origin_list,
@@ -196,5 +280,23 @@ def create_app(
         ],
         max_age=600,
     )
+    # 最外层契约头信封（在 CORS 之外，500 / 429 / 404 也带 CORS 响应头与统一头）
+    app.add_middleware(_HeaderEnvelopeMiddleware, cors_origins=resolved.cors_origin_list)
 
+    _original_openapi = app.openapi
+
+    def _custom_openapi() -> dict[str, Any]:
+        spec = _original_openapi()
+        # 将 count 的 nullable anyOf 展平为带 minimum/maximum 的对象，与契约 OpenAPI 对齐
+        for param in spec.get("paths", {}).get("/api/feed", {}).get("get", {}).get("parameters", []):
+            if param.get("name") == "count":
+                schema = param.get("schema", {})
+                any_of = schema.get("anyOf")
+                if isinstance(any_of, list):
+                    merged = {k: v for item in any_of if isinstance(item, dict) for k, v in item.items()}
+                    merged["nullable"] = True
+                    param["schema"] = merged
+        return spec
+
+    app.openapi = _custom_openapi  # type: ignore[method-assign]
     return app

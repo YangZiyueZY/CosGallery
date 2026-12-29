@@ -53,8 +53,8 @@ def provider_for_url(url: str | None) -> str | None:
 def validate_image_url(url: str | None, provider: str | None = None) -> str:
     """校验图片地址；不合法抛 ValueError（路由层映射为 400）。"""
 
-    text = (url or "").strip()
-    if not text:
+    text = url if isinstance(url, str) else ""
+    if not text or text != text.strip():
         raise ValueError("不支持的图片地址")
     if len(text) > MAX_URL_LENGTH:
         raise ValueError("图片地址过长")
@@ -93,9 +93,10 @@ def validate_image_url(url: str | None, provider: str | None = None) -> str:
         raise ValueError("仅支持 443 端口的图片地址")
 
     if provider is not None:
-        whitelist = IMAGE_WHITELIST.get(provider)
+        key = str(provider).strip().lower()
+        whitelist = IMAGE_WHITELIST.get(key)
         if whitelist is None:
-            raise ValueError("不支持的图片地址")
+            raise ValueError("不支持的数据源")
         hosts, suffixes = whitelist
         if not _host_allowed(host, hosts, suffixes):
             raise ValueError("不支持的图片地址")

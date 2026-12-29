@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Final
 
@@ -78,7 +79,7 @@ class Settings(BaseModel):
     #: 是否信任 X-Forwarded-For / X-Real-IP（部署在可信反代 / CDN 后面时打开）
     trust_proxy_headers: bool = False
     #: /api/download 单文件上限（字节）
-    download_max_bytes: int = Field(default=20 * 1024 * 1024, ge=1024)
+    download_max_bytes: int = Field(default=20 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024)
     #: CORS 白名单（逗号分隔；"*" 表示任意来源，仅本地调试建议）
     cors_origins: str = (
         "http://localhost:5173,http://127.0.0.1:5173,"
@@ -121,10 +122,8 @@ class Settings(BaseModel):
         """从环境变量装配 Settings；非法值回退默认值并告警。"""
 
         base = Path(base_dir) if base_dir is not None else Path.cwd()
-        try:
+        with suppress(OSError):  # pragma: no cover - 极端路径
             base = base.expanduser().resolve()
-        except OSError:  # pragma: no cover - 极端路径
-            pass
         defaults = cls(base_dir=base)
         values: dict[str, Any] = {}
         for env_name, (field, kind) in ENV_FIELDS.items():

@@ -31,7 +31,7 @@ import httpx
 
 from ..config import Settings
 from ..constants import DEFAULT_USER_AGENT, IMAGE_WHITELIST
-from ..errors import UpstreamError
+from ..errors import InvalidCursorError, UpstreamError
 from ..utils import join_query, normalize_keywords
 from .base import (
     FeedPage,
@@ -77,6 +77,17 @@ _HTML_TAG: Final[re.Pattern[str]] = re.compile(r"<[^>]*>")
 
 #: topic 游标里的 last_id 允许的字符（防御注入；上游是数字串）
 _LAST_ID: Final[re.Pattern[str]] = re.compile(r"[0-9A-Za-z_-]+")
+_ASCII_DIGITS: Final[re.Pattern[str]] = re.compile(r"[0-9]+")
+
+#: 详情接口「帖子不存在/已删除」提示关键词（不猜测不确定的 retcode，避免误伤限流码）
+_MISSING_POST_KEYWORDS: Final[tuple[str, ...]] = (
+    "帖子不存在",
+    "已删除",
+    "不存在",
+    "not found",
+    "not exist",
+    "deleted",
+)
 
 #: 游戏 -> 上游 game_id
 GAME_IDS: Final[dict[str, int]] = {"原神": 2, "绝区零": 8, "星穹铁道": 6}
@@ -201,7 +212,7 @@ class HoyolabProvider:
         pid = str(post_id or "").strip()
         if not pid:
             return None
-        data = await self._get(DETAIL_PATH, {"post_id": pid})
+        data = await self._get(DETAIL_PATH, {"post_id": pid}, allow_not_found=True)
         wrapper = data.get("post")
         if not isinstance(wrapper, dict):
             return None
@@ -223,7 +234,9 @@ class HoyolabProvider:
             "x-rpc-language": "zh-cn",
         }
 
-    async def _get(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
+    async def _get(
+        self, path: str, params: dict[str, Any], *, allow_not_found: bool = False
+    ) -> dict[str, Any]:
         try:
             async with self._semaphore:
                 response = await self._client.get(HOST + path, params=params)
@@ -237,6 +250,11 @@ class HoyolabProvider:
         if not isinstance(body, dict):
             body = {}
         code = body.get("retcode")
+        if allow_not_found and (
+            response.status_code == 404
+            or _is_missing_post_response(body)
+        ):
+            return {}
         if response.status_code != 200 or (code is not None and code != 0):
             logger.warning(
                 "HoYoLAB 接口失败 %s：HTTP %s retcode=%s", path, response.status_code, code
@@ -471,9 +489,11 @@ def _page_number(cursor: str | None) -> int:
     text = str(cursor).strip()
     if not text:
         return 1
-    page = _int_or_none(text)
-    if page is None or page < 1:
-        raise UpstreamError("翻页游标无效")
+    if not _ASCII_DIGITS.fullmatch(text):
+        raise InvalidCursorError("翻页游标无效")
+    page = int(text)
+    if page < 1:
+        raise InvalidCursorError("翻页游标无效")
     return page
 
 
@@ -485,16 +505,23 @@ def _topic_cursor(cursor: str | None, topic_count: int) -> tuple[int, str]:
     text = str(cursor).strip()
     if not text:
         return 0, "0"
-    index_text, _, last_id = text.partition(":")
-    index = _int_or_none(index_text)
-    if (
-        index is None
-        or index < 0
-        or index >= topic_count
-        or not _LAST_ID.fullmatch(last_id)
-    ):
-        raise UpstreamError("翻页游标无效")
+    index_text, sep, last_id = text.partition(":")
+    if not sep or not _ASCII_DIGITS.fullmatch(index_text) or not _LAST_ID.fullmatch(last_id):
+        raise InvalidCursorError("翻页游标无效")
+    index = int(index_text)
+    if index < 0 or index >= topic_count:
+        raise InvalidCursorError("翻页游标无效")
     return index, last_id
+
+
+def _is_missing_post_response(body: dict[str, Any]) -> bool:
+    message = str(body.get("message") or body.get("msg") or "").strip().lower()
+    if not message:
+        return False
+    # 限流/风控提示绝不映射 404
+    if any(kw in message for kw in ("限流", "频繁", "too many", "rate limit")):
+        return False
+    return any(kw in message for kw in _MISSING_POST_KEYWORDS)
 
 
 def _int_or_none(value: Any) -> int | None:

@@ -1,5 +1,9 @@
 # 运行时数据（SQLite 缓存、配置）
-data/
+/data/
+backend/data/
+build/
+!backend/cosgallery/data/
+!backend/cosgallery/data/*.md
 
 # Python
 __pycache__/

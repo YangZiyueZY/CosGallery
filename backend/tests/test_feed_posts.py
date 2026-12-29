@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
 from conftest import (
     HOYOLAB_POST_ID,
     KURO_VIDEO_COVER,
@@ -19,7 +18,6 @@ from conftest import (
     miyoushe_video_detail_payload,
     miyoushe_video_list_payload,
 )
-
 
 REQUIRED_FEED_KEYS = {
     "provider",

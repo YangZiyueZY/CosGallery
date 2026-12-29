@@ -9,7 +9,6 @@ from __future__ import annotations
 import httpx
 import pytest
 import pytest_asyncio
-
 from conftest import (
     HOYOLAB_HOST,
     HOYOLAB_POST_ID,
@@ -25,6 +24,7 @@ from conftest import (
     hoyolab_video_only_payload,
     make_settings,
 )
+
 from cosgallery.config import Settings
 from cosgallery.constants import DEFAULT_USER_AGENT
 from cosgallery.errors import UpstreamError

@@ -27,10 +27,17 @@ def iso_now() -> str:
 
 
 def sha256_key(*parts: Any) -> str:
-    """把若干片段拼成稳定短键（sha256 十六进制，契约 §5 的缓存键算法）。"""
+    """v2 防碰撞缓存键：UTF-8 字节长度前缀编码 + 'cg2:' 前缀后 sha256 hex（契约 §5）。
 
-    raw = "|".join("" if part is None else str(part) for part in parts)
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    编码：对有序 parts 逐项拼 "<utf8_byte_len(part)>:<part>"，整体前置 "cg2:" 后 sha256。
+    与 JS 端 parts.map(p => utf8ByteLen(p) + ':' + p).join('') 字节级一致。
+    """
+
+    encoded = "".join(
+        f"{len(text.encode('utf-8'))}:{text}"
+        for text in ("" if part is None else str(part) for part in parts)
+    )
+    return hashlib.sha256(("cg2:" + encoded).encode("utf-8")).hexdigest()
 
 
 def normalize_cursor(value: Any) -> str | None:
@@ -156,15 +163,23 @@ def optional_count(value: Any, *, maximum: int, field: str = "数量") -> int | 
     return count
 
 
-def validate_post_id(value: str) -> str:
-    """帖子 ID 只允许字母/数字/下划线/中划线，长度受限。"""
+_ASCII_NUMERIC_ID: Final[re.Pattern[str]] = re.compile(r"^[0-9]+$")
+_SKLAND_ID: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
-    text = str(value or "").strip()
+
+def validate_post_id(value: str, provider: str | None = None) -> str:
+    """帖子 ID 校验（契约 §4.4）：ASCII 数字或森空岛安全字符，拒绝全角/Unicode 数字与首尾空白。"""
+
+    from .constants import NUMERIC_POST_ID_PROVIDERS
+
+    text = str(value or "")
     if not text:
         raise ValueError("帖子 ID 不能为空")
-    if len(text) > 64:
-        raise ValueError("帖子 ID 无效")
-    if not all(ch.isalnum() or ch in "_-" for ch in text):
+    if provider is not None and provider in NUMERIC_POST_ID_PROVIDERS:
+        if not _ASCII_NUMERIC_ID.fullmatch(text):
+            raise ValueError("帖子 ID 应为数字")
+        return text
+    if not _SKLAND_ID.fullmatch(text):
         raise ValueError("帖子 ID 无效")
     return text
 

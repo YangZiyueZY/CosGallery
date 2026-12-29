@@ -39,7 +39,7 @@ import httpx
 
 from ..config import Settings
 from ..constants import DEFAULT_USER_AGENT, IMAGE_WHITELIST
-from ..errors import UpstreamError
+from ..errors import InvalidCursorError, UpstreamError
 from ..utils import SEARCH_KEYWORD_BASE, join_query, normalize_keywords
 from .base import (
     FeedPage,
@@ -81,6 +81,11 @@ RETRY_CODES: Final[frozenset[int]] = frozenset({102, 220})
 
 #: 详情接口「帖子不存在」的错误码（上游统一返回参数错误）
 NOT_FOUND_CODES: Final[frozenset[int]] = frozenset({10000})
+
+#: code=10000 判定为帖子不存在时 msg 中允许出现的通用参数错误提示（详情接口参数已预校验）
+_NOT_FOUND_PARAM_MSGS: Final[frozenset[str]] = frozenset({"参数错误", "参数有误", "参数不合法"})
+
+_ASCII_PAGE_INDEX: Final[re.Pattern[str]] = re.compile(r"[1-9][0-9]*")
 
 #: 游戏 -> (gameId, forumId)
 _GAME_ARGS: Final[dict[str, tuple[int, int]]] = {"鸣潮": (3, 17)}
@@ -290,7 +295,7 @@ class KuroProvider:
                 return None
             status, body = payload
             code = body.get("code")
-        if allow_not_found and code in NOT_FOUND_CODES:
+        if allow_not_found and code in NOT_FOUND_CODES and _is_missing_post_msg(body):
             return None
         if status != 200 or code != 200:
             logger.warning("库街区接口失败 %s：HTTP %s code=%s", path, status, code)
@@ -600,14 +605,25 @@ def _topic_names(raw: Any) -> list[str]:
 
 
 def _page_index(cursor: str | None) -> int:
-    """翻页游标（pageIndex，1 起）；非法游标抛 UpstreamError。"""
+    """翻页游标（pageIndex，正整数页码）；非法游标抛 InvalidCursorError。"""
 
-    if not cursor:
+    if cursor is None:
         return 1
-    try:
-        return max(1, int(cursor))
-    except (TypeError, ValueError) as exc:
-        raise UpstreamError("翻页游标无效") from exc
+    text = str(cursor).strip()
+    if not text:
+        return 1
+    if not _ASCII_PAGE_INDEX.fullmatch(text):
+        raise InvalidCursorError("翻页游标无效")
+    return int(text)
+
+
+def _is_missing_post_msg(body: dict[str, Any]) -> bool:
+    """收敛 code=10000：仅帖子不存在提示或通用「参数错误」按 404 处理，其余当上游错误。"""
+
+    msg = str(body.get("msg") or body.get("message") or "").strip().lower()
+    if msg in _NOT_FOUND_PARAM_MSGS:
+        return True
+    return any(kw in msg for kw in ("不存在", "已删除", "未找到", "not found", "not exist", "deleted"))
 
 
 def _has_next(value: Any) -> bool:

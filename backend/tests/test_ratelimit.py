@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
 
 async def test_rate_limit_headers_on_success(api):
     response = await api.client.get("/api/meta")

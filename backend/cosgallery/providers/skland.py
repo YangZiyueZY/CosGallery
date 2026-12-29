@@ -32,7 +32,7 @@ import httpx
 
 from ..config import Settings
 from ..constants import DEFAULT_USER_AGENT, IMAGE_WHITELIST
-from ..errors import UpstreamError
+from ..errors import InvalidCursorError, UpstreamError
 from ..utils import SEARCH_KEYWORD_BASE, join_query, normalize_keywords
 from .base import (
     FeedPage,
@@ -160,6 +160,7 @@ class SklandProvider:
         keywords: list[str] | None = None,
     ) -> FeedPage:
         terms = normalize_keywords(keywords)
+        _validate_page_token(cursor)
         game_id, cate_id = _GAME_ARGS[game.name]
         # search：用户搜索词 + 关键词；其它来源带关键词时改走搜索接口（cosplay + 关键词），
         # 分页/游标沿用搜索接口（pageSize=10、sortType=2、pageToken），保留 gameId。
@@ -364,6 +365,18 @@ class SklandProvider:
             },
             tags=_tag_names(data.get("tags")),
         )
+
+
+def _validate_page_token(cursor: str | None) -> None:
+    """森空岛 pageToken：非空且不含空白/控制字符的文本（空/None 视为首页）。"""
+
+    if cursor is None:
+        return
+    token = str(cursor).strip()
+    if not token:
+        return
+    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in token):
+        raise InvalidCursorError("翻页游标无效")
 
 
 def _tag_names(raw: Any) -> list[str]:

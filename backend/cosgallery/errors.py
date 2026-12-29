@@ -86,6 +86,13 @@ class UpstreamError(RuntimeError):
         self.status = status
 
 
+class InvalidCursorError(UpstreamError, ValueError):
+    """翻页游标语法非法：同时是 UpstreamError 与 ValueError 的子类，路由映射 400 bad_request。"""
+
+    def __init__(self, detail: str = "翻页游标无效") -> None:
+        super().__init__(detail, status=400)
+
+
 class UpstreamUnavailable(UpstreamError):
     """上游连续失败、正在降级；映射为 503 upstream_unavailable。"""
 

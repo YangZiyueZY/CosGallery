@@ -1,8 +1,4 @@
-"""HTTP 路由：只读 /api/*（契约 §4）。
-
-保留 7 个接口：health / meta / feed / posts/{id} / image / download / openapi.json + docs.md。
-已删除（v3）：下载任务、定时任务、服务端收藏、配置写入、stats、/media 静态资源。
-"""
+"""HTTP 路由：只读 /api/*（契约 §4，v1.3 参数与游标归一化）。"""
 
 from __future__ import annotations
 
@@ -10,15 +6,22 @@ import logging
 from pathlib import Path
 from typing import Annotated, Any, Final
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from . import __version__
-from .constants import API_VERSION, MAX_COUNT
-from .errors import ERROR_RESPONSES, ApiError, ErrorCode, UpstreamError, UpstreamUnavailable
+from .constants import API_VERSION, MAX_COUNT, MAX_SEARCH_KEYWORD_LENGTH, NUMERIC_POST_ID_PROVIDERS
+from .errors import (
+    ERROR_RESPONSES,
+    ApiError,
+    ErrorCode,
+    InvalidCursorError,
+    UpstreamError,
+    UpstreamUnavailable,
+)
 from .providers.base import flatten_images
 from .security import validate_image_url
-from .services import AppContext, ImageTooLarge
+from .services import AppContext
 from .utils import (
     filename_for,
     iso_now,
@@ -34,7 +37,6 @@ api_router = APIRouter(prefix="/api", responses=ERROR_RESPONSES)
 
 _POST_NOT_FOUND: Final[str] = "帖子不存在或已删除"
 _UPSTREAM_GENERIC: Final[str] = "上游请求失败，请稍后重试"
-_IMAGE_FAILED: Final[str] = "图片拉取失败，请稍后重试"
 
 
 async def get_ctx(request: Request) -> AppContext:
@@ -51,8 +53,6 @@ CtxDep = Annotated[AppContext, Depends(get_ctx)]
 
 
 def _set_cache(request: Request, cache: str) -> None:
-    """记录本次响应的缓存状态，由中间件写入 X-Cache 响应头。"""
-
     request.state.cache = cache
 
 
@@ -70,15 +70,97 @@ def _resolve_game(provider: Any, value: str | None) -> Any:
     return game
 
 
+def _resolve_source(game: Any, raw: str | None) -> str:
+    """source 省略/空串 → game.sources[0].id；显式非法 source → 400。"""
+
+    text = (raw or "").strip()
+    if not text:
+        sources = getattr(game, "sources", ()) or ()
+        if not sources:
+            raise ApiError(400, "该游戏暂无可用来源", code=ErrorCode.BAD_REQUEST)
+        return str(sources[0].id)
+    if game.source(text) is None:
+        raise ApiError(400, f"暂不支持该来源：{text}", code=ErrorCode.BAD_REQUEST)
+    return text
+
+
+def _resolve_keyword(source: str, raw: str | None) -> str:
+    text = (raw or "").strip()
+    if len(text) > MAX_SEARCH_KEYWORD_LENGTH:
+        raise ApiError(400, f"搜索关键词最长 {MAX_SEARCH_KEYWORD_LENGTH} 字符", code=ErrorCode.BAD_REQUEST)
+    if source != "search":
+        return ""
+    if not text:
+        raise ApiError(400, "请指定搜索内容", code=ErrorCode.BAD_REQUEST)
+    return text
+
+
+def _resolve_provider_param(value: str | None) -> str | None:
+    """图片 / 下载可选 provider：省略或空串不限组；非空 trim+lower 后须为已知分组（x 已知但无白名单组）。"""
+
+    from .constants import IMAGE_WHITELIST
+
+    text = (value or "").strip().lower()
+    if not text:
+        return None
+    known = set(IMAGE_WHITELIST) | {"x"}
+    if text not in known:
+        raise ApiError(400, f"暂不支持该数据源：{value}", code=ErrorCode.BAD_REQUEST)
+    if text == "x":
+        # x 的媒体不走 /api/image 白名单；传入 provider=x 时白名单为空，只能 400
+        raise ApiError(400, "X 源图片不走白名单代理，不支持限定 provider=x", code=ErrorCode.BAD_REQUEST)
+    return text
+
+
 def _upstream_error(exc: Exception) -> ApiError:
     """把上游异常映射为契约 §2 的错误。"""
 
+    if isinstance(exc, InvalidCursorError):
+        return ApiError(400, str(exc) or "翻页游标无效", code=ErrorCode.BAD_REQUEST)
     if isinstance(exc, UpstreamUnavailable):
         return ApiError(503, exc.detail, code=ErrorCode.UPSTREAM_UNAVAILABLE)
     if isinstance(exc, UpstreamError):
-        return ApiError(502, exc.detail, code=ErrorCode.UPSTREAM_ERROR)
+        status = exc.status if exc.status in {502, 503} else 502
+        code = ErrorCode.UPSTREAM_UNAVAILABLE if status == 503 else ErrorCode.UPSTREAM_ERROR
+        return ApiError(status, exc.detail, code=code)
     logger.warning("上游调用出现未知异常：%s", exc, exc_info=True)
     return ApiError(502, _UPSTREAM_GENERIC, code=ErrorCode.UPSTREAM_ERROR)
+
+
+def _validate_cursor_for_provider(provider_id: str, source: str, cursor: str | None) -> None:
+    """游标语法预校验（请求上游之前）：不合法抛 InvalidCursorError（路由映射 400）。"""
+
+    if cursor is None:
+        return
+    if not cursor.isascii():
+        raise InvalidCursorError("翻页游标无效")
+
+    if provider_id == "kuro":
+        if not cursor.isdigit() or int(cursor) < 1:
+            raise InvalidCursorError("翻页游标无效")
+    elif provider_id == "miyoushe":
+        if not cursor.isdigit():
+            raise InvalidCursorError("翻页游标无效")
+    elif provider_id == "hoyolab":
+        if source == "topic" and ":" in cursor:
+            left, _, right = cursor.partition(":")
+            valid_right = bool(right) and all(
+                ch.isdigit() or ch.isalpha() or ch in "_-" for ch in right
+            )
+            if not left.isdigit() or not valid_right:
+                raise InvalidCursorError("翻页游标无效")
+        elif not cursor.isdigit() or int(cursor) < 1:
+            raise InvalidCursorError("翻页游标无效")
+    elif provider_id == "skland":
+        if not cursor or any(ch.isspace() for ch in cursor):
+            raise InvalidCursorError("翻页游标无效")
+    elif provider_id == "x":
+        if "|" in cursor:
+            left, _, right = cursor.partition("|")
+            if not left.isdigit() or int(left) < 0 or any(ch.isspace() for ch in right):
+                raise InvalidCursorError("翻页游标无效")
+        elif not cursor or any(ch.isspace() for ch in cursor):
+            raise InvalidCursorError("翻页游标无效")
 
 
 # ---------------------------------------------------------------------------
@@ -88,7 +170,7 @@ def _upstream_error(exc: Exception) -> ApiError:
     "/health",
     tags=["基础"],
     summary="健康检查",
-    description="轻量探针：不访问上游、不写库。适合监控 / 负载均衡使用。",
+    description="轻量探针：不访问上游、不计限流、不写库。响应 Cache-Control: no-store。",
 )
 async def health(ctx: CtxDep) -> dict[str, Any]:
     return {
@@ -107,7 +189,7 @@ async def health(ctx: CtxDep) -> dict[str, Any]:
     description=(
         "返回 app / version / providers / limits。"
         "providers[].games[].sources 是前端筛选行的唯一来源（不得硬编码）。"
-        "按 meta TTL（默认 1 天）缓存。"
+        "按 meta TTL（默认 600 秒）缓存。"
     ),
 )
 async def meta(request: Request, ctx: CtxDep) -> dict[str, Any]:
@@ -120,7 +202,8 @@ async def meta(request: Request, ctx: CtxDep) -> dict[str, Any]:
     "/openapi.json",
     tags=["基础"],
     summary="OpenAPI 3 规范（JSON）",
-    include_in_schema=False,
+    description="返回 OpenAPI 3 JSON 规范。",
+    include_in_schema=True,
 )
 async def openapi_json(request: Request) -> JSONResponse:
     _set_cache(request, "BYPASS")
@@ -131,15 +214,27 @@ async def openapi_json(request: Request) -> JSONResponse:
     "/docs.md",
     tags=["基础"],
     summary="Markdown 版接口文档",
-    description="返回仓库 docs/API.md 原文（text/markdown）。",
-    include_in_schema=False,
+    description="返回接口说明文档 API.md 原文（text/markdown）。",
+    include_in_schema=True,
 )
 async def docs_markdown(request: Request) -> FileResponse:
     _set_cache(request, "BYPASS")
-    path = Path(__file__).resolve().parents[2] / "docs" / "API.md"
-    if not path.is_file():
+    path = _docs_markdown_path()
+    if path is None:
         raise ApiError(404, "文档未找到", code=ErrorCode.NOT_FOUND)
     return FileResponse(path, media_type="text/markdown; charset=utf-8")
+
+
+def _docs_markdown_path() -> Path | None:
+    """优先包内 cosgallery/data/API.md（打包安装可用），其次回退仓库 docs/API.md。"""
+
+    packaged = Path(__file__).resolve().parent / "data" / "API.md"
+    if packaged.is_file():
+        return packaged
+    repo_doc = Path(__file__).resolve().parents[2] / "docs" / "API.md"
+    if repo_doc.is_file():
+        return repo_doc
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -152,10 +247,9 @@ async def docs_markdown(request: Request) -> FileResponse:
     description=(
         "按「数据源 + 游戏 + 来源」取一页帖子，并把每帖配图展开成扁平 images[]。"
         "count 省略/0 = 本页全部；cursor 传上页 next_cursor；has_more=false 表示到底。"
-        "keywords 为二步筛选关键词（逗号或中文逗号分隔，最多 20 个、每个 ≤64 字符）："
-        "拼进上游搜索词并在返回前做 AND 校验（title/text/tags/author），响应回显归一化数组。"
-        "服务端按 (provider|feed|source|game|keyword|cursor|keywords) 缓存 feed_ttl 秒，"
-        "过期先返回旧值（STALE）并后台刷新；refresh=1 跳过缓存。"
+        "keywords 为二步筛选关键词（逗号或中文逗号分隔，最多 20 个、每个 ≤64 字符）。"
+        "服务端按 cg2 字节长度前缀键缓存 feed_ttl 秒（默认 600s），"
+        "过期先返回旧值（STALE）并后台刷新；refresh 仅接受 0 或 1。"
     ),
 )
 async def feed(
@@ -165,8 +259,10 @@ async def feed(
         default="miyoushe", description="数据源：miyoushe / skland / kuro / hoyolab / x"
     ),
     game: str | None = Query(default=None, description="游戏名或别名；省略=该源首款游戏"),
-    source: str = Query(default="hot", description="来源 id（见 /api/meta）"),
-    keyword: str = Query(default="", description="source=search 时必填"),
+    source: str | None = Query(
+        default=None, description="来源 id（省略/空串 = 该游戏 sources 第一项，见 /api/meta）"
+    ),
+    keyword: str = Query(default="", description="source=search 时必填，最长 100 字符"),
     keywords: str = Query(
         default="",
         description=(
@@ -174,33 +270,36 @@ async def feed(
             "会拼进上游搜索词并做返回前 AND 校验"
         ),
     ),
-    count: int | None = Query(default=None, description="图片张数；省略或 0 = 全部"),
+    count: int | None = Query(
+        default=None, ge=0, le=500, description="图片张数；省略或 0 = 全部（上限 500）"
+    ),
     cursor: str | None = Query(default=None, description="上页 next_cursor；省略 = 第一页"),
-    refresh: int = Query(default=0, ge=0, le=1, description="1 = 跳过缓存"),
+    refresh: str | None = Query(
+        default=None, pattern="^[01]?$", description="仅接受 0 或 1（1 = 跳过缓存）"
+    ),
 ) -> dict[str, Any]:
     source_provider = _resolve_provider(ctx, provider)
     game_spec = _resolve_game(source_provider, game)
-    if game_spec.source(source) is None:
-        raise ApiError(400, f"暂不支持该来源：{source}", code=ErrorCode.BAD_REQUEST)
-    search_keyword = (keyword or "").strip()
-    if source == "search" and not search_keyword:
-        raise ApiError(400, "请指定搜索内容", code=ErrorCode.BAD_REQUEST)
+    source_id = _resolve_source(game_spec, source)
+    search_keyword = _resolve_keyword(source_id, keyword)
+    refresh_flag = (refresh or "") == "1"
     try:
         limit = optional_count(count, maximum=MAX_COUNT, field="图片数量")
         cursor_value = normalize_cursor(cursor)
+        _validate_cursor_for_provider(source_provider.id, source_id, cursor_value)
         keyword_values = normalize_keywords(keywords)
     except ValueError as exc:
-        raise ApiError(400, str(exc), code=ErrorCode.BAD_REQUEST) from exc
+        raise ApiError(400, str(exc) or "翻页游标无效", code=ErrorCode.BAD_REQUEST) from exc
 
     try:
         result = await ctx.feed(
             source_provider,
             game_spec,
-            source,
+            source_id,
             keyword=search_keyword,
             cursor=cursor_value,
             keywords=keyword_values,
-            refresh=bool(refresh),
+            refresh=refresh_flag,
         )
     except Exception as exc:
         raise _upstream_error(exc) from exc
@@ -210,8 +309,8 @@ async def feed(
     _set_cache(request, result.cache)
     return {
         "provider": source_provider.id,
-        "game": game_spec.name,
-        "source": source,
+        "game": game_spec.id,
+        "source": source_id,
         "keyword": search_keyword,
         "keywords": keyword_values,
         "count": limit,
@@ -234,8 +333,9 @@ async def feed(
     tags=["帖子"],
     summary="单帖详情",
     description=(
-        "按帖子 ID 取详情（三个 source 通用）。不存在返回 404 not_found；上游故障 502。"
-        "按 post_id 缓存 post_ttl 秒，refresh=1 跳过缓存。"
+        "按帖子 ID 取详情（5 个数据源通用）。miyoushe/kuro/hoyolab/x 的 post_id 须为纯 ASCII 数字，"
+        "skland 须匹配 ^[A-Za-z0-9_-]{1,64}$。不存在返回 404 not_found（缓存仅 90s）；"
+        "按 post_id 缓存 post_ttl（1800s），refresh=1 跳过缓存。"
     ),
 )
 async def post_detail(
@@ -245,18 +345,20 @@ async def post_detail(
     provider: str = Query(
         default="miyoushe", description="数据源：miyoushe / skland / kuro / hoyolab / x"
     ),
-    refresh: int = Query(default=0, ge=0, le=1, description="1 = 跳过缓存"),
+    refresh: str | None = Query(
+        default=None, pattern="^[01]?$", description="仅接受 0 或 1（1 = 跳过缓存）"
+    ),
 ) -> dict[str, Any]:
     source_provider = _resolve_provider(ctx, provider)
+    refresh_flag = (refresh or "") == "1"
     try:
-        pid = validate_post_id(post_id)
-        # 契约：米游社 / 库街区 / HoYoLAB 帖子 ID 必须纯数字；森空岛允许字母数字
-        if source_provider.id in {"miyoushe", "kuro", "hoyolab"} and not pid.isdigit():
+        pid = validate_post_id(post_id, source_provider.id)
+        if source_provider.id in NUMERIC_POST_ID_PROVIDERS and not pid.isascii():
             raise ValueError("帖子 ID 应为数字")
     except ValueError as exc:
         raise ApiError(400, str(exc), code=ErrorCode.BAD_REQUEST) from exc
     try:
-        result = await ctx.post(source_provider, pid, refresh=bool(refresh))
+        result = await ctx.post(source_provider, pid, refresh=refresh_flag)
     except Exception as exc:
         raise _upstream_error(exc) from exc
     detail = result.payload.get("detail")
@@ -275,9 +377,9 @@ async def post_detail(
     tags=["图片"],
     summary="图片流式代理",
     description=(
-        "把白名单内 CDN 图片流式透传（64 KiB 分块、不落盘、不跟随重定向）。"
-        "只接受 https、443 端口、provider 白名单域名、无 userinfo、长度 ≤2048 的地址。"
-        "响应 Cache-Control: public, max-age=86400。"
+        "把白名单内 CDN 图片流式透传（64 KiB 分块、不落盘），手动逐跳校验重定向最多 3 跳。"
+        "只接受 https、443 端口、provider 白名单域名、无 userinfo、长度 ≤2048 的地址，"
+        "且 Content-Type 为 image/*（不含 SVG）。响应 Cache-Control: public, max-age=86400。"
     ),
 )
 async def image(
@@ -287,16 +389,17 @@ async def image(
     provider: str | None = Query(default=None, description="限定白名单分组（可选）"),
 ) -> StreamingResponse:
     _set_cache(request, "BYPASS")
+    provider_key = _resolve_provider_param(provider)
     try:
-        safe_url = validate_image_url(url, provider)
+        safe_url = validate_image_url(url, provider_key)
     except ValueError as exc:
         raise ApiError(400, str(exc), code=ErrorCode.BAD_REQUEST) from exc
     try:
-        stream = await ctx.images.open(safe_url)
+        stream = await ctx.images.open(safe_url, provider_key)
     except Exception as exc:
         raise _upstream_error(exc) from exc
 
-    headers = {"Cache-Control": "public, max-age=86400"}
+    headers = {"Cache-Control": "public, max-age=86400", "X-Content-Type-Options": "nosniff"}
 
     async def _body():
         try:
@@ -314,8 +417,8 @@ async def image(
     tags=["图片"],
     summary="单图下载中转（attachment）",
     description=(
-        "白名单校验与 /api/image 相同；以 Content-Disposition: attachment 返回，"
-        "供无 CORS 的源（森空岛）下载。单文件上限 20 MB。"
+        "白名单校验与 /api/image 相同（支持可选 provider 参数限定分组，手动逐跳校验重定向最多 3 跳）；"
+        "以流式 Content-Disposition: attachment 返回，供无 CORS 的森空岛 / HoYoLAB 下载。上限 20 MB。"
     ),
 )
 async def download(
@@ -323,31 +426,56 @@ async def download(
     ctx: CtxDep,
     url: str = Query(default="", description="图片地址（https）"),
     provider: str | None = Query(default=None, description="限定白名单分组（可选）"),
-) -> Response:
+) -> StreamingResponse:
     _set_cache(request, "BYPASS")
+    provider_key = _resolve_provider_param(provider)
     try:
-        safe_url = validate_image_url(url, provider)
+        safe_url = validate_image_url(url, provider_key)
     except ValueError as exc:
         raise ApiError(400, str(exc), code=ErrorCode.BAD_REQUEST) from exc
 
     max_bytes = int(ctx.settings.download_max_bytes)
     try:
-        content, content_type = await ctx.images.read(safe_url, max_bytes=max_bytes)
-    except ImageTooLarge as exc:
-        raise ApiError(502, str(exc), code=ErrorCode.UPSTREAM_ERROR) from exc
+        stream = await ctx.images.open(safe_url, provider_key)
     except Exception as exc:
         raise _upstream_error(exc) from exc
 
-    name = filename_for(safe_url)
+    declared = stream.content_length
+    if declared is not None and declared > max_bytes:
+        await stream.aclose()
+        raise ApiError(502, "图片超过下载大小上限", code=ErrorCode.UPSTREAM_ERROR)
+
+    name = filename_for(stream.final_url or safe_url)
     headers = {
         "Content-Disposition": f"attachment; filename*=UTF-8''{name}",
-        "Content-Length": str(len(content)),
         "Cache-Control": "public, max-age=86400",
+        "X-Content-Type-Options": "nosniff",
     }
-    return Response(content=content, media_type=content_type, headers=headers)
+
+    async def _limited_body():
+        total = 0
+        try:
+            async for chunk in stream.iter_bytes():
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > max_bytes:
+                    # 流中途超限：截断当前块并终止上游流，保证不超发上限字节
+                    overflow = total - max_bytes
+                    emit = len(chunk) - overflow
+                    if emit > 0:
+                        yield chunk[:emit]
+                    logger.warning("下载流中途超过上限（%d 字节），已截断并关闭上游", max_bytes)
+                    break
+                yield chunk
+        finally:
+            await stream.aclose()
+
+    # 不转发上游 Content-Length，改用流式响应
+    return StreamingResponse(_limited_body(), media_type=stream.content_type, headers=headers)
 
 
-def _uptime(ctx: AppContext) -> float:
+def _uptime(ctx: Any) -> float:
     import time
 
     return time.monotonic() - ctx.started_at
