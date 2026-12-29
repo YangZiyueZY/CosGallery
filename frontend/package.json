@@ -8,10 +8,12 @@
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "vue-tsc --noEmit",
+    "test:unit": "vitest run",
     "ui": "node tests/ui_check.mjs",
     "mock": "node tests/mock-api.mjs"
   },
   "dependencies": {
+    "dompurify": "^3.5.2",
     "hls.js": "^1.7.5",
     "marked": "^18.4.0",
     "pinia": "^3.0.3",
@@ -21,8 +23,11 @@
   "devDependencies": {
     "@types/node": "^22.10.2",
     "@vitejs/plugin-vue": "^6.0.1",
+    "fake-indexeddb": "^6.2.9",
+    "jsdom": "^31.3.0",
     "typescript": "~5.9.2",
     "vite": "^7.1.7",
+    "vitest": "^5.1.2",
     "vue-tsc": "^3.1.1"
   }
 }

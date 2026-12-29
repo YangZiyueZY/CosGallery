@@ -20,6 +20,16 @@ export interface PostGroup {
   text: string
 }
 
+/** 首屏成功发起查询的快照：loadMore 只能按这份快照翻页，不能读实时输入框 */
+export interface GalleryQuerySnapshot {
+  providerId: string
+  game: string
+  source: string
+  keyword: string
+  keywords: string[] | undefined
+  count: number
+}
+
 export const useGalleryStore = defineStore('gallery', () => {
   const settings = useSettingsStore()
 
@@ -36,22 +46,28 @@ export const useGalleryStore = defineStore('gallery', () => {
 
   const images = ref<FeedImage[]>([])
   const postMap = ref<Record<string, FeedPost>>({})
-  /**
-   * 二步筛选关键词（AND）：作为 /api/feed?keywords= 交给服务端匹配，前端不再本地过滤；
-   * 与搜索源的 API 级 keyword 相互独立。响应里的 keywords 字段老接口可能缺失，这里始终以已选关键词为准。
-   */
   const filterKeywords = ref<string[]>([])
   const loading = ref(false)
   const loadingMore = ref(false)
+  /** 首屏 / reload 错误；仅影响空列表时的整页错误态 */
   const error = ref('')
+  /** 加载更多失败：只写这个字段，绝不清空 images 或覆盖 error */
+  const loadMoreError = ref('')
   const hasMore = ref(false)
   const cursor = ref<string | null>(null)
   const fetchedAt = ref('')
   const cacheState = ref('')
   const loaded = ref(false)
+  /** 是否已应用过一次默认选择 */
+  const initialized = ref(false)
+  /** 最近一次 applyDefaults 对应的 settings.settingsVersion */
+  const defaultsVersion = ref(-1)
 
   let controller: AbortController | null = null
+  let loadMoreController: AbortController | null = null
   let seq = 0
+  let metaPromise: Promise<void> | null = null
+  let lastQuery: GalleryQuerySnapshot | null = null
 
   // 暂时在前端隐藏 X (Twitter) 数据源（保留 provider 代码与后端能力，便于后续恢复）
   const HIDDEN_PROVIDER_IDS = new Set(['x'])
@@ -79,7 +95,6 @@ export const useGalleryStore = defineStore('gallery', () => {
 
   /** 关键词归一化：trim、去前导 #（# / ＃）、压缩空白 */
   function normalizeKeyword(raw: string): string {
-    // 必须先 trim 再去 #：用户常输入「 #胡桃 」
     return String(raw ?? '')
       .trim()
       .replace(/^[#＃]+/, '')
@@ -104,7 +119,6 @@ export const useGalleryStore = defineStore('gallery', () => {
     return out
   }
 
-  /** 一个帖子一张卡：帖内图片保持接口返回顺序 */
   function buildGroups(list: FeedImage[]): PostGroup[] {
     const order: string[] = []
     const map = new Map<string, PostGroup>()
@@ -133,18 +147,9 @@ export const useGalleryStore = defineStore('gallery', () => {
     return order.map((key) => map.get(key) as PostGroup)
   }
 
-  /**
-   * 可见图片：服务端已按 keywords 过滤，前端不再做任何本地过滤；
-   * 保留这个别名只为兼容旧调用点，内容始终等于 images。
-   */
   const visibleImages = computed<FeedImage[]>(() => images.value)
-
-  /** 列表分组：PostCard 列表 / 空状态 / 灯箱都用这一份，直接来自服务端返回 */
   const groups = computed<PostGroup[]>(() => buildGroups(images.value))
-
   const filterActive = computed(() => filterKeywords.value.length > 0)
-
-  /** 当前服务端返回结果（服务端不再返回未筛选总数，也不再有「x / y」） */
   const frameCount = computed(() => images.value.length)
   const postCount = computed(() => groups.value.length)
 
@@ -166,36 +171,35 @@ export const useGalleryStore = defineStore('gallery', () => {
     }
   }
 
-  /** 首屏：拉 /api/meta，再按偏好（localStorage）选默认源 / 默认游戏 */
-  async function ensureMeta(): Promise<void> {
-    if (meta.value) return
-    metaLoading.value = true
-    try {
-      meta.value = await fetchMeta()
-      metaError.value = ''
-    } catch (cause) {
-      metaError.value =
-        cause instanceof ApiError
-          ? cause.display
-          : cause instanceof Error
-            ? cause.message
-            : '元数据加载失败'
-    } finally {
-      metaLoading.value = false
+  /** 首屏：拉 /api/meta（单飞去重），未初始化时应用默认源 */
+  function ensureMeta(): Promise<void> {
+    if (metaPromise) return metaPromise
+    if (meta.value) {
+      if (!initialized.value) applyDefaults()
+      return Promise.resolve()
     }
-    if (!meta.value) return
-    const list = providers.value
-    const preferredProvider = list.find((item) => item.id === settings.defaultProvider)
-    const provider = preferredProvider ?? list[0]
-    providerId.value = provider?.id ?? ''
-    const preferredGame = provider?.games.find((item) => item.id === settings.defaultGame)
-    const game = preferredGame ?? provider?.games[0]
-    gameId.value = game?.id ?? ''
-    sourceId.value = game?.sources[0]?.id ?? ''
-    count.value = settings.pageSize
+    metaLoading.value = true
+    metaPromise = (async () => {
+      try {
+        meta.value = await fetchMeta()
+        metaError.value = ''
+      } catch (cause) {
+        metaError.value =
+          cause instanceof ApiError
+            ? cause.display
+            : cause instanceof Error
+              ? cause.message
+              : '元数据加载失败'
+      } finally {
+        metaLoading.value = false
+        metaPromise = null
+      }
+      if (meta.value && !initialized.value) applyDefaults()
+    })()
+    return metaPromise
   }
 
-  /** 按偏好（localStorage）重选默认源 / 默认游戏 / 每页张数 */
+  /** 按偏好（localStorage）重选默认源 / 默认游戏 / 每页张数，并清空搜索关键词 */
   function applyDefaults(): void {
     if (!meta.value) return
     const list = providers.value
@@ -206,14 +210,18 @@ export const useGalleryStore = defineStore('gallery', () => {
     gameId.value = game?.id ?? ''
     sourceId.value = game?.sources[0]?.id ?? ''
     count.value = settings.pageSize
+    keyword.value = ''
+    initialized.value = true
+    defaultsVersion.value = settings.settingsVersion
   }
 
   function abort(): void {
     controller?.abort()
     controller = null
+    loadMoreController?.abort()
+    loadMoreController = null
   }
 
-  /** 当前筛选关键词快照；空数组不传，避免请求里出现空的 keywords */
   function currentKeywords(): string[] | undefined {
     return filterKeywords.value.length ? filterKeywords.value.slice() : undefined
   }
@@ -221,17 +229,27 @@ export const useGalleryStore = defineStore('gallery', () => {
   async function reload(options: { keepImages?: boolean } = {}): Promise<void> {
     if (!meta.value) await ensureMeta()
     normalizeSelection()
-    // 作废在途请求（含 loadMore 的结果校验），筛选变更后旧响应一律丢弃
+    // 作废在途首屏与在途分页请求
     abort()
     seq += 1
     const ticket = seq
     loadingMore.value = false
     error.value = ''
-    // 换关键词 / 搜索词 / 数据源都是重新从首页取：旧游标立即失效，
-    // 避免任何路径把旧筛选的 cursor 带到新筛选（各源游标口径不同，不可跨条件复用）。
+    loadMoreError.value = ''
     cursor.value = null
-    // 搜索源没填关键词时不发请求；也要让上一轮响应失效，避免旧数据回填
-    if (isSearch.value && !keyword.value.trim()) {
+    // 非搜索源强制清空关键词；lastQuery 快照也只用规范化后的搜索词
+    const effectiveKeyword = isSearch.value ? keyword.value.trim() : ''
+    if (!isSearch.value) keyword.value = ''
+    lastQuery = {
+      providerId: providerId.value,
+      game: activeGame.value?.id ?? '',
+      source: activeSource.value?.id ?? '',
+      keyword: effectiveKeyword,
+      keywords: currentKeywords(),
+      count: count.value
+    }
+    // 搜索源没填关键词时不发请求
+    if (isSearch.value && !effectiveKeyword) {
       images.value = []
       postMap.value = {}
       cursor.value = null
@@ -241,18 +259,19 @@ export const useGalleryStore = defineStore('gallery', () => {
       return
     }
     controller = new AbortController()
+    const activeController = controller
     loading.value = !options.keepImages
     try {
       const response = await fetchFeed(
         {
-          provider: providerId.value,
-          game: activeGame.value?.id ?? '',
-          source: activeSource.value?.id ?? '',
-          keyword: keyword.value.trim(),
-          keywords: currentKeywords(),
-          count: count.value
+          provider: lastQuery.providerId,
+          game: lastQuery.game,
+          source: lastQuery.source,
+          keyword: lastQuery.keyword,
+          keywords: lastQuery.keywords,
+          count: lastQuery.count
         },
-        controller.signal
+        activeController.signal
       )
       if (ticket !== seq) return
       images.value = response.images ?? []
@@ -262,14 +281,18 @@ export const useGalleryStore = defineStore('gallery', () => {
       fetchedAt.value = response.fetched_at
       cacheState.value = response.cache
       loaded.value = true
+      error.value = ''
+      loadMoreError.value = ''
     } catch (cause) {
       if (cause instanceof DOMException && cause.name === 'AbortError') return
       if (ticket !== seq) return
-      // 失败时清空结果与游标：不能把旧筛选的数据/游标留给新筛选使用
-      images.value = []
-      postMap.value = {}
-      cursor.value = null
-      hasMore.value = false
+      // 首屏失败才清空列表与游标并写整页 error；若 keepImages 保留了旧列表，模板仍不隐藏卡片
+      if (!options.keepImages || !images.value.length) {
+        images.value = []
+        postMap.value = {}
+        cursor.value = null
+        hasMore.value = false
+      }
       error.value =
         cause instanceof ApiError
           ? cause.display
@@ -278,6 +301,7 @@ export const useGalleryStore = defineStore('gallery', () => {
             : '加载失败'
     } finally {
       if (ticket === seq) loading.value = false
+      if (controller === activeController) controller = null
     }
   }
 
@@ -285,18 +309,34 @@ export const useGalleryStore = defineStore('gallery', () => {
     if (!hasMore.value || loadingMore.value || loading.value) return
     const nextCursor = cursor.value
     if (!nextCursor) return
+    // 只使用首屏快照与游标；若快照意外缺失则丢弃游标不再发请求
+    if (!lastQuery) {
+      hasMore.value = false
+      return
+    }
+    const querySnapshot: GalleryQuerySnapshot = {
+      ...lastQuery,
+      keywords: lastQuery.keywords ? lastQuery.keywords.slice() : undefined
+    }
     loadingMore.value = true
+    loadMoreError.value = ''
     const ticket = seq
+    const moreController = new AbortController()
+    loadMoreController?.abort()
+    loadMoreController = moreController
     try {
-      const response = await fetchFeed({
-        provider: providerId.value,
-        game: activeGame.value?.id ?? '',
-        source: activeSource.value?.id ?? '',
-        keyword: keyword.value.trim(),
-        keywords: currentKeywords(),
-        count: count.value,
-        cursor: nextCursor
-      })
+      const response = await fetchFeed(
+        {
+          provider: querySnapshot.providerId,
+          game: querySnapshot.game,
+          source: querySnapshot.source,
+          keyword: querySnapshot.keyword,
+          keywords: querySnapshot.keywords,
+          count: querySnapshot.count,
+          cursor: nextCursor
+        },
+        moreController.signal
+      )
       if (ticket !== seq) return
       const seen = new Set(images.value.map((image) => image.url))
       const fresh = (response.images ?? []).filter((image) => !seen.has(image.url))
@@ -308,22 +348,22 @@ export const useGalleryStore = defineStore('gallery', () => {
       cursor.value = response.next_cursor
       hasMore.value = Boolean(response.has_more)
       cacheState.value = response.cache
+      loadMoreError.value = ''
     } catch (cause) {
       if (cause instanceof DOMException && cause.name === 'AbortError') return
-      // 筛选/切源后旧分页请求的结果与错误都作废，不能覆盖新结果
       if (ticket !== seq) return
-      error.value = cause instanceof ApiError ? cause.display : '加载更多失败'
+      loadMoreError.value =
+        cause instanceof ApiError
+          ? cause.display
+          : cause instanceof Error
+            ? cause.message
+            : '加载更多失败'
     } finally {
       if (ticket === seq) loadingMore.value = false
+      if (loadMoreController === moreController) loadMoreController = null
     }
   }
 
-  /**
-   * 添加筛选关键词：支持英文逗号 / 中文逗号一次拆多个；
-   * 每个词 trim、去前导 #、忽略空串、大小写不敏感去重。
-   * 有新增时只触发一次 reload（从首页 + 当前关键词重新请求服务端）；无变化不重发。
-   * 返回本次实际新增的词（没新增就是空数组）。
-   */
   function addFilterKeyword(raw: string): string[] {
     const added: string[] = []
     const seen = new Set(filterKeywords.value.map((item) => item.toLowerCase()))
@@ -351,14 +391,12 @@ export const useGalleryStore = defineStore('gallery', () => {
     void reload()
   }
 
-  /** 只重置本地关键词、不自己发请求；给会紧接着 reload 的切换动作复用，避免重复请求 */
   function resetFilterKeywords(): boolean {
     if (!filterKeywords.value.length) return false
     filterKeywords.value = []
     return true
   }
 
-  /** 清除筛选关键词；有变化才从首页重新请求（无关键词 = 不过滤） */
   function clearFilterKeywords(): void {
     if (resetFilterKeywords()) void reload()
   }
@@ -420,10 +458,13 @@ export const useGalleryStore = defineStore('gallery', () => {
     loading,
     loadingMore,
     error,
+    loadMoreError,
     hasMore,
     fetchedAt,
     cacheState,
     loaded,
+    initialized,
+    defaultsVersion,
     providers,
     activeProvider,
     games,

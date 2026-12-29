@@ -33,16 +33,28 @@ export interface CachedImageRecord {
   size: number
 }
 
+export interface ImageStats {
+  keys: string[]
+  bytes: number
+}
+
 let dbPromise: Promise<IDBDatabase> | null = null
 
 function openDb(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise
-  dbPromise = new Promise((resolve, reject) => {
+  const pending = new Promise<IDBDatabase>((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
       reject(new Error('当前浏览器不支持 IndexedDB'))
       return
     }
     const request = indexedDB.open(IDB_NAME, IDB_VERSION)
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      reject(new Error('IndexedDB 打开超时或被其它连接阻塞'))
+    }, 5000)
+
     request.onupgradeneeded = () => {
       const db = request.result
       if (!db.objectStoreNames.contains(STORE_FAVORITES)) {
@@ -53,10 +65,74 @@ function openDb(): Promise<IDBDatabase> {
         db.createObjectStore(STORE_IMAGES, { keyPath: 'key' })
       }
     }
-    request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error ?? new Error('IndexedDB 打开失败'))
+    request.onsuccess = () => {
+      if (settled) {
+        // 已超时 reject：把迟到的连接关掉，避免泄漏与后续 upgrade 阻塞
+        try {
+          request.result.close()
+        } catch {
+          /* 忽略 */
+        }
+        return
+      }
+      settled = true
+      clearTimeout(timer)
+      const db = request.result
+      db.onversionchange = () => {
+        db.close()
+      }
+      db.onclose = () => {
+        if (dbPromise === pending) dbPromise = null
+      }
+      resolve(db)
+    }
+    request.onerror = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      reject(request.error ?? new Error('IndexedDB 打开失败'))
+    }
+    request.onblocked = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      reject(new Error('IndexedDB 打开被其它标签页阻塞'))
+    }
   })
-  return dbPromise
+  dbPromise = pending
+  // 打开失败时重置缓存的 Promise，允许下次重试；onblocked/超时同理
+  pending.catch(() => {
+    if (dbPromise === pending) dbPromise = null
+  })
+  return pending
+}
+
+function requestToPromise<T>(request: IDBRequest<T>, storeName: string, write: boolean): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false
+    const done = (fn: () => void) => {
+      if (settled) return
+      settled = true
+      fn()
+    }
+    if (!write) {
+      request.onsuccess = () => done(() => resolve(request.result))
+    }
+    request.onerror = (event) => {
+      // 阻止请求错误继续冒泡为未处理异常，但事务仍会 abort 触发 tx.onabort（已 settled 则忽略）
+      event.stopPropagation()
+      done(() => reject(request.error ?? new Error(`IndexedDB ${storeName} 请求失败`)))
+    }
+    request.transaction!.oncomplete = () => {
+      if (write) done(() => resolve(undefined as unknown as T))
+    }
+    request.transaction!.onabort = () => {
+      done(() => reject(request.transaction!.error ?? new Error('IndexedDB 事务中断')))
+    }
+    request.transaction!.onerror = () => {
+      done(() => reject(request.transaction!.error ?? new Error('IndexedDB 事务失败')))
+    }
+  })
 }
 
 async function withStore<T>(
@@ -65,13 +141,8 @@ async function withStore<T>(
   run: (store: IDBObjectStore) => IDBRequest<T>
 ): Promise<T> {
   const db = await openDb()
-  return new Promise<T>((resolve, reject) => {
-    const tx = db.transaction(storeName, mode)
-    const request = run(tx.objectStore(storeName))
-    request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error ?? new Error('IndexedDB 请求失败'))
-    tx.onabort = () => reject(tx.error ?? new Error('IndexedDB 事务中断'))
-  })
+  const tx = db.transaction(storeName, mode)
+  return requestToPromise(run(tx.objectStore(storeName)), storeName, mode === 'readwrite')
 }
 
 /* ---------------- 收藏 ---------------- */
@@ -114,6 +185,29 @@ export async function deleteImage(key: string): Promise<void> {
 
 export async function listImages(): Promise<CachedImageRecord[]> {
   return withStore<CachedImageRecord[]>(STORE_IMAGES, 'readonly', (store) => store.getAll())
+}
+
+/** 用 openCursor 累加 size 与 key，避免一次性 getAll 构造全量 Blob 数组 */
+export async function getImagesStats(): Promise<ImageStats> {
+  const db = await openDb()
+  const tx = db.transaction(STORE_IMAGES, 'readonly')
+  const request = tx.objectStore(STORE_IMAGES).openCursor()
+  return new Promise<ImageStats>((resolve, reject) => {
+    const result: ImageStats = { keys: [], bytes: 0 }
+    request.onsuccess = () => {
+      const cursor = request.result
+      if (!cursor) {
+        resolve(result)
+        return
+      }
+      const value = cursor.value as Partial<CachedImageRecord>
+      result.keys.push(String(cursor.key))
+      result.bytes += Number(value?.size ?? value?.blob?.size ?? 0) || 0
+      cursor.continue()
+    }
+    tx.onabort = () => reject(tx.error ?? new Error('IndexedDB 事务中断'))
+    tx.onerror = () => reject(tx.error ?? new Error('IndexedDB 事务失败'))
+  })
 }
 
 export async function clearImages(): Promise<void> {

@@ -307,7 +307,7 @@ if (provider === "skland") {
 | 路由 | **hash 模式**（`#/gallery`、`#/favorites`、`#/settings`）：静态托管零配置，刷新子路径不会 404 |
 | 收藏存储 | IndexedDB `cosgallery`：表 `favorites`（主键=图片 URL）+ `images`（图片 blob 尽力缓存） |
 | 设置存储 | localStorage 键 `cosgallery:settings`（defaultProvider / defaultGame / pageSize / imageMode） |
-| 样式 | 沿用旧 `backend/web/style.css` 的设计 token（纸感、暖白、细线），迁成全局 + 组件样式 |
+| 样式 | 设计 token 演进自早期静态原型，现统一在 `frontend/src/styles/tokens.css`（Cos 写真展廊亮/暗双主题）+ 全局组件样式 |
 | 图片 | 默认 `direct`；企业网/跨域受限时切 `proxy` 走 `/api/image` |
 | 下载 | 单图；米游社/库街区 blob，森空岛走中转（见 §6） |
 | 分页 | 游标：滚动到底 → 带 `next_cursor` 拉下一页；`has_more=false` 停止 |

@@ -70,6 +70,9 @@ jobs:
       - name: Typecheck
         working-directory: frontend
         run: pnpm typecheck
+      - name: Unit tests
+        working-directory: frontend
+        run: pnpm test:unit
       - name: Build
         working-directory: frontend
         run: pnpm build

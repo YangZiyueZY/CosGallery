@@ -2,14 +2,15 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { thumbUrl } from '@/api/client'
 import { imageModeFor } from '@/lib/thumb'
+import { safeHttpUrl } from '@/lib/url'
 import {
   clearFavorites,
   clearImages,
   deleteFavorite,
   deleteImage,
   getImage,
+  getImagesStats,
   listFavorites,
-  listImages,
   putFavorite,
   putImage
 } from '@/lib/idb'
@@ -34,10 +35,43 @@ export interface ImportResult {
   invalid: number
 }
 
-function isFavoriteRecord(value: unknown): value is FavoriteRecord {
+function isFiniteOrNull(value: unknown): boolean {
+  return value === null || value === undefined || (typeof value === 'number' && Number.isFinite(value))
+}
+
+/** 严格校验导入/读取的收藏记录字段类型与 URL 安全性 */
+export function isFavoriteRecord(value: unknown): value is FavoriteRecord {
   if (!value || typeof value !== 'object') return false
   const record = value as Record<string, unknown>
-  return typeof record.url === 'string' && record.url.length > 0
+  const stringsOk = ['key', 'provider', 'post_id', 'post_url', 'title', 'author', 'game', 'source'].every(
+    (field) => typeof record[field] === 'string'
+  )
+  if (!stringsOk) return false
+  if (typeof record.url !== 'string' || !safeHttpUrl(record.url)) return false
+  const postUrl = record.post_url as string
+  if (postUrl && !safeHttpUrl(postUrl)) return false
+  if (typeof record.created_at !== 'number' || !Number.isFinite(record.created_at)) return false
+  return isFiniteOrNull(record.width) && isFiniteOrNull(record.height)
+}
+
+/** 入库前清洗：仅保留已知字段并强制规范化 URL / 数值 */
+function sanitizeRecord(raw: FavoriteRecord): FavoriteRecord {
+  const url = safeHttpUrl(raw.url)
+  const postUrl = raw.post_url ? safeHttpUrl(raw.post_url) : ''
+  return {
+    key: url,
+    url,
+    provider: typeof raw.provider === 'string' ? raw.provider : '',
+    post_id: typeof raw.post_id === 'string' ? raw.post_id : '',
+    post_url: postUrl || '',
+    title: typeof raw.title === 'string' ? raw.title : '',
+    author: typeof raw.author === 'string' ? raw.author : '',
+    game: typeof raw.game === 'string' ? raw.game : '',
+    source: typeof raw.source === 'string' ? raw.source : '',
+    created_at: Number.isFinite(raw.created_at) ? raw.created_at : Date.now(),
+    width: typeof raw.width === 'number' && Number.isFinite(raw.width) ? raw.width : null,
+    height: typeof raw.height === 'number' && Number.isFinite(raw.height) ? raw.height : null
+  }
 }
 
 export const useFavoritesStore = defineStore('favorites', () => {
@@ -48,6 +82,13 @@ export const useFavoritesStore = defineStore('favorites', () => {
   const cachedBytes = ref(0)
   const quotaBytes = ref(0)
   const objectUrls = ref<Record<string, string>>({})
+
+  /** 正在执行 add 的 URL，防同 URL 并发重复入库 */
+  const pendingUrls = new Set<string>()
+  /** 串行化 load / importJson，避免并发 hydrate 互相 revoke 正在使用的 URL */
+  let serialQueue: Promise<unknown> = Promise.resolve()
+  /** hydrate 代次：clear / 后续 hydrate 使旧的异步结果失效 */
+  let hydrateSeq = 0
 
   const keys = computed(() => new Set(items.value.map((item) => item.key)))
   const count = computed(() => items.value.length)
@@ -62,16 +103,14 @@ export const useFavoritesStore = defineStore('favorites', () => {
   }
 
   function displayUrl(url: string, provider: string, mode: 'direct' | 'proxy'): string {
-    // 命中本地 blob 直接用（离线可用）；否则用缩略图，避免收藏页也拉原图
-    // provider === 'x' 的图是 X-Proxy 地址，强制 direct（imageModeFor 内部判断）
     return objectUrls.value[url] || thumbUrl(url, imageModeFor(provider, mode))
   }
 
   async function refreshStats(): Promise<void> {
     try {
-      const cached = await listImages()
-      cachedKeys.value = cached.map((entry) => entry.key)
-      cachedBytes.value = cached.reduce((sum, entry) => sum + (entry.size || entry.blob?.size || 0), 0)
+      const stats = await getImagesStats()
+      cachedKeys.value = stats.keys
+      cachedBytes.value = stats.bytes
     } catch {
       cachedKeys.value = []
       cachedBytes.value = 0
@@ -84,26 +123,56 @@ export const useFavoritesStore = defineStore('favorites', () => {
     }
   }
 
-  /** 缓存命中的图用 blob: URL 显示；被驱逐后自动回落远程 URL */
+  /** 缓存命中的图分批（每批 20 个）并发读取并生成 blob: URL；被驱逐后回落远程 URL */
   async function hydrateBlobs(): Promise<void> {
+    const ticket = ++hydrateSeq
+    const source = items.value.slice()
+    const cachedSet = new Set(cachedKeys.value)
     const next: Record<string, string> = {}
-    for (const item of items.value) {
-      if (cachedKeys.value.includes(item.key)) {
-        try {
-          const record = await getImage(item.key)
-          if (record?.blob) next[item.key] = URL.createObjectURL(record.blob)
-        } catch {
-          /* 单张缓存读失败不影响其他图 */
-        }
-      }
+    const batchSize = 20
+    for (let i = 0; i < source.length; i += batchSize) {
+      if (ticket !== hydrateSeq) return
+      const batch = source.slice(i, i + batchSize)
+      await Promise.all(
+        batch.map(async (item) => {
+          if (!cachedSet.has(item.key)) return
+          try {
+            const record = await getImage(item.key)
+            if (record?.blob) {
+              const created = URL.createObjectURL(record.blob)
+              if (ticket !== hydrateSeq || !items.value.some((cur) => cur.key === item.key)) {
+                URL.revokeObjectURL(created)
+                return
+              }
+              next[item.key] = created
+            }
+          } catch {
+            /* 单张缓存读失败不影响其他图 */
+          }
+        })
+      )
     }
-    for (const url of Object.values(objectUrls.value)) URL.revokeObjectURL(url)
+    if (ticket !== hydrateSeq) {
+      for (const url of Object.values(next)) URL.revokeObjectURL(url)
+      return
+    }
+    const previous = Object.values(objectUrls.value)
     objectUrls.value = next
+    for (const url of previous) {
+      if (!Object.values(next).includes(url)) URL.revokeObjectURL(url)
+    }
   }
 
-  async function load(): Promise<void> {
+  function enqueueSerial<T>(task: () => Promise<T>): Promise<T> {
+    const run = serialQueue.then(task, task)
+    serialQueue = run.then(() => undefined, () => undefined)
+    return run
+  }
+
+  async function loadNow(): Promise<void> {
     try {
-      items.value = await listFavorites()
+      const rows = await listFavorites()
+      items.value = rows.filter(isFavoriteRecord).map(sanitizeRecord)
       error.value = ''
     } catch (cause) {
       items.value = []
@@ -114,18 +183,14 @@ export const useFavoritesStore = defineStore('favorites', () => {
     await hydrateBlobs()
   }
 
-  /**
-   * 图片 blob 尽力缓存。
-   * 只缓存**缩略图**（约 30~40 KB），而不是 1~3 MB 的原图：
-   * 收藏页展示只需要缩略图，原图仍可随时从源站下载，这样 IDB 占用能降两个数量级。
-   * 米游社 / 库街区 CDN 带 ACAO 可直连；森空岛不支持缩放、HoYoLAB 无 ACAO，
-   * 两家都改经 /api/image 同源中转（否则 fetch 读不到字节，收藏页就缓存不了）。
-   */
+  function load(): Promise<void> {
+    return enqueueSerial(loadNow)
+  }
+
   async function cacheImage(url: string, provider: string): Promise<boolean> {
     const relayOnly = provider === 'skland' || provider === 'hoyolab'
     try {
       const response = await fetch(
-        // provider === 'x'：X-Proxy 自带 ACAO，imageModeFor 会强制 direct
         thumbUrl(url, imageModeFor(provider, relayOnly ? 'proxy' : 'direct')),
         { credentials: 'omit', referrerPolicy: 'no-referrer' }
       )
@@ -140,34 +205,52 @@ export const useFavoritesStore = defineStore('favorites', () => {
   }
 
   async function add(input: FavoriteInput): Promise<boolean> {
-    if (!input.url) return false
-    if (has(input.url)) return false
+    const url = safeHttpUrl(input?.url)
+    if (!url) return false
+    if (has(url) || pendingUrls.has(url)) return false
+    const postUrl = input.post_url ? safeHttpUrl(input.post_url) : ''
     const record: FavoriteRecord = {
-      key: input.url,
-      url: input.url,
-      provider: input.provider,
-      post_id: input.post_id,
-      post_url: input.post_url,
-      title: input.title,
-      author: input.author,
-      game: input.game,
-      source: input.source,
+      key: url,
+      url,
+      provider: typeof input.provider === 'string' ? input.provider : '',
+      post_id: typeof input.post_id === 'string' ? input.post_id : '',
+      post_url: postUrl,
+      title: typeof input.title === 'string' ? input.title : '',
+      author: typeof input.author === 'string' ? input.author : '',
+      game: typeof input.game === 'string' ? input.game : '',
+      source: typeof input.source === 'string' ? input.source : '',
       created_at: Date.now(),
-      width: input.width ?? null,
-      height: input.height ?? null
+      width: typeof input.width === 'number' && Number.isFinite(input.width) ? input.width : null,
+      height: typeof input.height === 'number' && Number.isFinite(input.height) ? input.height : null
     }
-    await putFavorite(record)
-    items.value = [record, ...items.value]
-    await refreshStats()
-    const cached = await cacheImage(record.url, record.provider)
-    if (cached) {
-      await refreshStats()
-      const blobRecord = await getImage(record.url)
-      if (blobRecord?.blob) {
-        objectUrls.value = { ...objectUrls.value, [record.url]: URL.createObjectURL(blobRecord.blob) }
+    pendingUrls.add(url)
+    try {
+      await putFavorite(record)
+      // putFavorite 期间可能已被并发 clear/remove（此时 has 为 false），再次确认未重复
+      if (!items.value.some((item) => item.key === url)) {
+        items.value = [record, ...items.value]
       }
+      const cached = await cacheImage(record.url, record.provider)
+      // await 之后必须确认记录仍存在（未被 remove / clear 删掉）
+      const stillPresent = items.value.some((item) => item.key === record.key)
+      if (cached && stillPresent) {
+        try {
+          const blobRecord = await getImage(record.key)
+          if (blobRecord?.blob && items.value.some((item) => item.key === record.key)) {
+            const created = URL.createObjectURL(blobRecord.blob)
+            const stale = objectUrls.value[record.key]
+            objectUrls.value = { ...objectUrls.value, [record.key]: created }
+            if (stale && stale !== created) URL.revokeObjectURL(stale)
+          }
+        } catch {
+          /* 读取刚写入的缓存失败时回落远程 URL */
+        }
+      }
+      await refreshStats()
+      return stillPresent
+    } finally {
+      pendingUrls.delete(url)
     }
-    return true
   }
 
   async function remove(url: string): Promise<void> {
@@ -189,6 +272,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
   }
 
   async function clear(): Promise<void> {
+    hydrateSeq += 1
     await clearFavorites()
     await clearImages()
     for (const url of Object.values(objectUrls.value)) URL.revokeObjectURL(url)
@@ -209,49 +293,41 @@ export const useFavoritesStore = defineStore('favorites', () => {
     return JSON.stringify(payload, null, 2)
   }
 
-  /** 导入 JSON：按 URL 去重，已存在计入 skipped */
-  async function importJson(text: string): Promise<ImportResult> {
-    const parsed: unknown = JSON.parse(text)
-    const rawItems = Array.isArray(parsed)
-      ? parsed
-      : ((parsed as { items?: unknown })?.items as unknown[]) ?? []
-    let added = 0
-    let skipped = 0
-    let invalid = 0
-    for (const raw of rawItems) {
-      if (!isFavoriteRecord(raw)) {
-        invalid += 1
-        continue
+  function importJson(text: string): Promise<ImportResult> {
+    return enqueueSerial(async () => {
+      const parsed: unknown = JSON.parse(text)
+      const rawItems = Array.isArray(parsed)
+        ? parsed
+        : ((parsed as { items?: unknown })?.items as unknown[]) ?? []
+      if (!Array.isArray(rawItems)) {
+        throw new Error('无效的收藏 JSON 格式')
       }
-      if (has(raw.url)) {
-        skipped += 1
-        continue
+      let added = 0
+      let skipped = 0
+      let invalid = 0
+      for (const raw of rawItems) {
+        if (!isFavoriteRecord(raw)) {
+          invalid += 1
+          continue
+        }
+        const record = sanitizeRecord(raw)
+        if (has(record.url)) {
+          skipped += 1
+          continue
+        }
+        await putFavorite(record)
+        items.value = [record, ...items.value]
+        added += 1
       }
-      const record: FavoriteRecord = {
-        key: raw.url,
-        url: raw.url,
-        provider: raw.provider ?? '',
-        post_id: raw.post_id ?? '',
-        post_url: raw.post_url ?? '',
-        title: raw.title ?? '',
-        author: raw.author ?? '',
-        game: raw.game ?? '',
-        source: raw.source ?? (raw as FavoriteRecord & { kind?: string }).kind ?? '',
-        created_at: typeof raw.created_at === 'number' ? raw.created_at : Date.now(),
-        width: raw.width ?? null,
-        height: raw.height ?? null
-      }
-      await putFavorite(record)
-      items.value = [record, ...items.value]
-      added += 1
-    }
-    items.value = items.value.slice().sort((a, b) => b.created_at - a.created_at)
-    await refreshStats()
-    await hydrateBlobs()
-    return { added, skipped, invalid }
+      items.value = items.value.slice().sort((a, b) => b.created_at - a.created_at)
+      await refreshStats()
+      await hydrateBlobs()
+      return { added, skipped, invalid }
+    })
   }
 
   function dispose(): void {
+    hydrateSeq += 1
     for (const url of Object.values(objectUrls.value)) URL.revokeObjectURL(url)
     objectUrls.value = {}
   }

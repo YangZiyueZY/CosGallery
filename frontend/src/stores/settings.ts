@@ -1,10 +1,11 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 
-/** localStorage 唯一键：四项偏好整包存放 */
+/** localStorage 唯一键：偏好整包存放 */
 export const SETTINGS_KEY = 'cosgallery:settings'
 
 export type ImageMode = 'direct' | 'proxy'
+export type ThemeMode = 'light' | 'dark'
 
 export interface SettingsState {
   /** 默认数据源 provider id，空 = 用 meta 里第一个 */
@@ -15,6 +16,8 @@ export interface SettingsState {
   pageSize: number
   /** 图片来源：直连源站 / 走 /api/image 中转 */
   imageMode: ImageMode
+  /** 主题（默认浅色） */
+  theme: ThemeMode
 }
 
 export const PAGE_SIZE_OPTIONS = [
@@ -28,7 +31,8 @@ export const DEFAULT_SETTINGS: SettingsState = {
   defaultProvider: '',
   defaultGame: '',
   pageSize: 0,
-  imageMode: 'direct'
+  imageMode: 'direct',
+  theme: 'light'
 }
 
 function sanitize(raw: unknown): SettingsState {
@@ -41,6 +45,7 @@ function sanitize(raw: unknown): SettingsState {
     next.pageSize = value.pageSize
   }
   if (value.imageMode === 'direct' || value.imageMode === 'proxy') next.imageMode = value.imageMode
+  if (value.theme === 'light' || value.theme === 'dark') next.theme = value.theme
   return next
 }
 
@@ -60,39 +65,56 @@ export const useSettingsStore = defineStore('settings', () => {
   const defaultGame = ref(initial.defaultGame)
   const pageSize = ref(initial.pageSize)
   const imageMode = ref<ImageMode>(initial.imageMode)
+  const theme = ref<ThemeMode>(initial.theme)
   /** 已保存标记，设置页用来显示「已保存」提示 */
   const savedAt = ref(0)
+  /** 保存次数版本号：GalleryView 比对后决定是否重应用默认偏好 */
+  const settingsVersion = ref(0)
 
   const asObject = computed<SettingsState>(() => ({
     defaultProvider: defaultProvider.value,
     defaultGame: defaultGame.value,
     pageSize: pageSize.value,
-    imageMode: imageMode.value
+    imageMode: imageMode.value,
+    theme: theme.value
   }))
 
-  function persist(): void {
+  function persist(): boolean {
     try {
       window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(asObject.value))
       savedAt.value = Date.now()
+      return true
     } catch {
-      /* localStorage 不可用时静默降级为内存态 */
+      /* localStorage 不可用时降级为内存态，返回 false 由调用方提示 */
+      return false
     }
   }
 
-  function save(patch: Partial<SettingsState> = {}): void {
+  function save(patch: Partial<SettingsState> = {}): boolean {
     if (patch.defaultProvider !== undefined) defaultProvider.value = patch.defaultProvider
     if (patch.defaultGame !== undefined) defaultGame.value = patch.defaultGame
     if (patch.pageSize !== undefined) pageSize.value = patch.pageSize
     if (patch.imageMode !== undefined) imageMode.value = patch.imageMode
-    persist()
+    if (patch.theme === 'light' || patch.theme === 'dark') theme.value = patch.theme
+    settingsVersion.value += 1
+    return persist()
   }
 
-  function reset(): void {
+  function setTheme(t: ThemeMode): boolean {
+    if (t !== 'light' && t !== 'dark') return false
+    theme.value = t
+    settingsVersion.value += 1
+    return persist()
+  }
+
+  function reset(): boolean {
     defaultProvider.value = DEFAULT_SETTINGS.defaultProvider
     defaultGame.value = DEFAULT_SETTINGS.defaultGame
     pageSize.value = DEFAULT_SETTINGS.pageSize
     imageMode.value = DEFAULT_SETTINGS.imageMode
-    persist()
+    theme.value = DEFAULT_SETTINGS.theme
+    settingsVersion.value += 1
+    return persist()
   }
 
   return {
@@ -100,9 +122,13 @@ export const useSettingsStore = defineStore('settings', () => {
     defaultGame,
     pageSize,
     imageMode,
+    theme,
     savedAt,
+    settingsVersion,
     asObject,
+    persist,
     save,
+    setTheme,
     reset
   }
 })
