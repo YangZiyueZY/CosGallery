@@ -1,6 +1,6 @@
 """数据源协议（Provider Protocol）与统一输出结构（契约 §3 §4）。
 
-五个实现：miyoushe / skland / kuro / hoyolab / x。所有实现必须返回本文件定义的结构，
+各实现：miyoushe / skland / kuro / qq / hoyolab / x。所有实现必须返回本文件定义的结构，
 路由层不再感知各源的上游字段差异。
 """
 

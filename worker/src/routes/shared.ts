@@ -91,6 +91,11 @@ export function ensureValidCursor(
       if (!cursor || /[\s\u0000-\u001f\u007f]/.test(cursor)) throw badRequest("翻页游标无效");
       return;
     }
+    case "qq": {
+      // feedAttchInfo 为含 '=' '&' 的非空白、非控制字符 ASCII 字符串
+      if (!cursor || !/^[\x21-\x7e]+$/.test(cursor)) throw badRequest("翻页游标无效");
+      return;
+    }
     case "x": {
       // hot/latest："{queryPoolIndex}|{X cursor}"；search：X-Proxy 原始游标
       if (/^[0-9]+\|[\x21-\x7e]*$/.test(cursor)) {

@@ -33,6 +33,11 @@ export const IMAGE_HOST_POLICY: readonly ImageHostRule[] = [
     provider: "hoyolab",
     exact: ["upload-os-bbs.hoyolab.com"],
     suffixes: [".hoyolab.com"]
+  },
+  {
+    provider: "qq",
+    exact: ["channel.qpic.cn", "channelr.photo.store.qq.com"],
+    suffixes: [".qpic.cn"]
   }
 ];
 

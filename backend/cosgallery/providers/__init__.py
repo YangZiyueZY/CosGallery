@@ -1,4 +1,4 @@
-"""数据源实现包：miyoushe（米游社）/ skland（森空岛）/ kuro（库街区）/ hoyolab（HoYoLAB）/ x（X-Proxy）。"""
+"""数据源实现包：miyoushe / skland / kuro / qq / hoyolab / x。"""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from .base import FeedPage, GameSpec, Provider, ProviderMeta, SourceSpec, flatte
 from .hoyolab import HoyolabProvider
 from .kuro import KuroProvider
 from .miyoushe import MiyousheProvider
+from .qq import QqProvider
 from .skland import SklandProvider
 from .x import XProvider
 
@@ -22,6 +23,7 @@ __all__ = [
     "MiyousheProvider",
     "Provider",
     "ProviderMeta",
+    "QqProvider",
     "SklandProvider",
     "SourceSpec",
     "XProvider",
@@ -30,12 +32,20 @@ __all__ = [
 ]
 
 #: provider 展示顺序（/api/meta 与 /api/feed 默认值）
-PROVIDER_ORDER: tuple[str, ...] = ("miyoushe", "skland", "kuro", "hoyolab", "x")
+PROVIDER_ORDER: tuple[str, ...] = (
+    "miyoushe",
+    "skland",
+    "kuro",
+    "qq",
+    "hoyolab",
+    "x",
+)
 
 _PROVIDER_CLASSES: dict[str, type] = {
     "miyoushe": MiyousheProvider,
     "skland": SklandProvider,
     "kuro": KuroProvider,
+    "qq": QqProvider,
     "hoyolab": HoyolabProvider,
     "x": XProvider,
 }

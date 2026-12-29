@@ -61,6 +61,11 @@ export function withThumb(url: string, width: number = GRID_THUMB_WIDTH): string
     parsed.searchParams.set('name', 'small')
     return parsed.toString()
   }
+  // QQ 频道图床（channel.qpic.cn）：不支持 x-oss-process；原图规格 !/o= 较大，
+  // 网格缩略图直接做字符串规格替换为 !/b=（避免 URLSearchParams 对 ! 和 / 的重编码）
+  if (parsed.hostname === 'channel.qpic.cn' || parsed.hostname.endsWith('.qpic.cn')) {
+    return url.replace(/!(?:%2F|\/)(o|m|c)=/i, '!/b=')
+  }
   if (!RESIZABLE_HOSTS.some((pattern) => pattern.test(parsed.hostname))) return url
   // 已带 x-oss-process 的地址（库街区部分直链自带）会被整体覆盖为新参数
   parsed.searchParams.set('x-oss-process', `image/resize,w_${width}/format,webp`)

@@ -958,3 +958,19 @@ curl -s $BASE/api/docs.md | head -20
   - 两端统一逐跳校验重定向（最多 3 跳），拒绝反斜杠与控制字符并规范化尾部点。
   - Content-Type 必须为非空 `image/*` 且**拒绝 `image/svg+xml`**，响应仅返回基础类型并带 `nosniff`；非图片/超限返回 **502 `upstream_error`**。
   - 下载大小上限 20MB 无论有无 Content-Length 都按实际流字节强制截断，不透传上游 Content-Length。
+
+---
+
+## v1.4 新增数据源：QQ 频道（provider = qq）
+
+- **展示名**：`QQ 频道`；`provider` id 为 `qq`。
+- **游戏分区（4 个）**（均为对应官方频道的 COS / Cos专区 子频道）：
+  - `绝区零`：`https://pd.qq.com/g/juequling?subc=659682811&type=7`
+  - `蔚蓝档案`（别名 碧蓝档案/BA）：`https://pd.qq.com/g/bluearchive?subc=652757409&type=7`
+  - `鸣潮`：`https://pd.qq.com/g/175g18elhs?subc=41475461&type=7`（频道内版块名「Cos专区」）
+  - `原神`：`https://pd.qq.com/g/yuanshen?subc=639769143&type=7`
+- **榜单来源 sources**：仅 `hot`（热门/推荐）与 `latest`（最新发布）；因 QQ 频道内搜索要求登录态，meta 中不声明 `search`，前端按 meta 渲染故不会出现 QQ 搜索 tab。二步筛选 `keywords` 仍可用（在当前时间线结果上按标题/正文/标签/作者过滤）。
+- **帖子与媒体**：
+  - `post_id` 是 QQ 频道 feed ID（如 `B_27af...X60`，非纯数字，走字母数字下划线校验）；`post_url` 为 `https://pd.qq.com/g/<slug>/post/<post_id>`。
+  - 图文帖返回全部高清原图（`images[].url` 为原图规格 `!/o=` 直链）；视频帖 `post_type=2`、`images` 放视频封面、`video.id` 为 fileId，详情 `/api/posts/<post_id>?provider=qq` 实时返回可播放 MP4 `video.url` 与秒级 `duration`。
+  - **防盗链注意**：QQ 图片 CDN（`channel.qpic.cn`）与视频 CDN（`qchannelvideo.photo.qq.com`）对第三方 Referer 会拒绝（302 占位图或 404）。前端标签均已带 `referrerpolicy="no-referrer"`，直接播放/显示即可；若手动跨域嵌入需保持无 Referer，或使用本站 `/api/image?url=...`（白名单已加入 `channel.qpic.cn` 等，支持 `provider=qq` 分组参数）。

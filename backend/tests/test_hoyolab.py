@@ -447,6 +447,7 @@ async def test_api_feed_and_detail_for_hoyolab(api):
         "miyoushe",
         "skland",
         "kuro",
+        "qq",
         "hoyolab",
         "x",
     ]

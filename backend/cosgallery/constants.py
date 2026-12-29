@@ -51,6 +51,10 @@ IMAGE_WHITELIST: Final[dict[str, tuple[frozenset[str], tuple[str, ...]]]] = {
         frozenset({"prod-alicdn-community.kurobbs.com"}),
         (".kurobbs.com",),
     ),
+    "qq": (
+        frozenset({"channel.qpic.cn", "channelr.photo.store.qq.com"}),
+        (".qpic.cn",),
+    ),
     "hoyolab": (
         frozenset({"upload-os-bbs.hoyolab.com"}),
         (".hoyolab.com",),

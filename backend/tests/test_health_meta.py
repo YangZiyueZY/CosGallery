@@ -24,10 +24,17 @@ async def test_meta_shape(api):
     assert body["limits"] == {"max_count": 500, "default_count": None}
 
     providers = {item["id"]: item for item in body["providers"]}
-    assert list(providers) == ["miyoushe", "skland", "kuro", "hoyolab", "x"]
+    assert list(providers) == ["miyoushe", "skland", "kuro", "qq", "hoyolab", "x"]
     assert providers["miyoushe"]["name"] == "米游社"
     assert providers["skland"]["name"] == "森空岛"
     assert providers["kuro"]["name"] == "库街区"
+    assert providers["qq"]["name"] == "QQ 频道"
+    assert [game["id"] for game in providers["qq"]["games"]] == [
+        "原神",
+        "绝区零",
+        "蔚蓝档案",
+        "鸣潮",
+    ]
     assert providers["hoyolab"]["name"] == "HoYoLAB"
     assert providers["x"]["name"] == "X (Twitter)"
 

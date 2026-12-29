@@ -154,6 +154,14 @@ def _validate_cursor_for_provider(provider_id: str, source: str, cursor: str | N
     elif provider_id == "skland":
         if not cursor or any(ch.isspace() for ch in cursor):
             raise InvalidCursorError("翻页游标无效")
+    elif provider_id == "qq":
+        if (
+            not cursor
+            or any(
+                ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cursor
+            )
+        ):
+            raise InvalidCursorError("翻页游标无效")
     elif provider_id == "x":
         if "|" in cursor:
             left, _, right = cursor.partition("|")
@@ -256,7 +264,7 @@ async def feed(
     request: Request,
     ctx: CtxDep,
     provider: str = Query(
-        default="miyoushe", description="数据源：miyoushe / skland / kuro / hoyolab / x"
+        default="miyoushe", description="数据源：miyoushe / skland / kuro / qq / hoyolab / x"
     ),
     game: str | None = Query(default=None, description="游戏名或别名；省略=该源首款游戏"),
     source: str | None = Query(
@@ -333,8 +341,8 @@ async def feed(
     tags=["帖子"],
     summary="单帖详情",
     description=(
-        "按帖子 ID 取详情（5 个数据源通用）。miyoushe/kuro/hoyolab/x 的 post_id 须为纯 ASCII 数字，"
-        "skland 须匹配 ^[A-Za-z0-9_-]{1,64}$。不存在返回 404 not_found（缓存仅 90s）；"
+        "按帖子 ID 取详情（多数据源通用）。miyoushe/kuro/hoyolab/x 的 post_id 须为纯 ASCII 数字，"
+        "skland/qq 须匹配 ^[A-Za-z0-9_-]{1,64}$。不存在返回 404 not_found（缓存仅 90s）；"
         "按 post_id 缓存 post_ttl（1800s），refresh=1 跳过缓存。"
     ),
 )
@@ -343,7 +351,7 @@ async def post_detail(
     request: Request,
     ctx: CtxDep,
     provider: str = Query(
-        default="miyoushe", description="数据源：miyoushe / skland / kuro / hoyolab / x"
+        default="miyoushe", description="数据源：miyoushe / skland / kuro / qq / hoyolab / x"
     ),
     refresh: str | None = Query(
         default=None, pattern="^[01]?$", description="仅接受 0 或 1（1 = 跳过缓存）"

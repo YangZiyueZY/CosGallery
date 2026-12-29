@@ -226,7 +226,7 @@ function buildOpenApi(version: string) {
       title: "cosgallery API",
       version,
     description:
-      "公开只读画廊 API（米游社 / 森空岛 / 库街区 / HoYoLAB / X）。全部接口为 GET、无需鉴权；错误模型见 components.schemas.Error。"
+      "公开只读画廊 API（米游社 / 森空岛 / 库街区 / QQ 频道 / HoYoLAB / X）。全部接口为 GET、无需鉴权；错误模型见 components.schemas.Error。"
   },
   servers: [{ url: "/", description: "当前站点" }],
   paths: {
@@ -269,7 +269,7 @@ function buildOpenApi(version: string) {
         tags: ["画廊"],
         summary: "帖子/图片列表（游标分页）",
         parameters: [
-          { name: "provider", in: "query", schema: { type: "string", default: "miyoushe" } },
+          { name: "provider", in: "query", schema: { type: "string", enum: ["miyoushe", "skland", "kuro", "qq", "hoyolab", "x"], default: "miyoushe" } },
           { name: "game", in: "query", schema: { type: "string" }, description: "游戏名或别名，默认该源首款游戏；响应与缓存键统一回显 game.id" },
           {
             name: "source",
@@ -305,8 +305,8 @@ function buildOpenApi(version: string) {
         tags: ["帖子"],
         summary: "单帖详情",
         parameters: [
-          { name: "post_id", in: "path", required: true, schema: { type: "string" }, description: "miyoushe/kuro/hoyolab/x 为 ^[0-9]+$；skland 为 ^[A-Za-z0-9_-]{1,64}$" },
-          { name: "provider", in: "query", schema: { type: "string", default: "miyoushe" } },
+          { name: "post_id", in: "path", required: true, schema: { type: "string" }, description: "miyoushe/kuro/hoyolab/x 为 ^[0-9]+$；skland/qq 为 ^[A-Za-z0-9_-]{1,64}$" },
+          { name: "provider", in: "query", schema: { type: "string", enum: ["miyoushe", "skland", "kuro", "qq", "hoyolab", "x"], default: "miyoushe" } },
           { name: "refresh", in: "query", description: "仅支持 0 或 1（其它值返回 400）", schema: { type: "integer", enum: [0, 1], default: 0 } }
         ],
         responses: {
@@ -325,7 +325,7 @@ function buildOpenApi(version: string) {
         summary: "图片流式透传（仅白名单域名）",
         parameters: [
           { name: "url", in: "query", required: true, schema: { type: "string" } },
-          { name: "provider", in: "query", required: false, schema: { type: "string", enum: ["miyoushe", "skland", "kuro", "hoyolab"] }, description: "可选，限定白名单分组（未知 provider 返回 400）" }
+          { name: "provider", in: "query", required: false, schema: { type: "string", enum: ["miyoushe", "skland", "kuro", "hoyolab", "qq"] }, description: "可选，限定白名单分组（未知 provider 返回 400）" }
         ],
         responses: {
           "200": { description: "图片二进制", content: { "image/*": { schema: { type: "string", format: "binary" } } } },
@@ -342,7 +342,7 @@ function buildOpenApi(version: string) {
         summary: "图片下载（attachment，上限 20 MB）",
         parameters: [
           { name: "url", in: "query", required: true, schema: { type: "string" } },
-          { name: "provider", in: "query", required: false, schema: { type: "string", enum: ["miyoushe", "skland", "kuro", "hoyolab"] }, description: "可选，限定白名单分组（未知 provider 返回 400）" }
+          { name: "provider", in: "query", required: false, schema: { type: "string", enum: ["miyoushe", "skland", "kuro", "hoyolab", "qq"] }, description: "可选，限定白名单分组（未知 provider 返回 400）" }
         ],
         responses: {
           "200": { description: "图片二进制（attachment）", content: { "image/*": { schema: { type: "string", format: "binary" } } } },

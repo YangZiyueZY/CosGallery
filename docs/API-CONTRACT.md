@@ -43,12 +43,15 @@
 | `kuro` | 库街区 | `鸣潮` | 随机 devCode，无需登录 |
 | `hoyolab` | HoYoLAB | `原神` `绝区零` `星穹铁道` | 公开社区接口；**API 国内需代理**（`COS_HOYOLAB_PROXY`），图片 CDN 可直连 |
 | `x` | X (Twitter) | `原神` `绝区零` `星穹铁道` `鸣潮` `终末地` `白银之城` `异环` `蔚蓝档案` `明日方舟` `cosplay` | 经 **X-Proxy** 只读代理（`COS_X_PROXY_BASE` / Worker `X_PROXY_BASE`）；搜索需 X-Proxy 侧 Cookie，cosgallery 不保存账号 |
+| `qq` | QQ 频道 | `绝区零` `蔚蓝档案` `鸣潮` `原神`（对应各自官方频道的 COS / Cos专区 子频道） | 走 QQ 频道公开 gotrpc 接口（`GetChannelTimelineFeeds` / `GetFeedDetail`）+ 固定公开游客标识 Cookie `p_uin=o09000002`，免登录、无需 EdgeOne JS 挑战；仅提供 `hot` / `latest` source（频道内搜索需登录，故不提供 `search` source，二步筛选 `keywords` 在本页内按标题/正文/标签/作者过滤） |
 
 ### source（榜单/排序）统一 id
 `hot`（热门/推荐）· `latest`（最新）· `daily` `weekly` `monthly`（米游社榜单）· `curated`（精品）· `search`（搜索，需 `keyword`；**五家 provider 均支持**）· `topic`（话题精选，HoYoLAB）· `cos`（Cos 关键词搜索，HoYoLAB）· X 的 `hot` = 上游 `Top`、`latest` = 上游 `Latest`
 
 > 各游戏**只暴露自己支持的 source**，由 `/api/meta` 决定；前端不得硬编码。
 
+> **QQ 频道映射与字段说明**（v1.4 兼容新增 provider）：绝区零 = `juequling / 659682811`、蔚蓝档案 = `bluearchive / 652757409`、鸣潮 = `175g18elhs / 41475461`、原神 = `yuanshen / 639769143`。`post_id` 为频道 feed id（`B_...`，符合 `^[A-Za-z0-9_-]{1,64}$`）。`post_url` 为 `https://pd.qq.com/g/<slug>/post/<post_id>`。图文帖 `post_type=0`；纯视频帖上游无 `images` 时用视频封面补一张图并给 `post_type=2` + `video`，详情 `video.url` 为新鲜 MP4 `playUrl`（`duration` 由上游毫秒转整数秒）。QQ 图片（`channel.qpic.cn`）带防盗链：浏览器 `<img>`/`<video>` 必须带 `referrerpolicy="no-referrer"`（项目前端已默认携带）；`/api/image` 与 `/api/download` 白名单支持 `qq`（`channel.qpic.cn`、`channelr.photo.store.qq.com`、`.qpic.cn` 后缀）。分页 `next_cursor` 为上游 `feedAttchInfo` 原样字符串（含 `=` 的非空白 ASCII 文本）。
+>
 > X（Twitter）的媒体不直连 `pbs.twimg.com` / `video.twimg.com`，而是由 X-Proxy 的 `/media/*` 提供直链（带 `ACAO:*`、支持 Range）。`images[].url` / video `url` 可能是 X-Proxy 域名；客户端按普通 https 图片/视频处理即可。媒体基址可用 `COS_X_MEDIA_BASE` / `X_MEDIA_BASE` 单独配置（本地开发可让 API 走 8787、媒体走线上）。
 
 ## 4. 接口
@@ -171,6 +174,7 @@
 | skland | `bbs.hycdn.cn` `*.hycdn.cn` `assets.skland.com`（注意：不含 `*.skland.com` 通配后缀） |
 | kuro | `prod-alicdn-community.kurobbs.com` `*.kurobbs.com` |
 | hoyolab | `upload-os-bbs.hoyolab.com` `*.hoyolab.com` |
+| qq | `channel.qpic.cn` `channelr.photo.store.qq.com` `*.qpic.cn` |
 
 > X 的媒体不走 `/api/image` 白名单（X-Proxy 已是图片代理），由浏览器直连 X-Proxy；前端对 provider=`x` 忽略“图片来源=中转”设置。
 

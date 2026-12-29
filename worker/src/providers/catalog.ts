@@ -5,6 +5,7 @@ import type { FeedPage, GameDescriptor, PostDetail, Provider, ProviderContext } 
 import { HoyolabProvider } from "./hoyolab";
 import { KuroProvider } from "./kuro";
 import { MiyousheProvider } from "./miyoushe";
+import { QqProvider } from "./qq";
 import { SklandProvider } from "./skland";
 import { XProvider } from "./x";
 
@@ -27,6 +28,7 @@ export function createProviders(options: ProviderOptions = {}): Provider[] {
     new MiyousheProvider(),
     new SklandProvider({ store: cache, seedToken: options.sklandToken ?? "" }),
     new KuroProvider({ store: cache }),
+    new QqProvider(),
     new HoyolabProvider(),
     new XProvider({ base: options.xProxyBase ?? "", mediaBase: options.xMediaBase ?? "" })
   ];

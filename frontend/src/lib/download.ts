@@ -15,7 +15,13 @@ export function fileNameFromUrl(url: string): string {
     base = url.split('?')[0].split('/').filter(Boolean).pop() ?? ''
   }
   base = base.replace(SAFE_NAME_RE, '_').replace(/^_+|_+$/g, '')
-  if (!base) return 'cos-image.jpg'
+  // QQ 图床路径统一是 /psc（文件名在查询参数 token 里），给个基于 URL 的稳定短后缀避免重名
+  if (!base || base === 'psc') {
+    let hash = 0
+    for (let i = 0; i < url.length; i += 1) hash = ((hash << 5) - hash + url.charCodeAt(i)) | 0
+    const tag = Math.abs(hash).toString(36).slice(0, 6)
+    return base && base !== 'psc' ? base.replace(/^(.*?)(\.[^.]+)?$/, `$1_${tag}$2`) : `qq-cos-${tag}.jpg`
+  }
   if (!EXT_RE.test(base)) base = `${base}.jpg`
   return base
 }

@@ -276,7 +276,7 @@ describe("通用响应头与错误模型", () => {
 });
 
 describe("/api/meta", () => {
-  it("暴露五源、游戏与来源，并做缓存", async () => {
+  it("暴露六源、游戏与来源，并做缓存", async () => {
     const { app } = buildApp();
     const first = await get(app, "/api/meta");
     expect(first.status).toBe(200);
@@ -294,6 +294,7 @@ describe("/api/meta", () => {
       "miyoushe",
       "skland",
       "kuro",
+      "qq",
       "hoyolab",
       "x"
     ]);
@@ -321,18 +322,25 @@ describe("/api/meta", () => {
       "latest",
       "search"
     ]);
+    // QQ 频道：原神 / 绝区零 / 蔚蓝档案 / 鸣潮，仅 hot / latest
+    expect(meta.providers[3]!.id).toBe("qq");
+    expect(meta.providers[3]!.games.map((game) => game.id)).toEqual(["原神", "绝区零", "蔚蓝档案", "鸣潮"]);
+    for (const game of meta.providers[3]!.games) {
+      expect(game.sources.map((source) => source.id)).toEqual(["hot", "latest"]);
+    }
+
     // HoYoLAB：原神 / 绝区零 / 星穹铁道；绝区零没有 cos 话题，只有 cos 搜索 + 搜索
-    expect(meta.providers[3]!.id).toBe("hoyolab");
-    expect(meta.providers[3]!.name).toBe("HoYoLAB");
-    expect(meta.providers[3]!.games.map((game) => game.id)).toEqual(["原神", "绝区零", "星穹铁道"]);
-    expect(meta.providers[3]!.games[0]!.sources.map((source) => source.id)).toEqual(["topic", "cos", "search"]);
-    expect(meta.providers[3]!.games[1]!.sources.map((source) => source.id)).toEqual(["cos", "search"]);
-    expect(meta.providers[3]!.games[2]!.sources.map((source) => source.id)).toEqual(["topic", "cos", "search"]);
+    expect(meta.providers[4]!.id).toBe("hoyolab");
+    expect(meta.providers[4]!.name).toBe("HoYoLAB");
+    expect(meta.providers[4]!.games.map((game) => game.id)).toEqual(["原神", "绝区零", "星穹铁道"]);
+    expect(meta.providers[4]!.games[0]!.sources.map((source) => source.id)).toEqual(["topic", "cos", "search"]);
+    expect(meta.providers[4]!.games[1]!.sources.map((source) => source.id)).toEqual(["cos", "search"]);
+    expect(meta.providers[4]!.games[2]!.sources.map((source) => source.id)).toEqual(["topic", "cos", "search"]);
 
     // X（Twitter）：10 个分区（9 款游戏 + cosplay 综合），每个分区固定 [热门, 最新, 搜索]
-    expect(meta.providers[4]!.id).toBe("x");
-    expect(meta.providers[4]!.name).toBe("X (Twitter)");
-    expect(meta.providers[4]!.games.map((game) => game.id)).toEqual([
+    expect(meta.providers[5]!.id).toBe("x");
+    expect(meta.providers[5]!.name).toBe("X (Twitter)");
+    expect(meta.providers[5]!.games.map((game) => game.id)).toEqual([
       "原神",
       "绝区零",
       "星穹铁道",
@@ -344,7 +352,7 @@ describe("/api/meta", () => {
       "明日方舟",
       "cosplay"
     ]);
-    for (const game of meta.providers[4]!.games) {
+    for (const game of meta.providers[5]!.games) {
       expect(game.sources.map((source) => source.id)).toEqual(["hot", "latest", "search"]);
       expect(game.sources.map((source) => source.label)).toEqual(["热门", "最新", "搜索"]);
     }
