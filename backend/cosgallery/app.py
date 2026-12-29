@@ -93,6 +93,11 @@ def _apply_response_headers(
         headers["X-Content-Type-Options"] = "nosniff"
         return
 
+    if path == "/api/video" and success:
+        headers["Cache-Control"] = "private, max-age=60"
+        headers["X-Content-Type-Options"] = "nosniff"
+        return
+
     if path == "/api/docs.md" and success:
         headers["Cache-Control"] = "public, max-age=300"
     else:

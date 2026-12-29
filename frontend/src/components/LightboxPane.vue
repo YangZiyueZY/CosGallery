@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { fetchPost, imageUrl } from '@/api'
+import { apiUrl, fetchPost, imageUrl } from '@/api'
 import { thumbUrl } from '@/api/client'
 import type { PostDetailResponse } from '@/api'
 import type { ViewerItem } from '@/stores/viewer'
@@ -512,7 +512,10 @@ async function loadVideo(target: ViewerItem): Promise<void> {
     const detail = await fetchPost(target.post_id, target.provider, controller.signal)
     if (controller.signal.aborted) return
     const url = pickVideoUrl(detail)
-    if (url) videoSrc.value = url
+    if (url) {
+      // QQ 视频 CDN 对第三方 Referer/跨源直连返回 404，走本站 /api/video 去 Referer + Range 流式中转
+      videoSrc.value = target.provider === 'qq' ? apiUrl('/api/video', { url }) : url
+    }
     else videoFailed.value = true
   } catch (cause) {
     if (controller.signal.aborted) return

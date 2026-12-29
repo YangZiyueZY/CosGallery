@@ -142,7 +142,7 @@ async def test_count_out_of_range_and_openapi_paths(api):
         r = await api.client.get("/api/feed", params={"count": c})
         assert r.status_code == 400
     spec = (await api.client.get("/api/openapi.json")).json()
-    assert len(spec["paths"]) == 8
+    assert len(spec["paths"]) == 9
     params = {p["name"]: p for p in spec["paths"]["/api/feed"]["get"]["parameters"]}
     assert params["count"]["schema"]["minimum"] == 0
     assert params["count"]["schema"]["maximum"] == 500

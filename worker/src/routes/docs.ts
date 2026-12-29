@@ -336,6 +336,19 @@ function buildOpenApi(version: string) {
         }
       }
     },
+    "/api/video": {
+      get: {
+        summary: "视频流式中转（去 Referer + Range 透传）",
+        parameters: [
+          { name: "url", in: "query", required: true, schema: { type: "string" }, description: "白名单视频地址（qchannelvideo.photo.qq.com）" }
+        ],
+        responses: {
+          "200": { description: "视频流（支持 206 部分内容与 Range）" },
+          "400": { description: "URL 不在白名单或非法" },
+          "502": { description: "上游拉取失败" }
+        }
+      }
+    },
     "/api/download": {
       get: {
         tags: ["图片"],

@@ -18,7 +18,7 @@ from .constants import API_VERSION, APP_NAME, DEFAULT_USER_AGENT, MAX_COUNT
 from .errors import UpstreamError, UpstreamUnavailable
 from .providers import PROVIDER_ORDER, build_providers
 from .providers.base import GameSpec, Provider
-from .security import validate_image_url
+from .security import validate_image_url, validate_video_url
 from .store import CacheEntry, CacheResult, CacheStore, JsonCache
 from .utils import iso_now, normalize_keywords, sha256_key
 
@@ -86,7 +86,7 @@ def sanitize_content_type(response: httpx.Response) -> str:
 class ImageStream:
     """一条已打开的上游图片流（纯字节透传，绝不落盘）。"""
 
-    __slots__ = ("_response", "_release", "_closed", "_content_type", "final_url")
+    __slots__ = ("_response", "_release", "_closed", "_content_type", "final_url", "status_code", "content_range")
 
     def __init__(
         self, response: httpx.Response, release: Any, content_type: str, final_url: str = ""
@@ -96,6 +96,8 @@ class ImageStream:
         self._content_type = content_type
         self.final_url = final_url
         self._closed = False
+        self.status_code = int(response.status_code)
+        self.content_range = response.headers.get("content-range")
 
     @property
     def content_type(self) -> str:
@@ -213,6 +215,64 @@ class ImageService:
             )
 
         raise UpstreamError("图片重定向次数过多")
+
+
+    async def open_video(self, url: str, range_header: str | None = None) -> ImageStream:
+        """打开白名单视频流（不发送 Referer，透传单一 Range），支持 200/206 流式响应。"""
+
+        current_url = validate_video_url(url)
+        headers = {
+            "User-Agent": DEFAULT_USER_AGENT,
+            "Accept": "*/*",
+            "Accept-Encoding": "identity",
+        }
+        if range_header:
+            headers["Range"] = range_header
+
+        for hop in range(MAX_IMAGE_REDIRECTS + 1):
+            await self._semaphore.acquire()
+            try:
+                request = self._client.build_request("GET", current_url, headers=headers)
+                response = await self._client.send(request, stream=True)
+            except httpx.HTTPError as exc:
+                self._semaphore.release()
+                logger.warning("视频上游请求失败 %s：%s", current_url, exc)
+                raise UpstreamError("视频拉取失败，请稍后重试") from exc
+            except BaseException:
+                self._semaphore.release()
+                raise
+
+            if 300 <= response.status_code < 400:
+                location = response.headers.get("location")
+                await response.aclose()
+                self._semaphore.release()
+                if not location or hop >= MAX_IMAGE_REDIRECTS:
+                    raise UpstreamError("视频重定向次数过多或目标无效")
+                try:
+                    current_url = validate_video_url(urljoin(current_url, location))
+                except ValueError as exc:
+                    raise UpstreamError("视频重定向目标不合法") from exc
+                continue
+
+            if response.status_code not in {200, 206}:
+                await response.aclose()
+                self._semaphore.release()
+                raise UpstreamError(f"视频拉取失败（HTTP {response.status_code}）")
+
+            base_type = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
+            if not (base_type.startswith("video/") or base_type == "application/octet-stream"):
+                await response.aclose()
+                self._semaphore.release()
+                raise UpstreamError("视频上游返回非视频内容")
+
+            return ImageStream(
+                response,
+                self._semaphore.release,
+                base_type,
+                str(response.url) if response.url else current_url,
+            )
+
+        raise UpstreamError("视频重定向次数过多")
 
     async def read(
         self, url: str, *, max_bytes: int, provider: str | None = None

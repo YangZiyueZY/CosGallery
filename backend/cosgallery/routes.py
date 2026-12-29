@@ -20,7 +20,7 @@ from .errors import (
     UpstreamUnavailable,
 )
 from .providers.base import flatten_images
-from .security import validate_image_url
+from .security import validate_image_url, validate_range_header, validate_video_url
 from .services import AppContext
 from .utils import (
     filename_for,
@@ -482,6 +482,64 @@ async def download(
     # 不转发上游 Content-Length，改用流式响应
     return StreamingResponse(_limited_body(), media_type=stream.content_type, headers=headers)
 
+
+
+@api_router.get(
+    "/video",
+    tags=["图片"],
+    summary="视频流式中转（去 Referer + Range 透传）",
+    description=(
+        "供 QQ 频道视频 CDN（对第三方 Referer 返回 404）跨源播放使用；仅放行白名单视频主机 "
+        "qchannelvideo.photo.qq.com，向上游请求不携带 Referer，并透传浏览器单一 Range 请求与 206 Content-Range。"
+    ),
+)
+async def video_stream(
+    request: Request,
+    ctx: CtxDep,
+    url: str = Query(default="", description="视频地址（https，白名单域名）"),
+) -> StreamingResponse:
+    _set_cache(request, "BYPASS")
+    try:
+        safe_url = validate_video_url(url)
+    except ValueError as exc:
+        raise ApiError(400, str(exc), code=ErrorCode.BAD_REQUEST) from exc
+
+    range_header = validate_range_header(request.headers.get("range"))
+    try:
+        stream = await ctx.images.open_video(safe_url, range_header)
+    except Exception as exc:
+        raise _upstream_error(exc) from exc
+
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "private, max-age=60",
+    }
+    if stream.content_range:
+        headers["Content-Range"] = stream.content_range
+    if stream.content_length is not None:
+        headers["Content-Length"] = str(stream.content_length)
+
+    max_bytes = 512 * 1024 * 1024
+
+    async def _body():
+        total = 0
+        try:
+            async for chunk in stream.iter_bytes():
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > max_bytes:
+                    emit = len(chunk) - (total - max_bytes)
+                    if emit > 0:
+                        yield chunk[:emit]
+                    break
+                yield chunk
+        finally:
+            await stream.aclose()
+
+    return StreamingResponse(
+        _body(), status_code=stream.status_code, media_type=stream.content_type, headers=headers
+    )
 
 def _uptime(ctx: Any) -> float:
     import time

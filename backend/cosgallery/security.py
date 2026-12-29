@@ -18,6 +18,7 @@ import httpx
 from .constants import IMAGE_WHITELIST, MAX_URL_LENGTH
 
 _ALLOWED_PORTS: Final[frozenset[int]] = frozenset({443})
+VIDEO_HOSTS: Final[frozenset[str]] = frozenset({'qchannelvideo.photo.qq.com'})
 
 
 def _host_allowed(host: str, hosts: frozenset[str], suffixes: tuple[str, ...]) -> bool:
@@ -107,3 +108,51 @@ def validate_image_url(url: str | None, provider: str | None = None) -> str:
 
 def url_host(url: httpx.URL) -> str:
     return (url.host or "").lower().rstrip(".")
+
+
+def validate_video_url(url: str | None) -> str:
+    """校验视频地址（仅白名单视频 CDN、https/443、无 userinfo），失败抛 ValueError。"""
+
+    text = url if isinstance(url, str) else ""
+    if not text or text != text.strip() or len(text) > MAX_URL_LENGTH or "\\" in text:
+        raise ValueError("不支持的视频地址")
+    if any(ch.isspace() or ord(ch) < 0x20 or ch == "\x7f" for ch in text):
+        raise ValueError("不支持的视频地址")
+    parts = urlsplit(text)
+    if parts.scheme.lower() != "https" or "@" in parts.netloc:
+        raise ValueError("不支持的视频地址")
+    try:
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("不支持的视频地址") from exc
+    if port is not None and port not in _ALLOWED_PORTS:
+        raise ValueError("仅支持 443 端口")
+    host = (parts.hostname or "").lower().rstrip(".")
+    if host not in VIDEO_HOSTS:
+        raise ValueError("视频地址不在白名单内")
+    try:
+        parsed = httpx.URL(text)
+    except (httpx.InvalidURL, ValueError) as exc:
+        raise ValueError("不支持的视频地址") from exc
+    if parsed.scheme != "https" or parsed.username or parsed.password or url_host(parsed) != host:
+        raise ValueError("不支持的视频地址")
+    return text
+
+
+def validate_range_header(raw: str | None) -> str | None:
+    """仅允许单一合法 Range（如 bytes=0-、bytes=100-999），其余忽略，防止请求头注入与多分片。"""
+
+    import re
+
+    if not raw or len(raw) > 64:
+        return None
+    text = raw.strip()
+    if not re.fullmatch(r"bytes=\d+-\d*", text) and not re.fullmatch(r"bytes=0-\d+", text):
+        return None
+    m = re.fullmatch(r"bytes=(\d+)-(\d*)", text)
+    if not m:
+        return None
+    start_s, end_s = m.group(1), m.group(2)
+    if end_s and int(end_s) < int(start_s):
+        return None
+    return text

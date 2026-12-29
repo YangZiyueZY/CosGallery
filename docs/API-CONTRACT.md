@@ -151,6 +151,9 @@
 同白名单与重定向校验，返回 `Content-Disposition: attachment` 与净化后的 `Content-Type`，供无 CORS 的源（森空岛 / HoYoLAB）下载。
 上限 **20 MB**：**无论上游是否声明 Content-Length 都执行流式字节计数截断**，超限即中止上游流并返回 502 `upstream_error`；不透传上游声明的 Content-Length；后端使用流式响应不一次性读入 20MB 到内存，后端配置上限不得超过 100 MB。
 
+### 4.6a `GET /api/video?url=<encoded>`（v1.4 新增视频中转）
+供 QQ 频道 MP4 跨源播放（视频 CDN 对第三方 Referer 返回 404）：仅放行 `https://qchannelvideo.photo.qq.com/`，向服务端上游请求不带 `Referer`，透传客户端单一 `Range` 请求与响应 `206`/`Content-Range`/`Content-Length`，`Cache-Control: private, max-age=60`，响应 Content-Type 为 `video/*`。非法 URL 返回 400 `bad_request`。
+
 ### 4.7 文档
 `GET /api/openapi.json` · `GET /api/docs.md`
 

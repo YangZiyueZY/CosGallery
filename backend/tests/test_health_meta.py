@@ -142,6 +142,7 @@ async def test_openapi_and_docs(api):
         "/api/posts/{post_id}",
         "/api/image",
         "/api/download",
+        "/api/video",
     } <= paths
     # 旧功能的接口不应再出现在规范里
     for legacy in ("/api/favorites", "/api/tasks", "/api/downloads", "/api/schedules", "/api/config"):

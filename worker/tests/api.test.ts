@@ -971,6 +971,7 @@ describe("文档接口", () => {
         "/api/posts/{post_id}",
         "/api/image",
         "/api/download",
+        "/api/video",
         "/api/openapi.json",
         "/api/docs.md"
       ])

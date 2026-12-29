@@ -61,6 +61,16 @@ function finalize(c: AppContext, response: Response): Response {
     response.status >= 200 &&
     response.status < 300 &&
     (headers.get("Content-Type") ?? "").toLowerCase().startsWith("image/");
+  if (path === "/api/video" && response.status >= 200 && response.status < 300) {
+    headers.set("Cache-Control", "private, max-age=60");
+    headers.set("X-Content-Type-Options", "nosniff");
+    applyCors(c, headers);
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers
+    });
+  }
   if (response.status >= 400) {
     headers.set("Cache-Control", "no-store");
   } else if (isImageSuccess) {

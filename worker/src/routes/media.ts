@@ -4,7 +4,7 @@
  */
 
 import type { Hono } from "hono";
-import { upstreamBadGateway } from "../lib/errors";
+import { ApiError, upstreamBadGateway } from "../lib/errors";
 import { timeoutSignal } from "../lib/http";
 import { MAX_REDIRECT_HOPS, validateImageUrl, type ValidatedImage } from "../lib/images";
 import { parseProviderId } from "../lib/query";
@@ -135,6 +135,83 @@ function downloadFilename(url: URL): string {
   return base;
 }
 
+
+const VIDEO_HOSTS = new Set(["qchannelvideo.photo.qq.com"]);
+
+function validateVideoUrl(raw: string | undefined): URL {
+  const text = (raw ?? "").trim();
+  if (!text || text.length > 2048 || text.includes("\\") || /[\s\u0000-\u001f\u007f]/.test(text)) {
+    throw new ApiError(400, "视频地址不合法", "bad_request");
+  }
+  let url: URL;
+  try {
+    url = new URL(text);
+  } catch {
+    throw new ApiError(400, "视频地址不合法", "bad_request");
+  }
+  if (
+    url.protocol !== "https:" ||
+    (url.port && url.port !== "443") ||
+    url.username ||
+    url.password ||
+    !VIDEO_HOSTS.has(url.hostname.toLowerCase().replace(/\.$/, ""))
+  ) {
+    throw new ApiError(400, "视频地址不在白名单内", "bad_request");
+  }
+  return url;
+}
+
+function sanitizeVideoContentType(raw: string | null): string {
+  const base = (raw ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+  if (!base || !(base.startsWith("video/") || base === "application/octet-stream")) {
+    throw upstreamBadGateway("上游返回的不是视频内容");
+  }
+  return base;
+}
+
+async function fetchUpstreamVideo(
+  startUrl: URL,
+  services: Services,
+  rangeHeader: string | undefined
+): Promise<{ response: Response; contentType: string }> {
+  const headers: Record<string, string> = {
+    "User-Agent": IMAGE_HEADERS["User-Agent"] ?? "Mozilla/5.0",
+    Accept: "*/*",
+    "Accept-Encoding": "identity"
+  };
+  if (rangeHeader && /^bytes=\d+-\d*$/.test(rangeHeader.trim()) && rangeHeader.trim().length <= 64) {
+    headers.Range = rangeHeader.trim();
+  }
+  let current = startUrl;
+  for (let hop = 0; ; hop += 1) {
+    try {
+      const response = await services.fetcher(current.toString(), {
+        headers,
+        redirect: "manual",
+        signal: timeoutSignal(services.timeoutMs)
+      });
+      if (REDIRECT_STATUS.has(response.status)) {
+        const location = response.headers.get("Location");
+        await cancelBody(response);
+        if (!location || hop >= MAX_REDIRECT_HOPS) {
+          throw upstreamBadGateway("视频重定向次数过多");
+        }
+        current = validateVideoUrl(new URL(location, current).toString());
+        continue;
+      }
+      if (response.status !== 200 && response.status !== 206) {
+        await cancelBody(response);
+        throw upstreamBadGateway("视频拉取失败（HTTP " + response.status + "）");
+      }
+      const contentType = sanitizeVideoContentType(response.headers.get("Content-Type"));
+      return { response, contentType };
+    } catch (err) {
+      if (err && typeof err === "object" && "status" in err) throw err;
+      throw upstreamBadGateway("视频拉取失败，请稍后重试");
+    }
+  }
+}
+
 function contentDisposition(filename: string): string {
   const ascii = filename.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
@@ -187,5 +264,23 @@ export function registerMediaRoutes(app: Hono<AppEnv>): void {
       body = enforceSizeLimit(body, limit);
     }
     return new Response(body, { status: 200, headers });
+  });
+
+  app.get("/api/video", async (c) => {
+    const services = c.get("services");
+    const url = validateVideoUrl(c.req.query("url"));
+    const { response, contentType } = await fetchUpstreamVideo(url, services, c.req.header("Range"));
+    const headers = new Headers({
+      "Content-Type": contentType,
+      "Accept-Ranges": "bytes",
+      "Cache-Control": "private, max-age=60",
+      "X-Content-Type-Options": "nosniff",
+      "X-Cache": "BYPASS"
+    });
+    for (const h of ["Content-Length", "Content-Range"]) {
+      const v = response.headers.get(h);
+      if (v) headers.set(h, v);
+    }
+    return new Response(response.body, { status: response.status, headers });
   });
 }

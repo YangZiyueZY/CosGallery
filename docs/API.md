@@ -974,3 +974,12 @@ curl -s $BASE/api/docs.md | head -20
   - `post_id` 是 QQ 频道 feed ID（如 `B_27af...X60`，非纯数字，走字母数字下划线校验）；`post_url` 为 `https://pd.qq.com/g/<slug>/post/<post_id>`。
   - 图文帖返回全部高清原图（`images[].url` 为原图规格 `!/o=` 直链）；视频帖 `post_type=2`、`images` 放视频封面、`video.id` 为 fileId，详情 `/api/posts/<post_id>?provider=qq` 实时返回可播放 MP4 `video.url` 与秒级 `duration`。
   - **防盗链注意**：QQ 图片 CDN（`channel.qpic.cn`）与视频 CDN（`qchannelvideo.photo.qq.com`）对第三方 Referer 会拒绝（302 占位图或 404）。前端标签均已带 `referrerpolicy="no-referrer"`，直接播放/显示即可；若手动跨域嵌入需保持无 Referer，或使用本站 `/api/image?url=...`（白名单已加入 `channel.qpic.cn` 等，支持 `provider=qq` 分组参数）。
+
+
+## v1.4 补充接口：`GET /api/video?url=<encoded>` —— 视频中转（QQ 频道）
+
+QQ 视频 CDN（`qchannelvideo.photo.qq.com`）防盗链策略会对带第三方 `Referer` 的跨源浏览器媒体请求返回 **404**，而无 Referer（或 Referer 为 `https://pd.qq.com/`）时返回 200/206。为保证局域网与跨源访问稳定播放，新增只读流式接口：
+
+- **参数**：`url`（URL 编码后的 `https` 视频地址，主机仅允许白名单 `qchannelvideo.photo.qq.com`，非 443 / userinfo / 非法地址一律 **400 `bad_request`**）。
+- **行为**：服务端向上游发起 GET（**不携带 `Referer` 头**），透传客户端合法的单一 `Range` 头（如 `bytes=0-`），透传 `206` 状态码、`Content-Range`、`Content-Length` 与 `Accept-Ranges: bytes`；上游非视频类型或失败返回 502。
+- **响应头**：`Content-Type: video/mp4`（或其它 `video/*` 基础类型）、`Cache-Control: private, max-age=60`、`X-Content-Type-Options: nosniff`。前端 `provider='qq'` 的视频帖在灯箱中自动改用 `/api/video?url=...` 播放。OpenAPI `paths` 包含 `/api/video`（两端共 9 个路径）。
