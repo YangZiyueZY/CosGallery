@@ -9,6 +9,8 @@ export interface Env {
   FEED_TTL?: string;
   POST_TTL?: string;
   META_TTL?: string;
+  STALE_GRACE_SECONDS?: string;
+  CACHE_STALE_GRACE?: string;
   CORS_ORIGINS?: string;
   RATE_LIMIT_MAX?: string;
   RATE_LIMIT_WINDOW?: string;

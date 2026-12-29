@@ -8,7 +8,7 @@
  * 图片 CDN 带 ACAO:*，前端可直接 blob 下载。
  */
 
-import { UpstreamError } from "../lib/errors";
+import { UpstreamError, badRequest } from "../lib/errors";
 import { randomAlnum } from "../lib/http";
 import { timeoutSignal } from "../lib/http";
 import { filterPostsByKeywords, joinQuery, normalizeKeywords } from "../lib/keywords";
@@ -124,6 +124,12 @@ export class KuroProvider implements Provider {
     return { ...BASE_HEADERS, devCode, distinct_id: devCode };
   }
 
+  private async resetDeviceCode(): Promise<void> {
+    this.memoDeviceCode = "";
+    if (this.store.delete) await this.store.delete(DEVICE_KEY);
+    else await this.store.set(DEVICE_KEY, "", 0);
+  }
+
   async fetchFeed(context: ProviderContext, query: FeedQuery): Promise<FeedPage> {
     const game = query.game as KuroGame;
     if (!gameSupportsSource(game, query.source)) {
@@ -190,7 +196,7 @@ export class KuroProvider implements Provider {
     });
     let data: Record<string, unknown>;
     try {
-      data = await this.postForm(context, "/forum/getPostDetail", form);
+      data = await this.postForm(context, "/forum/getPostDetail", form, false, true);
     } catch (error) {
       if (error instanceof UpstreamError && /不存在|已删除|nots*found/i.test(error.detail)) {
         return null;
@@ -209,7 +215,9 @@ export class KuroProvider implements Provider {
   private async postForm(
     context: ProviderContext,
     path: string,
-    form: URLSearchParams
+    form: URLSearchParams,
+    retried = false,
+    allowNotFound = false
   ): Promise<Record<string, unknown>> {
     const headers = await this.buildHeaders();
     let response: Response;
@@ -218,6 +226,7 @@ export class KuroProvider implements Provider {
         method: "POST",
         headers,
         body: form.toString(),
+        redirect: "error",
         signal: timeoutSignal(context.timeoutMs)
       });
     } catch (error) {
@@ -227,13 +236,18 @@ export class KuroProvider implements Provider {
     try {
       const parsed = (await response.json()) as unknown;
       payload = isRecord(parsed) ? parsed : {};
-    } catch {
-      throw new UpstreamError("库街区返回非 JSON", this.id);
-    }
+    } catch {}
 
-    const code = asNumber(payload.code, 0);
+    const code = asNumber(payload.code, -1);
+    if (!retried && (response.status === 401 || response.status === 403 || code === 102 || code === 220)) {
+      await this.resetDeviceCode();
+      return this.postForm(context, path, form, true, allowNotFound);
+    }
     const success = payload.success;
-    const ok = success === true || code === 200 || code === 0;
+    const ok = (code === 200 || code === 0) && (success === undefined || success === true);
+    if (allowNotFound && (code === 10000 || code === 404)) {
+      throw new UpstreamError("库街区帖子不存在或已删除", this.id);
+    }
     if (response.status !== 200 || !ok) {
       const message = asString(payload.msg ?? payload.message) || `HTTP ${response.status}`;
       throw new UpstreamError(`库街区上游失败：${message}`, this.id);
@@ -583,10 +597,11 @@ function durationSeconds(value: number | null): number | null {
 function parsePageIndex(cursor: string | null): number {
   if (!cursor) return 1;
   const text = cursor.trim();
-  // 与后端 _page_index 一致：非整数游标视为非法（abc / 1.5 等），不上游碰运气。
-  if (!/^[+-]?\d+$/.test(text)) throw new UpstreamError("翻页游标无效", "kuro");
+  // 非法游标抛 400（不静默回退第 1 页、不计入上游健康失败）。
+  if (!/^[1-9][0-9]*$/.test(text)) throw badRequest("翻页游标无效");
   const parsed = Number.parseInt(text, 10);
-  return parsed > 1 ? parsed : 1;
+  if (!Number.isSafeInteger(parsed)) throw badRequest("翻页游标无效");
+  return parsed;
 }
 
 export function kuroProvider(options: KuroOptions = {}): Provider {

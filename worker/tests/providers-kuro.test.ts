@@ -445,12 +445,12 @@ describe("KuroProvider.fetchFeed", () => {
     expect(calls).toHaveLength(0);
   });
 
-  it("非法 pageIndex 游标（abc / 1.5）直接抛 UpstreamError，不发请求", async () => {
+  it("非法 pageIndex 游标（abc / 1.5）直接抛 400 badRequest，不发请求", async () => {
     for (const cursor of ["abc", "1.5"]) {
       const { calls, ctx } = makeContext(SEARCH_SAMPLE);
       await expect(
         provider().fetchFeed(ctx, query("search", { keyword: "cos", cursor }))
-      ).rejects.toBeInstanceOf(UpstreamError);
+      ).rejects.toMatchObject({ status: 400, code: "bad_request" });
       expect(calls).toHaveLength(0);
     }
   });

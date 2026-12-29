@@ -3,14 +3,15 @@
 import type { Hono } from "hono";
 import { feedCacheKey, normalizeCursor, normalizeKeyword } from "../lib/cachekeys";
 import { CacheService } from "../lib/cache";
+import { badRequest } from "../lib/errors";
 import { jsonResponse } from "../lib/http";
 import { parseKeywords } from "../lib/keywords";
 import { parseCount, parseFlag, parseProviderId } from "../lib/query";
-import { badRequest } from "../lib/errors";
 import type { FeedPage } from "../providers/base";
 import type { AppEnv } from "../types";
 import {
   ensureSource,
+  ensureValidCursor,
   flattenImages,
   resolveProvider,
   resolveRequestedGame,
@@ -22,10 +23,12 @@ export function registerFeedRoutes(app: Hono<AppEnv>): void {
     const services = c.get("services");
     const provider = resolveProvider(services, parseProviderId(c.req.query("provider")));
     const game = resolveRequestedGame(provider, c.req.query("game"));
-    const source = (c.req.query("source") ?? "hot").trim() || "hot";
+    const rawSource = c.req.query("source");
+    const source = rawSource === undefined || rawSource.trim() === "" ? (game.sources[0]?.id ?? "hot") : rawSource.trim();
     ensureSource(game, source);
 
-    const keyword = normalizeKeyword(c.req.query("keyword"));
+    const rawKeyword = normalizeKeyword(c.req.query("keyword"));
+    const keyword = source === "search" ? rawKeyword : "";
     if (source === "search" && !keyword) {
       throw badRequest("搜索需要提供 keyword");
     }
@@ -33,6 +36,10 @@ export function registerFeedRoutes(app: Hono<AppEnv>): void {
     const keywords = parseKeywords(c.req.query("keywords"));
     const count = parseCount(c.req.query("count"));
     const cursor = normalizeCursor(c.req.query("cursor"));
+    ensureValidCursor(provider.id, source, cursor, {
+      topicSearch: source === "topic" && keywords.length > 0,
+      gameId: game.id
+    });
     const refresh = parseFlag(c.req.query("refresh"));
 
     const key = await feedCacheKey({

@@ -55,10 +55,34 @@ function finalize(c: AppContext, response: Response): Response {
   if (rateHeaders) {
     for (const [key, value] of Object.entries(rateHeaders)) headers.set(key, value);
   }
-  if (!headers.has("Cache-Control")) {
-    // 契约：公开只读接口可被 CDN 缓存；错误与探针不缓存。
-    const cacheable = response.status < 400 && c.req.path !== "/api/health";
-    headers.set("Cache-Control", cacheable ? "public, max-age=60" : "no-store");
+  const path = c.req.path;
+  const isImageSuccess =
+    (path === "/api/image" || path === "/api/download") &&
+    response.status >= 200 &&
+    response.status < 300 &&
+    (headers.get("Content-Type") ?? "").toLowerCase().startsWith("image/");
+  if (response.status >= 400) {
+    headers.set("Cache-Control", "no-store");
+  } else if (isImageSuccess) {
+    headers.set("Cache-Control", "public, max-age=86400");
+  } else if (path === "/api/docs.md") {
+    headers.set("Cache-Control", "public, max-age=300");
+  } else if (path.startsWith("/api") || !headers.has("Cache-Control")) {
+    headers.set("Cache-Control", "no-store");
+  }
+  if (!isImageSuccess) {
+    headers.set("X-Content-Type-Options", "nosniff");
+    headers.set("Referrer-Policy", "no-referrer");
+    headers.set("X-Frame-Options", "DENY");
+    if (!headers.has("Content-Security-Policy")) {
+      if (path.startsWith("/api/")) {
+        headers.set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
+      } else {
+        headers.set("Content-Security-Policy", "frame-ancestors 'self'");
+      }
+    }
+  } else {
+    headers.set("X-Content-Type-Options", "nosniff");
   }
   applyCors(c, headers);
   return new Response(response.body, {
@@ -108,7 +132,8 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
   // 请求上下文：request_id + services + 默认响应头状态
   app.use("*", async (c, next) => {
     const env = envOf(c);
-    c.set("requestId", c.req.header("X-Request-ID")?.trim() || randomHex(8));
+    const incomingId = (c.req.header("X-Request-ID") ?? "").trim();
+    c.set("requestId", /^[A-Za-z0-9_-]{1,64}$/.test(incomingId) ? incomingId : randomHex(8));
     c.set("cacheState", "BYPASS");
     c.set("rateLimitHeaders", {});
     const waitUntil = (promise: Promise<unknown>): void => {
@@ -145,7 +170,7 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
 
   // per-IP 令牌桶限流（CF-Connecting-IP）
   app.use("/api/*", async (c, next) => {
-    if (c.req.method !== "GET") {
+    if (c.req.method === "OPTIONS" || c.req.path === "/api/health") {
       await next();
       return;
     }
@@ -171,7 +196,7 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
     // 非 /api 路径：交给静态资源绑定（SPA 深链接回退到 index.html）
     const assets = c.env?.ASSETS;
     if (!path.startsWith("/api") && assets) {
-      return assets.fetch(new Request(new URL("/", c.req.url), c.req.raw));
+      return assets.fetch(c.req.raw);
     }
     return finalize(
       c,

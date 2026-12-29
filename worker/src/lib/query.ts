@@ -20,15 +20,17 @@ export function parseCount(raw: string | undefined | null): number | null {
   return value;
 }
 
-/** refresh：1/true → true。 */
+/** refresh：仅省略 / "" / "0" / "1" 合法，其余（含 "true"/"2"）→ 400。 */
 export function parseFlag(raw: string | undefined | null): boolean {
-  if (!raw) return false;
-  const text = raw.trim().toLowerCase();
-  return text === "1" || text === "true";
+  if (raw === undefined || raw === null) return false;
+  const text = raw.trim();
+  if (text === "" || text === "0") return false;
+  if (text === "1") return true;
+  throw badRequest("refresh 仅支持 0 或 1");
 }
 
-/** provider 参数（默认 miyoushe）。 */
+/** provider 参数（默认 miyoushe）：trim + lowercase。 */
 export function parseProviderId(raw: string | undefined | null, fallback = "miyoushe"): string {
-  const text = (raw ?? "").trim();
+  const text = (raw ?? "").trim().toLowerCase();
   return text === "" ? fallback : text;
 }

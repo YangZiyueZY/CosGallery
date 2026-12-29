@@ -170,14 +170,22 @@ export class D1CacheStore implements CacheStore {
 
 /** 组合多层：读时向上提升，写时逐层写入（单层失败不影响其它层）。 */
 export class LayeredCache implements CacheStore {
-  constructor(private readonly layers: CacheStore[]) {}
+  constructor(
+    private readonly layers: CacheStore[],
+    private readonly waitUntil?: (promise: Promise<unknown>) => void
+  ) {}
 
   async get(key: string): Promise<CacheEntry | null> {
     for (let index = 0; index < this.layers.length; index += 1) {
       const entry = await this.safe(() => this.layers[index]!.get(key));
       if (!entry) continue;
       for (let upper = 0; upper < index; upper += 1) {
-        void this.safe(() => this.layers[upper]!.put(key, entry));
+        const promotion = this.safe(() => this.layers[upper]!.put(key, entry));
+        if (this.waitUntil) {
+          this.waitUntil(promotion);
+        } else {
+          void promotion;
+        }
       }
       return entry;
     }
@@ -209,8 +217,13 @@ export interface CacheServiceOptions {
   store: CacheStore;
   waitUntil: (promise: Promise<unknown>) => void;
   now?: () => number;
+  staleGraceSeconds?: number;
   onBackgroundError?: (error: unknown, key: string) => void;
 }
+
+export const DEFAULT_STALE_GRACE_SECONDS = 3600;
+export const BACKGROUND_FAILURE_TTL_SECONDS = 120;
+export const NOT_FOUND_CACHE_TTL_SECONDS = 90;
 
 export interface LoadOptions {
   /** true = 跳过缓存（refresh=1），但仍会回写。 */
@@ -226,23 +239,31 @@ export interface LoadResult<T> {
   cached: boolean;
 }
 
-/** 同键并发 miss 只回源一次（单 isolate 内）。 */
+/** 同键并发前台 miss 只回源一次（单 isolate 内，只存 Promise<CacheEntry>）。 */
 const inflight = new Map<string, Promise<CacheEntry>>();
+/** 后台 SWR 刷新任务单独记录，绝不混入前台 inflight。 */
+const refreshing = new Map<string, Promise<void>>();
+/** 后台刷新失败标记（key -> 失败时刻 Unix 秒），短期内抑制重复刷新并标记 STALE-ERROR。 */
+const failedRefreshes = new Map<string, number>();
 
 export function resetInflight(): void {
   inflight.clear();
+  refreshing.clear();
+  failedRefreshes.clear();
 }
 
 export class CacheService {
   private readonly store: CacheStore;
   private readonly waitUntil: (promise: Promise<unknown>) => void;
   private readonly now: () => number;
+  private readonly staleGraceSeconds: number;
   private readonly onBackgroundError?: (error: unknown, key: string) => void;
 
   constructor(options: CacheServiceOptions) {
     this.store = options.store;
     this.waitUntil = options.waitUntil;
     this.now = options.now ?? Date.now;
+    this.staleGraceSeconds = Math.max(0, options.staleGraceSeconds ?? DEFAULT_STALE_GRACE_SECONDS);
     this.onBackgroundError = options.onBackgroundError;
   }
 
@@ -251,19 +272,30 @@ export class CacheService {
   }
 
   /** 回源并落缓存。 */
-  private async fetchAndStore<T>(key: string, ttlSeconds: number, fetcher: () => Promise<T>): Promise<CacheEntry<T>> {
+  private async fetchAndStore<T>(
+    key: string,
+    ttlSeconds: number,
+    fetcher: () => Promise<T>,
+    store = true
+  ): Promise<CacheEntry<T>> {
     const payload = await fetcher();
     const createdAt = this.nowSeconds();
+    const effectiveTtl =
+      payload === null || payload === undefined
+        ? Math.min(ttlSeconds, NOT_FOUND_CACHE_TTL_SECONDS)
+        : ttlSeconds;
     const entry: CacheEntry<T> = {
       payload,
-      status: 200,
+      status: payload === null || payload === undefined ? 404 : 200,
       createdAt,
-      expiresAt: createdAt + Math.max(0, ttlSeconds)
+      expiresAt: createdAt + Math.max(0, effectiveTtl)
     };
-    try {
-      await this.store.put(key, entry);
-    } catch {
-      // 缓存写失败不能影响响应
+    if (store && ttlSeconds > 0) {
+      try {
+        await this.store.put(key, entry);
+      } catch {
+        // 缓存写失败不能影响响应
+      }
     }
     return entry;
   }
@@ -278,17 +310,23 @@ export class CacheService {
 
   /**
    * 读缓存 / SWR：
+   * - ttl<=0 或 refresh=1 → 不读缓存直接回源（refresh=1 失败有旧值降级 STALE-ERROR）
    * - 命中未过期 → HIT
-   * - 命中已过期 → STALE，同时 waitUntil 后台刷新
+   * - 命中已过期但在 stale_grace 内 → STALE 后台刷新；近期刷新失败 → STALE-ERROR 且暂停重刷
+   * - 过期超 stale_grace → 同步回源，失败有旧值降级 STALE-ERROR
    * - 未命中 → MISS（同键并发只回源一次）
-   * - refresh=1 → BYPASS；回源失败但有旧值 → STALE-ERROR，否则抛出
    */
   async load<T>(key: string, ttlSeconds: number, fetcher: () => Promise<T>, options: LoadOptions = {}): Promise<LoadResult<T>> {
     const nowSeconds = this.nowSeconds();
 
+    if (ttlSeconds <= 0 && !options.refresh) {
+      const entry = await this.singleFlight(key, ttlSeconds, fetcher, false);
+      return { payload: entry.payload, state: "BYPASS", entry, cached: false };
+    }
+
     if (options.refresh) {
       try {
-        const entry = await this.fetchAndStore(key, ttlSeconds, fetcher);
+        const entry = await this.singleFlight(key, ttlSeconds, fetcher, ttlSeconds > 0);
         return { payload: entry.payload, state: "BYPASS", entry, cached: false };
       } catch (error) {
         const fallback = await this.readEntry(key);
@@ -309,35 +347,69 @@ export class CacheService {
       return { payload: cached.payload as T, state: "HIT", entry: cached as CacheEntry<T>, cached: true };
     }
     if (cached) {
-      this.refreshInBackground(key, ttlSeconds, fetcher);
-      return { payload: cached.payload as T, state: "STALE", entry: cached as CacheEntry<T>, cached: true };
+      const failedAt = failedRefreshes.get(key);
+      const recentlyFailed =
+        failedAt !== undefined && nowSeconds - failedAt < BACKGROUND_FAILURE_TTL_SECONDS;
+      if (nowSeconds - cached.expiresAt <= this.staleGraceSeconds) {
+        if (recentlyFailed) {
+          return {
+            payload: cached.payload as T,
+            state: "STALE-ERROR",
+            entry: cached as CacheEntry<T>,
+            cached: true
+          };
+        }
+        this.refreshInBackground(key, ttlSeconds, fetcher);
+        return { payload: cached.payload as T, state: "STALE", entry: cached as CacheEntry<T>, cached: true };
+      }
+      // 超出宽限：同步回源，失败回落旧值
+      try {
+        const entry = await this.singleFlight(key, ttlSeconds, fetcher, true);
+        return { payload: entry.payload, state: "MISS", entry, cached: false };
+      } catch {
+        failedRefreshes.set(key, nowSeconds);
+        return {
+          payload: cached.payload as T,
+          state: "STALE-ERROR",
+          entry: cached as CacheEntry<T>,
+          cached: true
+        };
+      }
     }
 
-    const running = inflight.get(key);
-    if (running) {
-      const entry = (await running) as CacheEntry<T>;
-      return { payload: entry.payload, state: "MISS", entry, cached: false };
-    }
-
-    const task = this.fetchAndStore(key, ttlSeconds, fetcher).finally(() => {
-      inflight.delete(key);
-    });
-    inflight.set(key, task as Promise<CacheEntry>);
-    const entry = await task;
+    const entry = await this.singleFlight(key, ttlSeconds, fetcher, true);
     return { payload: entry.payload, state: "MISS", entry, cached: false };
   }
 
+  private singleFlight<T>(
+    key: string,
+    ttlSeconds: number,
+    fetcher: () => Promise<T>,
+    store: boolean
+  ): Promise<CacheEntry<T>> {
+    const running = inflight.get(key);
+    if (running) return running as Promise<CacheEntry<T>>;
+    const task = this.fetchAndStore(key, ttlSeconds, fetcher, store).finally(() => {
+      if (inflight.get(key) === task) inflight.delete(key);
+    }) as Promise<CacheEntry>;
+    inflight.set(key, task);
+    return task as Promise<CacheEntry<T>>;
+  }
+
   private refreshInBackground<T>(key: string, ttlSeconds: number, fetcher: () => Promise<T>): void {
-    if (inflight.has(key)) return;
-    const task = this.fetchAndStore(key, ttlSeconds, fetcher)
-      .then(() => undefined)
+    if (refreshing.has(key) || inflight.has(key)) return;
+    const task = this.singleFlight(key, ttlSeconds, fetcher, true)
+      .then(() => {
+        failedRefreshes.delete(key);
+      })
       .catch((error: unknown) => {
+        failedRefreshes.set(key, this.nowSeconds());
         this.onBackgroundError?.(error, key);
       })
       .finally(() => {
-        inflight.delete(key);
+        if (refreshing.get(key) === task) refreshing.delete(key);
       });
-    inflight.set(key, task as Promise<unknown> as Promise<CacheEntry>);
+    refreshing.set(key, task);
     this.waitUntil(task);
   }
 

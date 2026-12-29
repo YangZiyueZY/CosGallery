@@ -59,7 +59,11 @@ export function resolveLimiter(env: Env, deps: AppDeps): TokenBucketLimiter {
   return sharedLimiter;
 }
 
-export function resolveStore(env: Env, deps: AppDeps): CacheStore {
+export function resolveStore(
+  env: Env,
+  deps: AppDeps,
+  waitUntil?: (promise: Promise<unknown>) => void
+): CacheStore {
   if (deps.store) return deps.store;
   const layers: CacheStore[] = [memoryL0];
   const cachesApi = (globalThis as { caches?: CacheStorage }).caches;
@@ -69,7 +73,7 @@ export function resolveStore(env: Env, deps: AppDeps): CacheStore {
   if (env.DB) {
     layers.push(new D1CacheStore(env.DB as unknown as D1DatabaseLike));
   }
-  return new LayeredCache(layers);
+  return new LayeredCache(layers, waitUntil);
 }
 
 export function buildServices(
@@ -78,13 +82,14 @@ export function buildServices(
   waitUntil: (promise: Promise<unknown>) => void
 ): Services {
   const providers = resolveProviders(env, deps);
-  const store = resolveStore(env, deps);
   const now = deps.now ?? Date.now;
+  const store = resolveStore(env, deps, waitUntil);
   const fetcher: FetchLike = deps.fetcher ?? ((input, init) => fetch(input, init));
   const cache = new CacheService({
     store,
     waitUntil,
     now,
+    staleGraceSeconds: envInt(env.STALE_GRACE_SECONDS ?? env.CACHE_STALE_GRACE, 3600, 0, 30 * 86400),
     onBackgroundError: (error, key) => {
       log.warn("cache_refresh_failed", {
         key,
@@ -103,9 +108,9 @@ export function buildServices(
     timeoutMs: envInt(env.UPSTREAM_TIMEOUT_MS, 15_000, 1_000, 60_000),
     imageMaxBytes: envInt(env.IMAGE_MAX_BYTES, 20 * 1024 * 1024, 1024, 200 * 1024 * 1024),
     ttl: {
-      feed: envInt(env.FEED_TTL, 600, 0, 604_800),
-      post: envInt(env.POST_TTL, 1800, 0, 604_800),
-      meta: envInt(env.META_TTL, 600, 0, 2_592_000)
+      feed: envInt(env.FEED_TTL, 600, -1, 604_800),
+      post: envInt(env.POST_TTL, 1800, -1, 604_800),
+      meta: envInt(env.META_TTL, 600, -1, 2_592_000)
     },
     health: healthRegistry
   };

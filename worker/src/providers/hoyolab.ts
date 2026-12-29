@@ -13,7 +13,7 @@
  *   - 图片 host upload-os-bbs.hoyolab.com 无 ACAO，前端下载走 /api/download 中转
  */
 
-import { UpstreamError } from "../lib/errors";
+import { ApiError, badRequest, UpstreamError } from "../lib/errors";
 import { timeoutSignal } from "../lib/http";
 import { filterPostsByKeywords, joinQuery, normalizeKeywords } from "../lib/keywords";
 import { toUnixSeconds } from "../lib/time";
@@ -154,9 +154,15 @@ export class HoyolabProvider implements Provider {
   async fetchPost(context: ProviderContext, postId: string): Promise<PostDetail | null> {
     const id = postId.trim();
     if (!/^[0-9]+$/.test(id)) {
-      throw new UpstreamError("HoYoLAB 帖子 ID 应为数字", this.id);
+      throw badRequest("HoYoLAB 帖子 ID 应为数字");
     }
-    const data = await this.getData(context, POST_PATH, { post_id: id });
+    let data: Record<string, unknown>;
+    try {
+      data = await this.getData(context, POST_PATH, { post_id: id });
+    } catch (error) {
+      if (isPostNotFoundError(error)) return null;
+      throw error;
+    }
     const outer = isRecord(data.post) ? data.post : null;
     if (!outer) return null;
 
@@ -237,7 +243,7 @@ export class HoyolabProvider implements Provider {
     if (topics.length === 0) {
       throw new UpstreamError(`HoYoLAB 暂无 Cos 话题：${game.id}`, this.id);
     }
-    let state = parseTopicCursor(cursor);
+    let state = parseTopicCursor(cursor, topics.length);
     let skipped = 0;
     for (;;) {
       if (state.index >= topics.length) {
@@ -324,13 +330,11 @@ export class HoyolabProvider implements Provider {
     try {
       response = await context.fetch(url.toString(), {
         headers: UPSTREAM_HEADERS,
+        redirect: "error",
         signal: timeoutSignal(context.timeoutMs)
       });
     } catch (error) {
       throw new UpstreamError("HoYoLAB 请求失败，请稍后重试", this.id, error);
-    }
-    if (response.status !== 200) {
-      throw new UpstreamError(`HoYoLAB 上游 HTTP ${response.status}，请稍后重试`, this.id);
     }
     let payload: Record<string, unknown> = {};
     try {
@@ -340,7 +344,7 @@ export class HoyolabProvider implements Provider {
       throw new UpstreamError("HoYoLAB 返回非 JSON", this.id);
     }
     const retcode = asNumber(payload.retcode, -1);
-    if (retcode !== 0) {
+    if (response.status !== 200 || retcode !== 0) {
       const message = asString(payload.message).trim();
       throw new UpstreamError(
         `HoYoLAB 上游失败${message ? `：${message}` : ""}（retcode=${retcode}）`,
@@ -404,8 +408,19 @@ function stripHtml(text: string): string {
 
 function parsePageNumber(cursor: string | null): number {
   if (!cursor) return 1;
-  const parsed = Number.parseInt(cursor, 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+  const text = cursor.trim();
+  if (!/^[1-9][0-9]*$/.test(text)) throw badRequest("翻页游标无效");
+  const parsed = Number.parseInt(text, 10);
+  if (!Number.isSafeInteger(parsed)) throw badRequest("翻页游标无效");
+  return parsed;
+}
+
+function isPostNotFoundError(error: unknown): boolean {
+  if (error instanceof ApiError && error.status === 404) return true;
+  if (error instanceof UpstreamError) {
+    return /retcode=(10102|1034|10400)\b/.test(error.detail) || /帖子不存在|文章不存在|已删除|已移除/.test(error.detail);
+  }
+  return false;
 }
 
 /** 下一页 page_num：优先 next_offset，缺失/异常时退回 page + 1。 */
@@ -414,15 +429,15 @@ function nextPageCursor(nextOffset: unknown, page: number): string {
   return String(Number.isFinite(parsed) && parsed > page ? parsed : page + 1);
 }
 
-function parseTopicCursor(cursor: string | null): TopicCursor {
+function parseTopicCursor(cursor: string | null, topicCount?: number): TopicCursor {
   if (!cursor) return { index: 0, lastId: "0" };
-  const [indexRaw = "", lastIdRaw = ""] = cursor.split(":");
-  const index = Number.parseInt(indexRaw, 10);
-  const lastId = lastIdRaw.trim();
-  return {
-    index: Number.isFinite(index) && index > 0 ? index : 0,
-    lastId: lastId !== "" ? lastId : "0"
-  };
+  const match = /^([0-9]+):([0-9A-Za-z_-]+)$/.exec(cursor.trim());
+  if (!match) throw badRequest("翻页游标无效");
+  const index = Number(match[1]);
+  if (!Number.isSafeInteger(index) || (topicCount !== undefined && index >= topicCount)) {
+    throw badRequest("翻页游标无效");
+  }
+  return { index, lastId: match[2]! };
 }
 
 function serializeTopicCursor(cursor: TopicCursor): string {

@@ -143,6 +143,7 @@ export class SklandProvider implements Provider {
   private readonly store: StringCache;
   private readonly seedToken: string;
   private tokenPromise: Promise<string> | null = null;
+  private seedTokenUsed = false;
 
   constructor(options: SklandOptions = {}) {
     this.store = options.store ?? new MemoryStringCache();
@@ -211,13 +212,13 @@ export class SklandProvider implements Provider {
       throw new UpstreamError("帖子 ID 非法", this.id);
     }
     const result = await this.send(context, "/web/v2/item", { id });
-    if (result.status !== 200) {
-      throw new UpstreamError(`森空岛单帖详情 HTTP ${result.status}`, this.id);
-    }
-    const code = asNumber(result.payload.code, 0);
+    const code = asNumber(result.payload.code, -1);
     if (code !== 0) {
       if (looksNotFound(result.payload)) return null;
       throw new UpstreamError(`森空岛单帖详情 code=${code}`, this.id);
+    }
+    if (result.status !== 200) {
+      throw new UpstreamError(`森空岛单帖详情 HTTP ${result.status}`, this.id);
     }
     const data = isRecord(result.payload.data) ? result.payload.data : {};
     const item = isRecord(data.item) ? data.item : null;
@@ -232,7 +233,8 @@ export class SklandProvider implements Provider {
   private async token(context: ProviderContext): Promise<string> {
     const stored = await this.store.get(TOKEN_KEY);
     if (stored) return stored;
-    if (this.seedToken) {
+    if (this.seedToken && !this.seedTokenUsed) {
+      this.seedTokenUsed = true;
       await this.store.set(TOKEN_KEY, this.seedToken, TOKEN_TTL_SECONDS);
       return this.seedToken;
     }
@@ -249,6 +251,7 @@ export class SklandProvider implements Provider {
     try {
       response = await context.fetch(`${BASE}/web/v1/auth/refresh`, {
         headers: BASE_HEADERS,
+        redirect: "error",
         signal: timeoutSignal(context.timeoutMs)
       });
     } catch (error) {
@@ -286,13 +289,13 @@ export class SklandProvider implements Provider {
 
     let response: Response;
     try {
-      response = await context.fetch(url, { headers, signal: timeoutSignal(context.timeoutMs) });
+      response = await context.fetch(url, { headers, redirect: "error", signal: timeoutSignal(context.timeoutMs) });
     } catch (error) {
       throw new UpstreamError("森空岛请求失败，请稍后重试", this.id, error);
     }
-    const payload = response.status === 200 ? await readJson(response) : {};
-    const code = asNumber(payload.code, 0);
-    if ((response.status === 401 || code === 401) && !retried) {
+    const payload = await readJsonSafePayload(response);
+    const code = asNumber(payload.code, -1);
+    if ((response.status === 401 || code === 401 || code === 10000) && !retried) {
       await this.invalidateToken();
       return this.send(context, path, params, true);
     }
@@ -402,9 +405,18 @@ function authorOf(user: unknown): string {
 }
 
 function looksNotFound(payload: Record<string, unknown>): boolean {
-  const code = asNumber(payload.code, 0);
+  const code = asNumber(payload.code, -1);
   const message = asString(payload.message ?? payload.msg);
-  return code === 1 || /不存在|未找到|nots*found/i.test(message);
+  return code === 1019 || code === 1 || /不存在|未找到|nots*found/i.test(message);
+}
+
+async function readJsonSafePayload(response: Response): Promise<Record<string, unknown>> {
+  try {
+    const payload = (await response.json()) as unknown;
+    return isRecord(payload) ? payload : {};
+  } catch {
+    return {};
+  }
 }
 
 async function readJson(response: Response): Promise<Record<string, unknown>> {

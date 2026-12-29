@@ -20,7 +20,7 @@ function entry(payload: unknown, ttl = 600, createdAt = NOW): CacheEntry {
 }
 
 describe("缓存键", () => {
-  it("feed 键 = sha256(provider|feed|source|game|keyword|cursor|keywordsKey)", async () => {
+  it("feed 键 = sha256(cg2 + UTF-8 字节长度前缀编码)", async () => {
     const key = await feedCacheKey({
       provider: "miyoushe",
       source: "hot",
@@ -29,17 +29,27 @@ describe("缓存键", () => {
       cursor: " 12 ",
       keywords: ["胡桃", "kigurumi"]
     });
-    const expected = await sha256Hex("miyoushe|feed|hot|原神|心海|12|胡桃,kigurumi");
+    const expected = await sha256Hex('cg2:2:v24:feed8:miyoushe3:hot6:原神6:心海2:1221:["胡桃","kigurumi"]');
     expect(key).toBe(expected);
     expect(key).toMatch(/^[0-9a-f]{64}$/);
   });
 
-  it("缺省 keyword/cursor/keywords 归一化为空串，但仍保留第 7 段", async () => {
+  it("缺省 keyword/cursor/keywords 归一化为空串与 []，null/none/undefined 游标归一化为 null", async () => {
     const key = await feedCacheKey({ provider: "kuro", source: "latest", game: "鸣潮" });
-    expect(key).toBe(await sha256Hex("kuro|feed|latest|鸣潮|||"));
+    expect(key).toBe(await sha256Hex('cg2:2:v24:feed4:kuro6:latest6:鸣潮0:0:2:[]'));
     expect(normalizeCursor("  ")).toBeNull();
     expect(normalizeCursor(" 7 ")).toBe("7");
+    expect(normalizeCursor("NULL")).toBeNull();
+    expect(normalizeCursor("None")).toBeNull();
+    expect(normalizeCursor("undefined")).toBeNull();
+    expect(() => normalizeCursor("x".repeat(2049))).toThrowError(/游标/);
     expect(normalizeKeyword(undefined)).toBe("");
+  });
+
+  it("含 '|' 的碰撞对不再产生相同键", async () => {
+    const a = await feedCacheKey({ provider: "kuro", source: "search", game: "鸣潮", keyword: "foo|bar", cursor: "baz" });
+    const b = await feedCacheKey({ provider: "kuro", source: "search", game: "鸣潮", keyword: "foo", cursor: "bar|baz" });
+    expect(a).not.toBe(b);
   });
 
   it("keywords 归一化后按 ASCII 逗号 join（保留大小写与顺序）", async () => {
@@ -67,15 +77,13 @@ describe("缓存键", () => {
     );
   });
 
-  it("post 键 = sha256(provider|post|post_id)，与 feed 键互不冲突", async () => {
+  it("post 键 = sha256(cg2:v2-post 编码)，meta 键带 meta:v2 前缀", async () => {
     const key = await postCacheKey("skland", " 6546680 ");
-    expect(key).toBe(await sha256Hex("skland|post|6546680"));
+    expect(key).toBe(await sha256Hex("cg2:2:v24:post6:skland7:6546680"));
     expect(key).not.toBe(await feedCacheKey({ provider: "skland", source: "post", game: "6546680" }));
     const metaKey = await metaCacheKey("miyoushe,skland,kuro,hoyolab", "catalog-v1", "1");
-    expect(metaKey).toBe(
-      await sha256Hex("meta|1|miyoushe,skland,kuro,hoyolab|catalog-v1")
-    );
-    expect(metaKey).toMatch(/^[0-9a-f]{64}$/);
+    expect(metaKey.startsWith("meta:v2:")).toBe(true);
+    expect(metaKey).toMatch(/^meta:v2:[0-9a-f]{64}$/);
     expect(await metaCacheKey("miyoushe", "catalog-v1", "1")).not.toBe(metaKey);
     expect(await metaCacheKey("miyoushe,skland,kuro,hoyolab", "catalog-v2", "1")).not.toBe(
       metaKey

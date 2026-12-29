@@ -9,19 +9,22 @@ import type { PostDetail } from "../providers/base";
 import type { AppEnv } from "../types";
 import { resolveProvider, toUpstreamApiError } from "./shared";
 
-const POST_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
-const NUMERIC_PROVIDERS = new Set(["miyoushe", "kuro"]);
+const SKLAND_POST_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const NUMERIC_POST_ID_PATTERN = /^[0-9]+$/;
+const NUMERIC_PROVIDERS = new Set(["miyoushe", "kuro", "hoyolab", "x"]);
 
 export function registerPostRoutes(app: Hono<AppEnv>): void {
   app.get("/api/posts/:postId", async (c) => {
     const services = c.get("services");
     const provider = resolveProvider(services, parseProviderId(c.req.query("provider")));
-    const rawId = (c.req.param("postId") ?? "").trim();
-    if (!POST_ID_PATTERN.test(rawId)) {
+    // 不做 trim：' 12 ' / 全角数字等一律拒绝（契约 invalid_numeric_post_ids 向量）
+    const rawId = c.req.param("postId") ?? "";
+    if (NUMERIC_PROVIDERS.has(provider.id)) {
+      if (!NUMERIC_POST_ID_PATTERN.test(rawId)) {
+        throw badRequest("帖子 ID 应为数字");
+      }
+    } else if (!SKLAND_POST_ID_PATTERN.test(rawId)) {
       throw badRequest("帖子 ID 非法");
-    }
-    if (NUMERIC_PROVIDERS.has(provider.id) && !/^[0-9]+$/.test(rawId)) {
-      throw badRequest("帖子 ID 应为数字");
     }
     const refresh = parseFlag(c.req.query("refresh"));
     const key = await postCacheKey(provider.id, rawId);

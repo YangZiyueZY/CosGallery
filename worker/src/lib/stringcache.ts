@@ -30,6 +30,7 @@ export class CacheApiStringCache implements StringCache {
 export interface StringCache {
   get(key: string): Promise<string | null>;
   set(key: string, value: string, ttlSeconds: number): Promise<void>;
+  delete?(key: string): Promise<void>;
 }
 
 /** 内存实现（测试 / Cache API 不可用时兜底）。 */
@@ -42,6 +43,10 @@ export class MemoryStringCache implements StringCache {
 
   async set(key: string, value: string): Promise<void> {
     this.map.set(key, value);
+  }
+
+  async delete(key: string): Promise<void> {
+    this.map.delete(key);
   }
 
   clear(): void {

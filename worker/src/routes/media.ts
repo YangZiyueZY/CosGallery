@@ -1,12 +1,13 @@
 /**
- * 图片透传：GET /api/image（显示兜底）与 GET /api/download（无 CORS 源的下载，森空岛）。
- * 严格按白名单校验、逐跳校验重定向（最多 3 跳），绝不落盘。
+ * 图片透传：GET /api/image（显示兜底）与 GET /api/download（无 CORS 源的下载，森空岛 / HoYoLAB）。
+ * 严格按白名单校验、provider 分组限定、逐跳校验重定向（最多 3 跳）并取消上一跳响应流，绝不落盘。
  */
 
 import type { Hono } from "hono";
 import { upstreamBadGateway } from "../lib/errors";
 import { timeoutSignal } from "../lib/http";
 import { MAX_REDIRECT_HOPS, validateImageUrl, type ValidatedImage } from "../lib/images";
+import { parseProviderId } from "../lib/query";
 import type { AppEnv, Services } from "../types";
 
 const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
@@ -17,11 +18,28 @@ const IMAGE_HEADERS: Record<string, string> = {
   Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
 };
 
-async function fetchUpstreamImage(
+async function cancelBody(response: Response | null | undefined): Promise<void> {
+  try {
+    await response?.body?.cancel().catch(() => undefined);
+  } catch {
+    // 忽略取消异常
+  }
+}
+
+function sanitizeContentType(raw: string | null): string {
+  const base = (raw ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+  if (!base || !base.startsWith("image/") || base === "image/svg+xml") {
+    throw upstreamBadGateway("上游返回的不是安全图片");
+  }
+  return base;
+}
+
+export async function fetchUpstreamImage(
   start: ValidatedImage,
   services: Services,
+  providerId?: string,
   hops = 0
-): Promise<{ response: Response; url: URL }> {
+): Promise<{ response: Response; url: URL; contentType: string }> {
   let response: Response;
   try {
     response = await services.fetcher(start.url.toString(), {
@@ -34,40 +52,45 @@ async function fetchUpstreamImage(
   }
 
   if (REDIRECT_STATUS.has(response.status)) {
-    if (hops >= MAX_REDIRECT_HOPS) {
-      throw upstreamBadGateway("图片重定向次数过多");
-    }
     const location = response.headers.get("Location");
-    if (!location) {
-      throw upstreamBadGateway("图片重定向缺少 Location");
+    if (hops >= MAX_REDIRECT_HOPS || !location) {
+      await cancelBody(response);
+      throw upstreamBadGateway(hops >= MAX_REDIRECT_HOPS ? "图片重定向次数过多" : "图片重定向缺少 Location");
     }
     let nextUrl: URL;
     try {
       nextUrl = new URL(location, start.url);
     } catch {
+      await cancelBody(response);
       throw upstreamBadGateway("图片重定向地址非法");
     }
     let nextValidated: ValidatedImage;
     try {
-      nextValidated = validateImageUrl(nextUrl.toString());
+      nextValidated = validateImageUrl(nextUrl.toString(), providerId);
     } catch {
+      await cancelBody(response);
       throw upstreamBadGateway("图片重定向到非白名单地址");
     }
-    return fetchUpstreamImage(nextValidated, services, hops + 1);
+    await cancelBody(response);
+    return fetchUpstreamImage(nextValidated, services, providerId, hops + 1);
   }
 
   if (response.status !== 200) {
+    await cancelBody(response);
     throw upstreamBadGateway(`图片上游返回 HTTP ${response.status}`);
   }
-  const contentType = (response.headers.get("Content-Type") ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
-  if (!contentType.startsWith("image/")) {
-    throw upstreamBadGateway("上游返回的不是图片");
+  let contentType: string;
+  try {
+    contentType = sanitizeContentType(response.headers.get("Content-Type"));
+  } catch (error) {
+    await cancelBody(response);
+    throw error;
   }
-  return { response, url: start.url };
+  return { response, url: start.url, contentType };
 }
 
-/** 无 Content-Length 时按字节数兜底截断（超限即中断流）。 */
-function enforceSizeLimit(body: ReadableStream<Uint8Array>, limit: number): ReadableStream<Uint8Array> {
+/** 按实际流字节数截断（无论有无 Content-Length 都挂；超限即取消上游流并报错）。 */
+export function enforceSizeLimit(body: ReadableStream<Uint8Array>, limit: number): ReadableStream<Uint8Array> {
   let total = 0;
   return body.pipeThrough(
     new TransformStream<Uint8Array, Uint8Array>({
@@ -78,6 +101,9 @@ function enforceSizeLimit(body: ReadableStream<Uint8Array>, limit: number): Read
           return;
         }
         controller.enqueue(chunk);
+      },
+      flush() {
+        // 正常结束
       }
     })
   );
@@ -117,42 +143,47 @@ function contentDisposition(filename: string): string {
 export function registerMediaRoutes(app: Hono<AppEnv>): void {
   app.get("/api/image", async (c) => {
     const services = c.get("services");
-    const validated = validateImageUrl(c.req.query("url"));
-    const { response } = await fetchUpstreamImage(validated, services);
+    const providerParam = c.req.query("provider");
+    const providerId =
+      providerParam !== undefined && providerParam.trim() !== "" ? parseProviderId(providerParam) : undefined;
+    const validated = validateImageUrl(c.req.query("url"), providerId);
+    const { response, contentType } = await fetchUpstreamImage(validated, services, providerId);
     const headers = new Headers({
-      "Content-Type": response.headers.get("Content-Type") ?? "image/jpeg",
+      "Content-Type": contentType,
       "Cache-Control": "public, max-age=86400",
+      "X-Content-Type-Options": "nosniff",
       "X-Cache": "BYPASS"
     });
-    const length = response.headers.get("Content-Length");
-    if (length) headers.set("Content-Length", length);
     return new Response(response.body, { status: 200, headers });
   });
 
   app.get("/api/download", async (c) => {
     const services = c.get("services");
-    const validated = validateImageUrl(c.req.query("url"));
-    const { response } = await fetchUpstreamImage(validated, services);
+    const providerParam = c.req.query("provider");
+    const providerId =
+      providerParam !== undefined && providerParam.trim() !== "" ? parseProviderId(providerParam) : undefined;
+    const validated = validateImageUrl(c.req.query("url"), providerId);
+    const { response, contentType } = await fetchUpstreamImage(validated, services, providerId);
 
     const limit = services.imageMaxBytes;
     const lengthHeader = response.headers.get("Content-Length");
     const declaredLength = lengthHeader ? Number(lengthHeader) : Number.NaN;
     if (Number.isFinite(declaredLength) && declaredLength > limit) {
+      await cancelBody(response);
       throw upstreamBadGateway(`图片超过 ${Math.round(limit / (1024 * 1024))} MB 上限`);
     }
 
     const filename = downloadFilename(validated.url);
     const headers = new Headers({
-      "Content-Type": response.headers.get("Content-Type") ?? "application/octet-stream",
+      "Content-Type": contentType,
       "Content-Disposition": contentDisposition(filename),
-      "Content-Length": Number.isFinite(declaredLength) ? String(declaredLength) : "",
       "Cache-Control": "public, max-age=86400",
+      "X-Content-Type-Options": "nosniff",
       "X-Cache": "BYPASS"
     });
-    if (!Number.isFinite(declaredLength)) headers.delete("Content-Length");
 
     let body = response.body;
-    if (body && !Number.isFinite(declaredLength)) {
+    if (body) {
       body = enforceSizeLimit(body, limit);
     }
     return new Response(body, { status: 200, headers });

@@ -931,13 +931,18 @@ describe("限流", () => {
     const { app } = buildApp({ limiterLimit: 2 });
     expect((await get(app, "/api/health")).status).toBe(200);
     expect((await get(app, "/api/health")).status).toBe(200);
+    expect((await get(app, "/api/health")).status).toBe(200); // health 不计限流
+    expect((await get(app, "/api/meta")).status).toBe(200);
+    expect((await get(app, "/api/meta")).status).toBe(200);
     const denied = await get(app, "/api/health");
-    expect(denied.status).toBe(429);
-    expect(denied.headers.get("Retry-After")).toMatch(/^\d+$/);
-    expect(denied.headers.get("X-RateLimit-Limit")).toBe("2");
-    expect(denied.headers.get("X-RateLimit-Remaining")).toBe("0");
-    expect(denied.headers.get("X-RateLimit-Reset")).toMatch(/^\d+$/);
-    const body = (await denied.json()) as Record<string, unknown>;
+    expect(denied.status).toBe(200);
+    const deniedApi = await get(app, "/api/meta");
+    expect(deniedApi.status).toBe(429);
+    expect(deniedApi.headers.get("Retry-After")).toMatch(/^\d+$/);
+    expect(deniedApi.headers.get("X-RateLimit-Limit")).toBe("2");
+    expect(deniedApi.headers.get("X-RateLimit-Remaining")).toBe("0");
+    expect(deniedApi.headers.get("X-RateLimit-Reset")).toMatch(/^\d+$/);
+    const body = (await deniedApi.json()) as Record<string, unknown>;
     expect(body.code).toBe("rate_limited");
   });
 });

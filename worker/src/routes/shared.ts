@@ -4,6 +4,7 @@ import { ApiError, badRequest, upstreamBadGateway, upstreamUnavailable, Upstream
 import { defaultGame } from "../providers/catalog";
 import { gameSupportsSource, resolveGame, type FeedPost, type GameDescriptor, type Provider } from "../providers/base";
 import type { Services } from "../types";
+import { HOYOLAB_TOPIC_IDS } from "../providers/hoyolab";
 
 export interface FlatImage {
   url: string;
@@ -45,6 +46,62 @@ export function resolveRequestedGame(provider: Provider, raw: string | null | un
 export function ensureSource(game: GameDescriptor, source: string): void {
   if (!gameSupportsSource(game, source)) {
     throw badRequest(`${game.id}不支持该来源：${source}`);
+  }
+}
+
+/**
+ * 按 provider 校验归一化后的游标语法（非法抛 400，不进上游、不计入源健康失败）。
+ */
+export function ensureValidCursor(
+  providerId: string,
+  source: string,
+  cursor: string | null,
+  options: { topicSearch?: boolean; gameId?: string } = {}
+): void {
+  if (cursor === null) return;
+  switch (providerId) {
+    case "miyoushe": {
+      // 米游社 next_cursor 来自 last_id（数字帖子 ID 字符串）
+      if (!/^[0-9]+$/.test(cursor)) throw badRequest("翻页游标无效");
+      return;
+    }
+    case "kuro": {
+      // 库街区 next_cursor 为正整数页码（pageIndex + 1）
+      if (!/^[1-9][0-9]*$/.test(cursor) || Number(cursor) > Number.MAX_SAFE_INTEGER) {
+        throw badRequest("翻页游标无效");
+      }
+      return;
+    }
+    case "hoyolab": {
+      if (source === "topic" && !options.topicSearch) {
+        const match = /^([0-9]+):([0-9A-Za-z_-]+)$/.exec(cursor);
+        if (!match) throw badRequest("翻页游标无效");
+        const index = Number(match[1]);
+        const topicCount = HOYOLAB_TOPIC_IDS[options.gameId ?? ""]?.length ?? 0;
+        if (topicCount > 0 && index >= topicCount) throw badRequest("翻页游标无效");
+        return;
+      }
+      if (!/^[1-9][0-9]*$/.test(cursor) || Number(cursor) > Number.MAX_SAFE_INTEGER) {
+        throw badRequest("翻页游标无效");
+      }
+      return;
+    }
+    case "skland": {
+      // pageToken 为非空不透明文本（无空白与控制字符）
+      if (!cursor || /[\s\u0000-\u001f\u007f]/.test(cursor)) throw badRequest("翻页游标无效");
+      return;
+    }
+    case "x": {
+      // hot/latest："{queryPoolIndex}|{X cursor}"；search：X-Proxy 原始游标
+      if (/^[0-9]+\|[\x21-\x7e]*$/.test(cursor)) {
+        const index = Number(cursor.slice(0, cursor.indexOf("|")));
+        if (Number.isSafeInteger(index)) return;
+      }
+      if (/^[A-Za-z0-9_=%+:.,~-]+$/.test(cursor)) return;
+      throw badRequest("翻页游标无效");
+    }
+    default:
+      return;
   }
 }
 

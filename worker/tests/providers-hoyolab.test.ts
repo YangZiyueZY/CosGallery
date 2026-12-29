@@ -562,13 +562,16 @@ describe("HoyolabProvider.fetchPost", () => {
     expect(detail!.content[0]).toEqual({ type: "text", text: "{oops 粗体" });
   });
 
-  it("detail retcode≠0 抛 UpstreamError", async () => {
+  it("detail retcode=1034 帖子不存在返回 null；其它 retcode≠0 抛 UpstreamError", async () => {
     const { ctx } = makeRoutedContext([[/getPostFull/, { retcode: 1034, message: "帖子不存在" }]]);
+    await expect(provider().fetchPost(ctx, "47065045")).resolves.toBeNull();
+    const { ctx: ctxOther } = makeRoutedContext([[/getPostFull/, { retcode: 10001, message: "系统错误" }]]);
     const error = await provider()
       .fetchPost(ctx, "47065045")
+      .then(() => provider().fetchPost(ctxOther, "47065045"))
       .catch((err: unknown) => err);
     expect(error).toBeInstanceOf(UpstreamError);
-    expect((error as UpstreamError).detail).toContain("1034");
+    expect((error as UpstreamError).detail).toContain("10001");
   });
 
   it("data.post 缺失时返回 null；非法 ID 报错", async () => {
@@ -576,7 +579,7 @@ describe("HoyolabProvider.fetchPost", () => {
     await expect(provider().fetchPost(ctx, "47065045")).resolves.toBeNull();
 
     const { ctx: ctx2 } = makeRoutedContext([[/getPostFull/, DETAIL_SAMPLE]]);
-    await expect(provider().fetchPost(ctx2, "abc")).rejects.toBeInstanceOf(UpstreamError);
+    await expect(provider().fetchPost(ctx2, "abc")).rejects.toMatchObject({ status: 400 });
   });
 
   it("HTTP 非 200 抛 UpstreamError", async () => {

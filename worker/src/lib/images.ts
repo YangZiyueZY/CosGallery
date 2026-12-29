@@ -22,7 +22,7 @@ export const IMAGE_HOST_POLICY: readonly ImageHostRule[] = [
   {
     provider: "skland",
     exact: ["bbs.hycdn.cn", "assets.skland.com"],
-    suffixes: [".hycdn.cn", ".skland.com"]
+    suffixes: [".hycdn.cn"]
   },
   {
     provider: "kuro",
@@ -46,19 +46,53 @@ export interface ValidatedImage {
 }
 
 function hostMatches(hostname: string, rule: ImageHostRule): boolean {
-  const host = hostname.toLowerCase();
+  const host = hostname.toLowerCase().replace(/\.$/, "");
   if (rule.exact.some((entry) => host === entry.toLowerCase())) return true;
   return rule.suffixes.some((suffix) => host.endsWith(suffix.toLowerCase()) && host.length > suffix.length);
 }
 
+function hasForbiddenChars(text: string): boolean {
+  if (text.includes("\\")) return true;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return /\s/.test(text);
+}
+
+function assertCleanUrlText(raw: string): void {
+  if (hasForbiddenChars(raw)) throw badRequest("图片地址包含非法字符");
+  if (/%[0-9A-Fa-f]{2}/.test(raw)) {
+    try {
+      const decoded = decodeURIComponent(raw);
+      if (decoded.includes("\\")) throw badRequest("图片地址包含非法字符");
+      for (let i = 0; i < decoded.length; i += 1) {
+        const code = decoded.charCodeAt(i);
+        if (code < 0x20 || code === 0x7f) throw badRequest("图片地址包含非法控制字符");
+      }
+    } catch (error) {
+      if (error instanceof Error && error.name === "URIError") {
+        throw badRequest("图片地址编码非法");
+      }
+      throw error;
+    }
+  }
+}
+
 /** 按 provider（可选）校验图片地址；不合法抛 400。 */
 export function validateImageUrl(raw: string | null | undefined, providerId?: string): ValidatedImage {
-  const value = typeof raw === "string" ? raw.trim() : "";
+  const value = typeof raw === "string" ? raw : "";
   if (!value) {
     throw badRequest("缺少图片地址");
   }
   if (value.length > MAX_IMAGE_URL_LENGTH) {
     throw badRequest(`图片地址过长（上限 ${MAX_IMAGE_URL_LENGTH} 字符）`);
+  }
+  assertCleanUrlText(value);
+  if (providerId !== undefined && providerId !== "") {
+    if (!IMAGE_HOST_POLICY.some((rule) => rule.provider === providerId)) {
+      throw badRequest(`不支持的数据源：${providerId}`);
+    }
   }
   let url: URL;
   try {
@@ -79,12 +113,14 @@ export function validateImageUrl(raw: string | null | undefined, providerId?: st
   if (!url.hostname) {
     throw badRequest("图片地址非法");
   }
+  // 规范化 hostname（小写 + 去末尾 '.'）
+  url.hostname = url.hostname.toLowerCase().replace(/\.$/, "");
 
   const candidates = providerId
     ? IMAGE_HOST_POLICY.filter((rule) => rule.provider === providerId)
     : IMAGE_HOST_POLICY;
   for (const rule of candidates) {
-    if (hostMatches(url.hostname, rule)) {
+    if (hostMatches(url.hostname.replace(/\.$/, ""), rule)) {
       return { url, provider: rule.provider };
     }
   }

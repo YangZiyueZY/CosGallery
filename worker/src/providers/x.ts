@@ -500,6 +500,12 @@ interface ParsedCursor {
 function parseCursor(raw: string | null, poolSize: number): ParsedCursor | null {
   if (!raw) return { queryIndex: 0, cursor: null };
   const separator = raw.indexOf("|");
+  if (separator >= 0 && !/^[0-9]+$/.test(raw.slice(0, separator))) {
+    throw new UpstreamError("翻页游标无效", "x");
+  }
+  if (separator < 0 && !/^[0-9]+$/.test(raw)) {
+    throw new UpstreamError("翻页游标无效", "x");
+  }
   const indexRaw = separator >= 0 ? raw.slice(0, separator) : raw;
   const cursorRaw = separator >= 0 ? raw.slice(separator + 1) : "";
   const parsed = Number.parseInt(indexRaw, 10);
