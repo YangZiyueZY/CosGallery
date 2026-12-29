@@ -55,7 +55,7 @@ curl -s http://127.0.0.1:8973/api/health
 | `X-Request-ID` | 随机 hex（Worker 为 16 字符）或调用方传入值 | 每个响应都有（含错误响应），用于对日志；不要依赖长度 |
 | `X-API-Version` | `1` | API 语义版本 |
 | `X-Cache` | `HIT` / `MISS` / `STALE` / `STALE-ERROR` / `BYPASS` | 服务端缓存命中状态，见 §7 |
-| `Cache-Control` | JSON 接口 `no-store`；图片 `public, max-age=86400` | JSON 的缓存由服务端做（看 `X-Cache`），不让浏览器/CDN 缓存以免状态失真 |
+| `Cache-Control` | JSON 接口 `no-store`；图片 `public, max-age=86400` | JSON 的缓存由服务端做，浏览器与 CDN 不缓存 JSON（v1.3：统一 no-store）
 | `Content-Type` | `application/json; charset=utf-8` / `image/*` / `text/markdown` | 按接口 |
 | `X-RateLimit-Limit` | 整数 | 窗口内允许的请求数（见 §8） |
 | `X-RateLimit-Remaining` | 整数 | 剩余额度 |
@@ -938,3 +938,23 @@ curl -s $BASE/api/docs.md | head -20
 | §6 图片白名单 | §6 |
 
 > 发现文档与契约不一致时，**以契约为准**并提 issue；不要私自改契约（需三端同步）。
+
+---
+
+## v1.3 安全与跨端一致性修订说明（2026-12-30）
+
+本节补充并覆盖前文个别过时描述（字段形状不变）：
+
+- **参数校验（非法一律 400 `bad_request`，请求上游前拦截，不算上游故障）**：
+  - `provider` 统一 `trim().toLowerCase()`。
+  - `source` 省略或空串时取该游戏 meta `sources` 的**第一项**（HoYoLAB 为 `topic`），不再因缺省 `hot` 报 400。
+  - `refresh` 仅接受 `0`/`1`（或省略/空串）；`true`、`2` 返回 400。
+  - `keyword` 最长 100 字符（非搜索源归一化为 `""`）；`keywords` 最多 20 个、每项 ≤64 字符；`cursor` ≤2048 字符且 `"null"/"none"/"undefined"` 视同未传，游标格式非法返回 400（不再返回 502 或回退第一页）。
+  - `post_id` 对 `miyoushe`/`kuro`/`hoyolab`/`x` 要求纯 ASCII 数字 `^[0-9]+$`，`skland` 允许 `^[A-Za-z0-9_-]{1,64}$`；拒绝全角数字与汉字。
+- **响应头**：所有响应（含 500/4xx 错误）带 `X-Request-ID`（仅回显 `^[A-Za-z0-9_-]{1,64}$` 的传入值）、`X-API-Version: 1`；JSON 与 `/api/health` 为 `Cache-Control: no-store`；图片成功为 `public, max-age=86400`；非图片响应带安全头（`X-Content-Type-Options: nosniff` 等），两端 `/api/health` 均不计限流。
+- **缓存（键编码 v2，防分隔符碰撞）**：缓存键改为对 `cg2:` + 有序字段 `[utf8字节长度:字段]` 拼接做 sha256；`ttl<=0` 不读写缓存；SWR 宽限 `stale_grace` 默认 3600s（两端一致），后台刷新失败标记后续返回 `STALE-ERROR`；`refresh=1` 回源失败若有旧值同样降级返回 `200 + STALE-ERROR`。
+- **图片代理 `/api/image` 与下载 `/api/download`**：
+  - 支持可选 `provider` 参数限定分组；Worker 白名单与契约 §6 完全一致（skland 仅 `bbs.hycdn.cn`、`*.hycdn.cn`、`assets.skland.com`，不含 `*.skland.com`）。
+  - 两端统一逐跳校验重定向（最多 3 跳），拒绝反斜杠与控制字符并规范化尾部点。
+  - Content-Type 必须为非空 `image/*` 且**拒绝 `image/svg+xml`**，响应仅返回基础类型并带 `nosniff`；非图片/超限返回 **502 `upstream_error`**。
+  - 下载大小上限 20MB 无论有无 Content-Length 都按实际流字节强制截断，不透传上游 Content-Length。

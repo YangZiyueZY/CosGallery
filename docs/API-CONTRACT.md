@@ -1,13 +1,18 @@
 # API 契约 v1（cosgallery）
 
 > 本文件是 backend / frontend / worker 三端的**唯一真源**。任何一端实现前先读它。
-> 版本：1.0 · 状态：冻结（改动需同步三端）
+> 版本：1.0（含 v1.3 安全与一致性修订） · 状态：冻结（不兼容变更需另开 /api/v2；本次仅统一参数校验、响应头与缓存降级语义，响应 JSON 字段形状不变）
+>
+> 安全注记：当前网页前端在元数据消费层暂时隐藏 X (Twitter) 数据源（保留全部 provider 代码与后端接口能力）；API 层仍完整支持 `provider=x`。
 
 ## 1. 通用约定
 
 - 基地址：`http://<host>:<port>`，所有接口前缀 `/api`。
-- 全部接口为 **GET**、只读、可被 CDN 缓存（本项目已无写接口）。
-- 响应头统一带：`X-Request-ID`、`X-API-Version: 1`、`X-Cache: HIT|MISS|STALE|BYPASS`。
+- 全部接口为 **GET**、只读（本项目已无写接口）。**JSON API 响应不可被浏览器或共享 CDN 直接缓存**，靠服务端缓存与 `X-Cache` 观测。
+- 响应头统一带（含 4xx/5xx 错误响应，无一遗漏）：`X-Request-ID`、`X-API-Version: 1`、`X-Cache: HIT|MISS|STALE|STALE-ERROR|BYPASS`（图片/文档等非 JSON 缓存态可带自身 X-Cache 值）。
+- `Cache-Control`：JSON 接口与 `/api/health`（含错误响应）一律 `no-store`；`/api/image` 与 `/api/download` 成功响应为 `public, max-age=86400`（其错误响应为 `no-store`）；`/api/docs.md` 为 `public, max-age=300`。`/api/health` 不计限流（两端一致）。
+- 安全响应头：所有非图片响应带 `X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`X-Frame-Options: DENY` 与 `Content-Security-Policy`；`/api/image` 与 `/api/download` 带 `X-Content-Type-Options: nosniff` 且强制安全 `Content-Type`（`image/*`、不含 `image/svg+xml` 与参数）。Worker 端静态资源/页面由 Workers Assets 托管时可按前端需要放宽 script/style，但 JSON 与图片代理响应必须带上述头。
+- `X-Request-ID`：仅当请求方传入值匹配 `^[A-Za-z0-9_-]{1,64}$` 时原样回显，否则由服务端生成新 hex 值。
 - 时间：ISO 8601 带本地时区（`2026-12-08T00:30:00+08:00`）；`created_at` 为**秒级 Unix 时间戳**。
 - CORS：`Access-Control-Allow-Origin` 按配置白名单；公开只读接口默认允许站点域名。
 - 无鉴权（公开只读站点）。防滥用靠限流。
@@ -22,10 +27,10 @@
 
 | HTTP | code | 场景 |
 |---|---|---|
-| 400 | `bad_request` | 参数非法（游戏/来源/关键字/游标） |
+| 400 | `bad_request` | 参数非法（provider/游戏/来源/keyword 超长或缺失/游标非法/帖子 ID 非数字/count 越界/refresh 非 0 或 1/图片 URL 未过白名单）。参数校验在请求上游之前完成，不计入上游健康失败 |
 | 404 | `not_found` | 资源不存在（帖子） |
 | 429 | `rate_limited` | 触发限流，带 `Retry-After` 与 `X-RateLimit-*` |
-| 502 | `upstream_error` | 上游（米游社/森空岛/库街区）失败 |
+| 502 | `upstream_error` | 上游（米游社/森空岛/库街区/HoYoLAB/X-Proxy/图片 CDN）失败、返回非图片或 SVG 内容、下载超过 20MB、或图片发生超过 3 跳的重定向 |
 | 503 | `upstream_unavailable` | 上游连续失败，正在降级 |
 | 500 | `internal_error` | 未捕获异常 |
 
@@ -71,14 +76,14 @@
 
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
-| `provider` | str | 否 | `miyoushe` | 数据源 |
-| `game` | str | 否 | 该源首款游戏 | 游戏名或别名 |
-| `source` | str | 否 | `hot` | source id |
-| `keyword` | str | 条件 | `""` | `source=search` 时必填 |
+| `provider` | str | 否 | `miyoushe` | 数据源；服务端统一 `trim().lower()` 归一化（如 `MIYOUSHE` 等价 `miyoushe`） |
+| `game` | str | 否 | 该源首款游戏 | 游戏名或别名；响应与缓存键统一使用规范的 `game.id` |
+| `source` | str | 否 | **该游戏 sources 列表的第一项**（多数游戏为 `hot`，HoYoLAB 为 `topic`） | source id；显式传入不在该游戏 sources 中的值返回 400 |
+| `keyword` | str | 条件 | `""` | `source=search` 时必填；最长 **100 个字符**（超出返回 400）；非搜索源忽略并归一化为 `""` |
 | `keywords` | str | 否 | `""` | 二步筛选关键词（逗号/中文逗号分隔）。服务端拼进上游搜索关键词（如 `cosplay` + `kigurumi` → `cosplay kigurumi`），并在返回前校验本页（全部 AND、匹配标题/正文/tags/作者、去 `#`）；列表/话题来源带 keywords 时改走该源搜索接口并保留游戏/版块过滤；不预取全部分区、不改分页大小/限流 |
 | `count` | int | 否 | 省略=全部 | 图片张数；0 视同省略 |
-| `cursor` | str | 否 | 无 | 上页 `next_cursor` |
-| `refresh` | 0/1 | 否 | 0 | 1=跳过缓存 |
+| `cursor` | str | 否 | 无 | 上页 `next_cursor`；去首尾空白，字面量 `"null"`/`"none"`/`"undefined"`（大小写不敏感）视同未传；最长 2048 字符；格式不合法返回 **400 `bad_request`**（禁止返回 502 或静默回退第一页，且不计入上游失败） |
+| `refresh` | 0/1 | 否 | 0 | 仅接受 `0` 或 `1`（或省略/空串）；`true`/`2` 等其它值返回 **400 `bad_request`**；`1` 跳过缓存读取回源（`X-Cache: BYPASS`） |
 
 响应：
 ```json
@@ -106,12 +111,14 @@
 - `images` 是 `posts[].images` 按 `count` 截断后的扁平列表（画廊主视图用）。
 - `count` 省略/0 = 本页全部，不截断。
 - `has_more=false` 表示到底。
-- `keywords` 回显归一化后的二步筛选关键词（string[]）；`keyword`（搜索词）与 `keywords` 独立、可叠加；`keywords` 参与缓存键（`provider|feed|source|game|keyword|cursor|keywords`）。
+- `keywords` 回显归一化后的二步筛选关键词（string[]）；`keyword`（搜索词）与 `keywords` 独立、可叠加。`keywords` 每项最长 64 字符、最多 20 个（超限 400）。
+- 响应中的 `game` 与缓存键中的游戏字段统一回显规范的 `game.id`（如 X 综合分区为 `"cosplay"`）。
 - **v1.1 兼容加字段**（旧客户端忽略即可）：`posts[]` 可带 `post_type`（0 图文 / 2 视频）与 `video: {id, cover, width, height} | null`；`images[]` 可带 `video_id`（非 null = 视频封面）与 `post_type`。视频帖上游没有图片，服务端用封面补一张，避免整帖丢失。
 - **二步筛选支撑字段（v1.2 兼容加字段）**：`posts[].tags`（该帖标签/话题/hashtag，`string[]`，无则空数组）与 `posts[].text`（正文纯文本，`string`，无则空串）。前端用 title + text + tags + author 对已加载帖子做本地关键词筛选（全部关键词 AND）。
 
 ### 4.4 `GET /api/posts/{post_id}`
-查询：`provider`（默认 `miyoushe`）、`refresh`（0/1）
+查询：`provider`（默认 `miyoushe`，trim+lower）、`refresh`（仅 0/1，非法 400）。
+路径参数 `post_id`：`miyoushe` / `kuro` / `hoyolab` / `x` 必须为纯 ASCII 数字 `^[0-9]+$`（拒绝全角数字/中文数字），`skland` 须匹配 `^[A-Za-z0-9_-]{1,64}$`；不符合返回 **400 `bad_request`**。帖子确认不存在返回 404 `not_found`（404 空结果服务端缓存仅保留 **90s**，避免上游误报长期残留）。
 ```json
 {
   "post_id": "6546680", "provider": "skland",
@@ -129,32 +136,39 @@
 
 不存在 → 404 `not_found`。
 
-### 4.5 `GET /api/image?url=<encoded>`
-流式透传到实名白名单内图片（`image/*`）。用于客户端无法直连的场景。
-- 白名单按 provider 分组；拒绝 非 https / 非白名单 / 带 userinfo / 超 2048 字符 / 非 443 端口。
-- `follow_redirects=False`（或逐跳校验，最多 3 跳）。
-- 响应：`Cache-Control: public, max-age=86400`。
+### 4.5 `GET /api/image?url=<encoded>&provider=<可选>`
+流式透传到实名白名单内图片（`image/*`，不含 `image/svg+xml`）。用于客户端无法直连的场景。
+- 白名单按 provider 分组；可选 `provider` 参数限定只匹配该源的白名单分组（未知 provider 返回 400）；`provider` 未传时匹配白名单并集。
+- 拒绝：非 https / 非白名单 / 带 userinfo / 超 2048 字符 / 非 443 端口 / 含反斜杠 `\` 或空白控制字符；hostname 转小写并剥离末尾单个 `.` 后匹配。
+- **重定向策略（两端一致）**：手动逐跳校验，最多跟随 **3 跳**，每一跳都执行完整白名单与 provider 分组校验（Worker 跟下一跳前必须 `cancel()` 上一个响应 body）。
+- 上游 Content-Type 必须非空且为 `image/*`（大小写不敏感，拒绝 SVG）；响应 `Content-Type` 只返回校验后的基础类型（如 `image/jpeg`，不带参数），并带 `X-Content-Type-Options: nosniff`。
+- 成功响应：`Cache-Control: public, max-age=86400`；非图片/SVG/超限/重定向失败返回 502 `upstream_error`（`no-store`）。
 
-### 4.6 `GET /api/download?url=<encoded>`
-同白名单校验，返回 `Content-Disposition: attachment`，供无 CORS 的源（森空岛 / HoYoLAB）下载。
-上限 20 MB。
+### 4.6 `GET /api/download?url=<encoded>&provider=<可选>`
+同白名单与重定向校验，返回 `Content-Disposition: attachment` 与净化后的 `Content-Type`，供无 CORS 的源（森空岛 / HoYoLAB）下载。
+上限 **20 MB**：**无论上游是否声明 Content-Length 都执行流式字节计数截断**，超限即中止上游流并返回 502 `upstream_error`；不透传上游声明的 Content-Length；后端使用流式响应不一次性读入 20MB 到内存，后端配置上限不得超过 100 MB。
 
 ### 4.7 文档
 `GET /api/openapi.json` · `GET /api/docs.md`
 
 ## 5. 缓存契约（服务端）
-- 键：feed `sha256(provider|feed|source|game|keyword|cursor|keywords)`；帖子 `sha256(provider|post|post_id)`；meta `sha256(meta|api_version|provider_ids|catalog_fingerprint)`（目录指纹由游戏清单/别名/来源生成，目录变化自动换键）
-- TTL：feed 600s、post 1800s、meta 600s
-- 过期后先返回旧值（`X-Cache: STALE`）并后台刷新（SWR）
-- 同键并发 miss 只回源一次
-- 上游失败且已有旧值 → 返回旧值 `X-Cache: STALE-ERROR`
-- 只缓存 JSON（帖子元数据 + 图片直链），**绝不缓存图片字节**
+- **防碰撞编码（v1.3）**：键段使用字节长度前缀编码后再 sha256（hex）：`cg2:` 前缀 + 对有序字段数组 `parts` 逐项拼接 `"<utf8字节长度(part)>:<part>"`（无额外分隔符，天然可唯一解码）。
+  - feed parts：`["v2","feed",provider,source,game.id,keyword,cursor??"",keywordsKey]`（其中 `keywordsKey` 为归一化关键词数组的紧凑 JSON `JSON.stringify(arr)`；无关键词为 `"[]"`）
+  - post parts：`["v2","post",provider,post_id]`
+  - meta 保持目录指纹换键（键名前缀改为 `meta:v2`，避免跨版本旧条目干扰）
+- TTL：feed 600s、post 1800s、meta 600s（404 空帖子结果 90s）。**TTL<=0 时完全不读也不写缓存**（直接回源，视为 BYPASS）。
+- **SWR 与宽限（两端一致）**：过期未超过 `stale_grace`（默认 **3600s**，Worker 同样支持该配置）时先返回旧值并后台刷新：
+  - 后台刷新成功 → 正常更新；后台刷新失败 → 记录短期失败标记，后续命中该过期条目返回 `X-Cache: STALE-ERROR`（避免反复刷上游），仍返回 200 与旧数据。
+  - 过期超过 `stale_grace` → 同步回源；若回源失败但存在旧值，降级返回 `STALE-ERROR`（不抛 502 丢旧数据，除非完全无旧值）。
+- `refresh=1`（BYPASS）回源失败且存在旧值 → 同样降级返回旧值 `200` + `X-Cache: STALE-ERROR`（响应体 `cache`/`cached` 字段同步为 `STALE-ERROR`/`true`）；无旧值才返回 502/503。
+- 同键并发 miss 只回源一次（后台刷新任务与前台 miss 任务分开记录，禁止把 `undefined` resolve 进前台缓存条目 Promise）；Worker 的层级缓存回填须挂 `ctx.waitUntil()`。
+- 只缓存 JSON（帖子元数据 + 图片直链），**绝不缓存图片字节**。
 
 ## 6. 图片域名白名单
 | provider | hosts |
 |---|---|
 | miyoushe | `upload-bbs.miyoushe.com` `upload-bbs.mihoyo.com` `*.miyoushe.com` `*.mihoyo.com` |
-| skland | `bbs.hycdn.cn` `*.hycdn.cn` `assets.skland.com` |
+| skland | `bbs.hycdn.cn` `*.hycdn.cn` `assets.skland.com`（注意：不含 `*.skland.com` 通配后缀） |
 | kuro | `prod-alicdn-community.kurobbs.com` `*.kurobbs.com` |
 | hoyolab | `upload-os-bbs.hoyolab.com` `*.hoyolab.com` |
 

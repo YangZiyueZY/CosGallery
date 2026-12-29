@@ -26,3 +26,8 @@ dist-ssr/
 *.log
 *.part
 /tmp/
+
+# 环境变量密钥（示例文件除外）
+.env
+.env.*
+!.env.example
