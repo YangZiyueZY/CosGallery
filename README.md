@@ -6,7 +6,7 @@
 [![License](https://img.shields.io/badge/license-MIT-2f6f5e?style=flat-square)](LICENSE)
 [![Vue](https://img.shields.io/badge/Vue-3-2f6f5e?style=flat-square)](frontend)
 [![Cloudflare Workers](https://img.shields.io/badge/Workers-Hono-f38020?style=flat-square)](worker)
-[![Tests](https://img.shields.io/badge/tests-311%20%2B%20244%20%2B%2047-2f6f5e?style=flat-square)](#-测试)
+[![Tests](https://img.shields.io/badge/tests-pytest%20%2B%20vitest%20%2B%20CDP-2f6f5e?style=flat-square)](#-测试)
 
 **在线体验**：**<https://cos.ailian.kdns.fr>**
 
@@ -113,11 +113,17 @@ cosgallery/
 
 | 端 | 职责 | 技术 | 测试 |
 |---|---|---|---|
-| `backend/` | 同一份契约的 Python 实现，本地开发与自托管 | FastAPI · httpx · pydantic | pytest 311 项 |
-| `frontend/` | 全部 UI；收藏/设置落浏览器 | Vue 3 · Pinia · Router · Vite | CDP 断言 47 项 |
-| `worker/` | 生产 API：转发 + 整形 + 缓存 + 限流 | Hono · D1 · Cache API | vitest 244 项 |
+| `backend/` | 同一份契约的 Python 实现，本地开发与自托管 | FastAPI · httpx · pydantic | pytest 全量单测 |
+| `frontend/` | 全部 UI；收藏/设置落浏览器 | Vue 3 · Pinia · Router · Vite | CDP 全量断言 |
+| `worker/` | 生产 API：转发 + 整形 + 缓存 + 限流 | Hono · D1 · Cache API | vitest 全量单测 |
 
 三端共用一份冻结契约：[docs/API-CONTRACT.md](docs/API-CONTRACT.md)。
+
+> **当前前端数据源显示说明**：页面暂时隐藏 X (Twitter) 源（在前端 store 层过滤 `id === 'x'`，后端与 Worker 的 X provider 代码完整保留；如需恢复展示，删除 `frontend/src/stores/gallery.ts` 中 `HIDDEN_PROVIDER_IDS` 的 `'x'` 并还原两处文案即可）。
+>
+> **界面主题**：前端采用「Cos 写真展廊」亮/暗双主题（白日写真奶油纸白 / 夜间展廊暗房墨 + 胭脂绯红），顶栏可一键切换。
+>
+> **持续集成**：仓库已配置 GitHub Actions（`.github/workflows/ci.yml`）：后端 ruff + pytest、Worker 文档同步校验 + typecheck + vitest、前端 typecheck + build。
 
 ---
 
@@ -223,10 +229,10 @@ curl -s "https://<你的域名>/api/feed?provider=skland&game=%E7%BB%88%E6%9C%AB
 
 | 命令 | 覆盖 |
 |---|---|
-| `cd backend && python3 -m pytest -q` | 311 项：契约、五源解析/搜索/服务端关键词、缓存 SWR、限流、SSRF 白名单 |
+| `cd backend && python3 -m pytest -q` | pytest 全量：契约、五源解析/搜索/服务端关键词、缓存 SWR、限流、SSRF 白名单与安全边界 |
 | `cd frontend && pnpm typecheck && pnpm build` | 类型检查 + 构建 |
-| `cd frontend && node tests/ui_check.mjs --base http://127.0.0.1:4173` | 47 项 CDP 断言：导航定身、无横向溢出、相邻帖子并排、灯箱、收藏 IndexedDB、设置持久化、五源出图、下载 |
-| `cd worker && pnpm typecheck && pnpm test` | 244 项：路由、缓存、限流、图片校验、签名向量、五源搜索/标签/视频/服务端关键词 |
+| `cd frontend && node tests/ui_check.mjs --base http://127.0.0.1:4173` | CDP 全量断言：导航定身、无横向溢出、相邻帖子并排、灯箱、收藏 IndexedDB、设置持久化、数据源出图、下载 |
+| `cd worker && pnpm typecheck && pnpm test` | vitest 全量：路由、缓存、限流、图片校验、签名向量、五源搜索/标签/视频/服务端关键词 |
 | `cd worker && LIVE=1 pnpm exec vitest run tests/live.manual.test.ts` | 4 项真实上游联调（默认跳过） |
 
 ---

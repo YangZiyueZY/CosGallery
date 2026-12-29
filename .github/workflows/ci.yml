@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: python -m pip install -e './backend[dev]'
+      - name: Ruff
+        run: ruff check backend/cosgallery backend/tests
+      - name: Pytest
+        run: cd backend && python -m pytest -q
+      - name: Package docs check
+        run: test -f backend/cosgallery/data/API.md
+
+  worker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: worker/pnpm-lock.yaml
+      - name: Install
+        working-directory: worker
+        run: pnpm install --frozen-lockfile
+      - name: Sync docs check
+        working-directory: worker
+        run: |
+          node scripts/sync-docs.mjs
+          git diff --exit-code src/generated/api-doc.ts
+      - name: Typecheck
+        working-directory: worker
+        run: pnpm typecheck
+      - name: Test
+        working-directory: worker
+        run: pnpm test
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Install
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        working-directory: frontend
+        run: pnpm typecheck
+      - name: Build
+        working-directory: frontend
+        run: pnpm build
+

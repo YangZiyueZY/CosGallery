@@ -408,7 +408,7 @@ pnpm exec wrangler rollback             # 回滚上一版本
 >
 > 自托管在国内时，HoYoLAB 的 API 请求会失败（地区封锁）；设置 `COS_HOYOLAB_PROXY` 走本机/机房海外代理即可（图片 CDN 直连不受影响）。Cloudflare Worker 的出口在境外，不需要代理。
 >
-> X (Twitter) 的 API 与媒体都需要代理：部署一个 X-Proxy（参考 `/home/kingdove/X-Proxy` 项目，Cloudflare Worker 或本地 dev server），再把 `COS_X_PROXY_BASE` / Worker `X_PROXY_BASE` 指向它；cosgallery 本身不保存 X Cookie。
+> X (Twitter) 的 API 与媒体都需要代理：部署一个自建 X-Proxy 服务（Cloudflare Worker 或本地 dev server），再把 `COS_X_PROXY_BASE` / Worker `X_PROXY_BASE` 指向它；cosgallery 本身不保存 X Cookie。
 
 ### 6.3 前端（构建/开发期）
 
@@ -438,9 +438,9 @@ pnpm exec wrangler rollback             # 回滚上一版本
 ## 8. Docker 部署（可选）
 
 > **注意**：仓库当前**没有** `Dockerfile`；下面是可直接使用的示例，需自行创建（不属于本任务交付物）。
-> 本机 Docker 29.8.1 已安装，可本地验证。
-
 **后端**（`backend/Dockerfile`）：
+
+> `API.md` 已作为包数据打入 `cosgallery/data/API.md`（若从源码单独构建，请确认该文件已同步，或在 Dockerfile 里额外 `COPY ../docs/API.md` 不可用——在仓库根构建时使用下方上下文写法更稳妥）。
 
 ```dockerfile
 FROM python:3.13-slim
@@ -459,6 +459,28 @@ docker run --rm -p 8973:8973 cosgallery-api
 ```
 
 **前端**（`frontend/Dockerfile`，多阶段 → nginx）：
+
+> 先在 `frontend/nginx.conf` 创建下面的配置（把 `/api` 反代到后端，避免跨域）：
+
+```nginx
+server {
+  listen 80;
+  server_name _;
+  root /usr/share/nginx/html;
+  index index.html;
+
+  location /api/ {
+    proxy_pass http://api:8973;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  }
+
+  location / {
+    try_files $uri $uri/ /index.html;
+  }
+}
+```
 
 ```dockerfile
 FROM node:24-alpine AS build

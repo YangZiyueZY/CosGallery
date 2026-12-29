@@ -1,0 +1,116 @@
+{
+  "version": "v1.3",
+  "description": "跨端共享契约测试向量：缓存键 UTF-8 字节长度前缀编码与参数归一化。backend 与 worker 各自测试必须读取本文件验证，保证三端字节级一致。",
+  "cache_key_vectors": [
+    {
+      "parts": [
+        "v2",
+        "feed",
+        "miyoushe",
+        "hot",
+        "原神",
+        "",
+        "",
+        "[]"
+      ],
+      "sha256": "56b21f7d118339a47d4ff5261667e84ea4402ac890767f91f1e8011eee857be9"
+    },
+    {
+      "parts": [
+        "v2",
+        "feed",
+        "kuro",
+        "search",
+        "鸣潮",
+        "foo|bar",
+        "baz",
+        "[]"
+      ],
+      "sha256": "fb26db10c95c7d82ddf48f584a19039a721f8a6ad42d6d3a50ca76676d088070"
+    },
+    {
+      "parts": [
+        "v2",
+        "feed",
+        "kuro",
+        "search",
+        "鸣潮",
+        "foo",
+        "bar|baz",
+        "[]"
+      ],
+      "sha256": "cdbc41b993abcda8c8c5896ec8d2f6c461094913e2eb3c8d1df3e8f3846c041f"
+    },
+    {
+      "parts": [
+        "v2",
+        "feed",
+        "x",
+        "search",
+        "cosplay",
+        "胡桃, 刻晴",
+        "3|cursor_abc:-_=?",
+        "[]"
+      ],
+      "sha256": "c572e060bbf7af3a1c90b3ab19885d096736d952f0ff810b43ca38c8053dd77f"
+    },
+    {
+      "parts": [
+        "v2",
+        "feed",
+        "hoyolab",
+        "topic",
+        "星穹铁道",
+        "",
+        "0:last_42",
+        "[\"kigurumi\",\"cos\"]"
+      ],
+      "sha256": "cfd844d131a95c83492c8965d3b5d45064389e702e135913ea556264eddd6692"
+    },
+    {
+      "parts": [
+        "v2",
+        "post",
+        "miyoushe",
+        "80093960"
+      ],
+      "sha256": "4ed0fabddd6706314eafc8f478d9b316eeebaab0a4ba0e33aa8047b6cdd2e28e"
+    },
+    {
+      "parts": [
+        "v2",
+        "post",
+        "skland",
+        "12345"
+      ],
+      "sha256": "370803172b68525be14386b42d65d4021c253f3f2cb74962298341f6978671bf"
+    }
+  ],
+  "parameter_cases": {
+    "provider_normalize": {
+      "MIYOUSHE": "miyoushe",
+      " Skland ": "skland"
+    },
+    "cursor_null_tokens": [
+      "null",
+      "NULL",
+      "None",
+      "undefined",
+      ""
+    ],
+    "invalid_refresh_values": [
+      "true",
+      "2",
+      "-1",
+      "yes"
+    ],
+    "invalid_numeric_post_ids": [
+      "abc",
+      "１２３",
+      "原神",
+      "12a",
+      " 12 "
+    ],
+    "hoyolab_default_source": "topic"
+  }
+}
