@@ -96,7 +96,10 @@ async function doClear(): Promise<void> {
 
 onMounted(async () => {
   await gallery.ensureMeta()
-  form.defaultProvider = settings.defaultProvider || providers.value[0]?.id || ''
+  form.defaultProvider =
+    providers.value.find((provider) => provider.id === settings.defaultProvider)?.id ??
+    providers.value[0]?.id ??
+    ''
   form.defaultGame = settings.defaultGame || games.value[0]?.id || ''
   form.pageSize = settings.pageSize
   form.imageMode = settings.imageMode

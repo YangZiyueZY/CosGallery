@@ -53,7 +53,12 @@ export const useGalleryStore = defineStore('gallery', () => {
   let controller: AbortController | null = null
   let seq = 0
 
-  const providers = computed(() => meta.value?.providers ?? [])
+  // 暂时在前端隐藏 X (Twitter) 数据源（保留 provider 代码与后端能力，便于后续恢复）
+  const HIDDEN_PROVIDER_IDS = new Set(['x'])
+  const visibleProviders = (list: MetaResponse['providers']) =>
+    list.filter((item) => !HIDDEN_PROVIDER_IDS.has(item.id))
+
+  const providers = computed(() => visibleProviders(meta.value?.providers ?? []))
   const activeProvider = computed(
     () => providers.value.find((item) => item.id === providerId.value) ?? providers.value[0] ?? null
   )
@@ -179,10 +184,9 @@ export const useGalleryStore = defineStore('gallery', () => {
       metaLoading.value = false
     }
     if (!meta.value) return
-    const preferredProvider = meta.value.providers.find(
-      (item) => item.id === settings.defaultProvider
-    )
-    const provider = preferredProvider ?? meta.value.providers[0]
+    const list = providers.value
+    const preferredProvider = list.find((item) => item.id === settings.defaultProvider)
+    const provider = preferredProvider ?? list[0]
     providerId.value = provider?.id ?? ''
     const preferredGame = provider?.games.find((item) => item.id === settings.defaultGame)
     const game = preferredGame ?? provider?.games[0]
@@ -194,9 +198,8 @@ export const useGalleryStore = defineStore('gallery', () => {
   /** 按偏好（localStorage）重选默认源 / 默认游戏 / 每页张数 */
   function applyDefaults(): void {
     if (!meta.value) return
-    const provider =
-      meta.value.providers.find((item) => item.id === settings.defaultProvider) ??
-      meta.value.providers[0]
+    const list = providers.value
+    const provider = list.find((item) => item.id === settings.defaultProvider) ?? list[0]
     providerId.value = provider?.id ?? ''
     const game =
       provider?.games.find((item) => item.id === settings.defaultGame) ?? provider?.games[0]
@@ -361,6 +364,7 @@ export const useGalleryStore = defineStore('gallery', () => {
   }
 
   function setProvider(id: string): void {
+    if (HIDDEN_PROVIDER_IDS.has(id)) return
     providerId.value = id
     gameId.value = ''
     sourceId.value = ''
