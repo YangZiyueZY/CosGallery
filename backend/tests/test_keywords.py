@@ -172,7 +172,6 @@ async def test_feed_keywords_at_limit_is_accepted(api):
         ("原神", "daily", "2", "49"),
         ("原神", "weekly", "2", "49"),
         ("原神", "monthly", "2", "49"),
-        ("崩坏3", "curated", "1", "4"),
     ],
 )
 async def test_miyoushe_list_source_with_keywords_uses_search(

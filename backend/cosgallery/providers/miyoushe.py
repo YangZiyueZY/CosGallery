@@ -1,9 +1,8 @@
 """米游社（miyoushe）数据源：榜单 / 最新 / 搜索 + 单帖详情。
 
 复用 v2 已实测的上游接口（bbs-api.mihoyo.com/post/wapi/*）：
-- getForumPostList  热门（is_hot=true）/ 最新（sort_type=1）
-- getImagePostList  日/周/月榜（type=1/2/3）
-- forumGoodPostFullList 精品（原神 / 星穹铁道不支持）
+- getForumPostList  热门（is_hot=true）/ 最新（sort_type=2，按发布时间倒序）
+- getImagePostList  日/周/月榜（type=1/2/3，仅原神/崩坏3/大别野有数据）
 - searchPosts       搜索（需 keyword）
 - getPostFull       单帖详情
 
@@ -72,11 +71,10 @@ POST_MISSING_RETCODES: Final[frozenset[int]] = frozenset({1101, 1102})
 #: 来源 -> 上游接口与固定参数
 SOURCE_ENDPOINTS: Final[dict[str, tuple[str, dict[str, Any]]]] = {
     "hot": ("getForumPostList", {"page_size": PAGE_SIZE, "is_hot": "true"}),
-    "latest": ("getForumPostList", {"page_size": PAGE_SIZE, "sort_type": 1}),
+    "latest": ("getForumPostList", {"page_size": PAGE_SIZE, "sort_type": 2}),
     "daily": ("getImagePostList", {"page_size": PAGE_SIZE, "type": 1}),
     "weekly": ("getImagePostList", {"page_size": PAGE_SIZE, "type": 2}),
     "monthly": ("getImagePostList", {"page_size": PAGE_SIZE, "type": 3}),
-    "curated": ("forumGoodPostFullList", {"page_size": PAGE_SIZE}),
     "search": ("searchPosts", {"size": SEARCH_SIZE}),
 }
 
@@ -84,7 +82,6 @@ SOURCE_ENDPOINTS: Final[dict[str, tuple[str, dict[str, Any]]]] = {
 PAGINATED_SOURCES: Final[frozenset[str]] = frozenset({"hot", "latest", "search"})
 
 #: 精品接口不支持的游戏（原神 / 星穹铁道）
-CURATED_UNSUPPORTED: Final[frozenset[str]] = frozenset({"原神", "星穹铁道"})
 
 _POST_SLUGS: Final[dict[str, str]] = {
     "原神": "ys",
@@ -108,9 +105,10 @@ _LATEST = SourceSpec("latest", "最新")
 _DAILY = SourceSpec("daily", "日榜")
 _WEEKLY = SourceSpec("weekly", "周榜")
 _MONTHLY = SourceSpec("monthly", "月榜")
-_CURATED = SourceSpec("curated", "精品")
 _SEARCH = SourceSpec("search", "搜索")
 
+# 2026-12-30 实测：curated（forumGoodPostFullList）上游已下线 404，全部移除；
+# 星穹铁道 / 绝区零的 getImagePostList 恒返回空列表，不再暴露日/周/月榜。
 _GAMES: Final[tuple[GameSpec, ...]] = (
     GameSpec(
         id="原神",
@@ -122,25 +120,25 @@ _GAMES: Final[tuple[GameSpec, ...]] = (
         id="崩坏3",
         name="崩坏3",
         aliases=("崩崩崩", "崩坏三", "崩三", "崩坏3rd"),
-        sources=(_HOT, _LATEST, _DAILY, _WEEKLY, _MONTHLY, _CURATED, _SEARCH),
+        sources=(_HOT, _LATEST, _DAILY, _WEEKLY, _MONTHLY, _SEARCH),
     ),
     GameSpec(
         id="星穹铁道",
         name="星穹铁道",
         aliases=("星穹", "崩铁", "铁道", "星铁"),
-        sources=(_HOT, _LATEST, _DAILY, _WEEKLY, _MONTHLY, _SEARCH),
+        sources=(_HOT, _LATEST, _SEARCH),
     ),
     GameSpec(
         id="大别野",
         name="大别野",
         aliases=("DBY",),
-        sources=(_HOT, _LATEST, _DAILY, _WEEKLY, _MONTHLY, _CURATED, _SEARCH),
+        sources=(_HOT, _LATEST, _DAILY, _WEEKLY, _MONTHLY, _SEARCH),
     ),
     GameSpec(
         id="绝区零",
         name="绝区零",
         aliases=("绝零", "绝区", "0"),
-        sources=(_HOT, _LATEST, _DAILY, _WEEKLY, _MONTHLY, _CURATED, _SEARCH),
+        sources=(_HOT, _LATEST, _SEARCH),
     ),
 )
 
@@ -265,8 +263,6 @@ class MiyousheProvider:
             logger.warning("米游社请求异常 %s params=%s：%s", path, params, exc)
             raise UpstreamError() from exc
 
-        if response.status_code == 404 and source == "curated":
-            raise UpstreamError("精品接口暂不可用")
         if response.status_code != 200:
             logger.warning("米游社返回 HTTP %s：%s", response.status_code, url)
             raise UpstreamError()

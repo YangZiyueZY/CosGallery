@@ -2,10 +2,9 @@
  * 米游社 provider（bbs-api.mihoyo.com/post/wapi/）。
  * 上游参数与 backend/cosgallery/client.py 保持一致：
  *   hot      -> getForumPostList?forum_id&page_size&is_hot=true      （last_id 翻页）
- *   latest   -> getForumPostList?forum_id&page_size&sort_type=1      （last_id 翻页）
- *   daily/   -> getImagePostList?forum_id&page_size&gids&type=1|2|3  （一次性榜单）
+ *   latest   -> getForumPostList?forum_id&page_size&sort_type=2      （按发布时间倒序，last_id 翻页）
+ *   daily/   -> getImagePostList?forum_id&page_size&gids&type=1|2|3  （一次性榜单，仅原神/崩坏3/大别野）
  *   weekly/monthly
- *   curated  -> forumGoodPostFullList?forum_id&page_size&gids        （一次性榜单）
  *   search   -> searchPosts?forum_id&size&gids&keyword               （last_id 翻页）
  */
 
@@ -59,27 +58,35 @@ export interface MiyousheGame extends GameDescriptor {
   slug: string;
 }
 
-function buildSources(includeCurated: boolean): SourceDescriptor[] {
+/**
+ * 榜单按各游戏上游实际可用性裁剪（2026-12-30 实测）：
+ * - 精品接口 forumGoodPostFullList 已被米游社下线（返回 HTTP 404），全部游戏不再提供 curated；
+ * - 星穹铁道 / 绝区零的 getImagePostList 日/周/月榜恒返回空列表（list=[]），不再暴露这三项；
+ * - 原神 / 崩坏3 / 大别野保留有数据的日/周/月榜；所有游戏 latest 统一改用 sort_type=2（按发布时间倒序）。
+ */
+function buildSources(withImageRank: boolean): SourceDescriptor[] {
   const sources: SourceDescriptor[] = [
     { id: "hot", label: "热门" },
-    { id: "latest", label: "最新" },
-    { id: "daily", label: "日榜" },
-    { id: "weekly", label: "周榜" },
-    { id: "monthly", label: "月榜" }
+    { id: "latest", label: "最新" }
   ];
-  if (includeCurated) sources.push({ id: "curated", label: "精品" });
+  if (withImageRank) {
+    sources.push(
+      { id: "daily", label: "日榜" },
+      { id: "weekly", label: "周榜" },
+      { id: "monthly", label: "月榜" }
+    );
+  }
   sources.push({ id: "search", label: "搜索" });
   return sources;
 }
 
 /** 米游社五个游戏分区（顺序与 /api/meta 暴露顺序一致）。 */
 export const MIYOUSHE_GAMES: MiyousheGame[] = [
-  // 原神 / 星穹铁道无精品接口（与后端 GOOD_UNSUPPORTED_GAMES 一致）
-  { id: "原神", name: "原神", aliases: ["OP", "欧泡", "原", "圆"], gids: 2, forumId: 49, slug: "ys", sources: buildSources(false) },
-  { id: "崩坏3", name: "崩坏3", aliases: ["崩崩崩", "崩坏三", "崩三", "崩坏3rd"], gids: 1, forumId: 4, slug: "bh3", sources: buildSources(true) },
+  { id: "原神", name: "原神", aliases: ["OP", "欧泡", "原", "圆"], gids: 2, forumId: 49, slug: "ys", sources: buildSources(true) },
+  { id: "崩坏3", name: "崩坏3", aliases: ["崩崩崩", "崩三", "崩坏3rd"], gids: 1, forumId: 4, slug: "bh3", sources: buildSources(true) },
   { id: "星穹铁道", name: "星穹铁道", aliases: ["星穹", "崩铁", "铁道", "星铁"], gids: 6, forumId: 62, slug: "sr", sources: buildSources(false) },
   { id: "大别野", name: "大别野", aliases: ["DBY"], gids: 5, forumId: 47, slug: "dby", sources: buildSources(true) },
-  { id: "绝区零", name: "绝区零", aliases: ["绝零", "绝区", "0"], gids: 8, forumId: 65, slug: "zzz", sources: buildSources(true) }
+  { id: "绝区零", name: "绝区零", aliases: ["绝零", "绝区", "0"], gids: 8, forumId: 65, slug: "zzz", sources: buildSources(false) }
 ];
 
 const FORUM_TO_SLUG = new Map<number, string>(MIYOUSHE_GAMES.map((game) => [game.forumId, game.slug]));
@@ -129,25 +136,21 @@ export class MiyousheProvider implements Provider {
       path = "getForumPostList";
       params.forum_id = String(game.forumId);
       params.page_size = String(PAGE_SIZE);
-      params.sort_type = "1";
+      // 官方枚举 BY_CREATE="2" 为按发布时间倒序（"1" 为回复排序，会与热门重复）
+      params.sort_type = "2";
     } else if (query.source in RANK_TYPES) {
       path = "getImagePostList";
       params.forum_id = String(game.forumId);
       params.page_size = String(PAGE_SIZE);
       params.gids = String(game.gids);
       params.type = String(RANK_TYPES[query.source]);
-    } else if (query.source === "curated") {
-      path = "forumGoodPostFullList";
-      params.forum_id = String(game.forumId);
-      params.page_size = String(PAGE_SIZE);
-      params.gids = String(game.gids);
+
     } else {
       throw new UpstreamError(`米游社未知来源：${query.source}`, this.id);
     }
 
     if (paginated && cursor) params.last_id = cursor;
 
-    // 回退搜索时上游按 search 口径处理（curated 的专属 404 文案不应套到 searchPosts 上）。
     const data = await this.getData(context, path, params, useSearch ? "search" : query.source);
 
     const rawList = useSearch ? data.posts : data.list;
@@ -176,6 +179,7 @@ export class MiyousheProvider implements Provider {
     const url = this.buildUrl("getPostFull", { post_id: pid, read: "1" });
     const response = await context.fetch(url, {
       headers: UPSTREAM_HEADERS,
+      redirect: "manual",
       signal: timeoutSignal(context.timeoutMs)
     });
     if (response.status === 404) return null;
@@ -227,13 +231,11 @@ export class MiyousheProvider implements Provider {
     try {
       response = await context.fetch(url, {
         headers: UPSTREAM_HEADERS,
+        redirect: "manual",
         signal: timeoutSignal(context.timeoutMs)
       });
     } catch (error) {
       throw new UpstreamError("米游社请求失败，请稍后重试", this.id, error);
-    }
-    if (response.status === 404 && source === "curated") {
-      throw new UpstreamError("精品接口暂不可用", this.id);
     }
     if (response.status !== 200) {
       throw new UpstreamError(`米游社上游 HTTP ${response.status}，请稍后重试`, this.id);

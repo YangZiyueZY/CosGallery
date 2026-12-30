@@ -227,10 +227,10 @@ describe("MiyousheProvider.fetchFeed", () => {
     expect(page.has_more).toBe(true);
   });
 
-  it("最新：sort_type=1 且 last_id 透传 cursor", async () => {
+  it("最新：sort_type=2（按发布时间）且 last_id 透传 cursor", async () => {
     const { calls, ctx } = makeContext(FEED_SAMPLE);
     await new MiyousheProvider().fetchFeed(ctx, query("latest", { cursor: "123456" }));
-    expect(calls[0]).toContain("sort_type=1");
+    expect(calls[0]).toContain("sort_type=2");
     expect(calls[0]).toContain("last_id=123456");
   });
 
@@ -266,26 +266,26 @@ describe("MiyousheProvider.fetchFeed", () => {
     await expect(new MiyousheProvider().fetchFeed(ctx, query("hot"))).rejects.toBeInstanceOf(UpstreamError);
   });
 
-  it("精品接口 404 给出专门文案（崩坏3，支持精品）", async () => {
-    const { ctx } = makeContext({}, 404);
-    const bh3 = MIYOUSHE_GAMES.find((item) => item.id === "崩坏3")!;
-    await expect(
-      new MiyousheProvider().fetchFeed(ctx, { game: bh3, source: "curated", keyword: "", cursor: null })
-    ).rejects.toThrow("精品接口暂不可用");
-  });
 
-  it("精品不支持的游戏（原神/星穹铁道）直接拒绝", async () => {
+  it("精品接口下线后所有游戏均不再支持 curated", async () => {
     const { ctx } = makeContext(FEED_SAMPLE);
-    for (const gameId of ["原神", "星穹铁道"]) {
-      const game = MIYOUSHE_GAMES.find((item) => item.id === gameId)!;
+    for (const game of MIYOUSHE_GAMES) {
       expect(game.sources.some((source) => source.id === "curated")).toBe(false);
       await expect(
         new MiyousheProvider().fetchFeed(ctx, { game, source: "curated", keyword: "", cursor: null })
       ).rejects.toBeInstanceOf(UpstreamError);
     }
-    // 崩坏3 支持精品
-    const bh3 = MIYOUSHE_GAMES.find((item) => item.id === "崩坏3")!;
-    expect(bh3.sources.some((source) => source.id === "curated")).toBe(true);
+  });
+
+  it("星穹铁道与绝区零不暴露恒为空的日/周/月图榜，原神/崩坏3/大别野保留", () => {
+    for (const id of ["星穹铁道", "绝区零"]) {
+      const game = MIYOUSHE_GAMES.find((item) => item.id === id)!;
+      expect(game.sources.map((s) => s.id)).toEqual(["hot", "latest", "search"]);
+    }
+    for (const id of ["原神", "崩坏3", "大别野"]) {
+      const game = MIYOUSHE_GAMES.find((item) => item.id === id)!;
+      expect(game.sources.map((s) => s.id)).toEqual(["hot", "latest", "daily", "weekly", "monthly", "search"]);
+    }
   });
 });
 
@@ -568,14 +568,13 @@ describe("MiyousheProvider 二步筛选 keywords", () => {
     expect(page.has_more).toBe(true);
   });
 
-  it("latest / daily / weekly / monthly / curated 带 keywords 也回退 searchPosts，不带原来源专属参数", async () => {
+  it("latest / daily / weekly / monthly 带 keywords 也回退 searchPosts，不带原来源专属参数", async () => {
     const bh3 = MIYOUSHE_GAMES.find((game) => game.id === "崩坏3")!;
     const cases: Array<[GameDescriptor, string]> = [
       [GAME as GameDescriptor, "latest"],
       [GAME as GameDescriptor, "daily"],
       [GAME as GameDescriptor, "weekly"],
-      [GAME as GameDescriptor, "monthly"],
-      [bh3 as GameDescriptor, "curated"]
+      [GAME as GameDescriptor, "monthly"]
     ];
     for (const [game, source] of cases) {
       const { calls, ctx } = makeContext(searchPayload([searchItem(10, "kigurumi 出图")]));

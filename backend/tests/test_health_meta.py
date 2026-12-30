@@ -62,9 +62,9 @@ async def test_meta_shape(api):
     assert source_ids == ["hot", "latest", "daily", "weekly", "monthly", "search"]
     assert all({"id", "label"} <= set(source) for source in genshin["sources"])
 
-    # 各游戏只暴露自己支持的 source：原神没有精品
+    # 2026-12-30：精品接口上游已下线，所有游戏均不再暴露 curated
     bh3 = providers["miyoushe"]["games"][1]
-    assert "curated" in [source["id"] for source in bh3["sources"]]
+    assert "curated" not in [source["id"] for source in bh3["sources"]]
     # 森空岛 / 库街区 / X：热门 + 最新 + 搜索（hot 是默认来源，search 放最后）
     skland_sources = providers["skland"]["games"][0]["sources"]
     assert [source["id"] for source in skland_sources] == ["hot", "latest", "search"]

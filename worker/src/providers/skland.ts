@@ -251,7 +251,7 @@ export class SklandProvider implements Provider {
     try {
       response = await context.fetch(`${BASE}/web/v1/auth/refresh`, {
         headers: BASE_HEADERS,
-        redirect: "error",
+        redirect: "manual",
         signal: timeoutSignal(context.timeoutMs)
       });
     } catch (error) {
@@ -289,7 +289,7 @@ export class SklandProvider implements Provider {
 
     let response: Response;
     try {
-      response = await context.fetch(url, { headers, redirect: "error", signal: timeoutSignal(context.timeoutMs) });
+      response = await context.fetch(url, { headers, redirect: "manual", signal: timeoutSignal(context.timeoutMs) });
     } catch (error) {
       throw new UpstreamError("森空岛请求失败，请稍后重试", this.id, error);
     }

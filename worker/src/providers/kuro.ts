@@ -226,7 +226,7 @@ export class KuroProvider implements Provider {
         method: "POST",
         headers,
         body: form.toString(),
-        redirect: "error",
+        redirect: "manual",
         signal: timeoutSignal(context.timeoutMs)
       });
     } catch (error) {

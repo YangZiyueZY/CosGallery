@@ -310,7 +310,7 @@ describe("/api/meta", () => {
       "monthly",
       "search"
     ]);
-    expect(miyoushe.games[1]!.sources.map((source) => source.id)).toContain("curated");
+    expect(miyoushe.games[1]!.sources.map((source) => source.id)).not.toContain("curated");
     expect(meta.providers[1]!.games.map((game) => game.id)).toEqual(["明日方舟", "终末地"]);
     for (const game of meta.providers[1]!.games) {
       expect(game.sources.map((source) => source.id)).toEqual(["hot", "latest", "search"]);

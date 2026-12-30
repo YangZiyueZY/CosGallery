@@ -416,7 +416,7 @@ export class QqProvider implements Provider {
           method: "POST",
           headers: buildHeaders(referer, oidb),
           body: JSON.stringify(body),
-          redirect: "error",
+          redirect: "manual",
           signal: timeoutSignal(context.timeoutMs)
         });
       } catch (error) {

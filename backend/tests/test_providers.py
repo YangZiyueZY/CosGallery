@@ -82,7 +82,7 @@ async def test_miyoushe_feed_params(providers, fake_upstream):
 
     await provider.feed(game_of(provider, "原神"), "latest")
     params = fake_upstream.miyoushe_requests[-1].url.params
-    assert params["sort_type"] == "1"
+    assert params["sort_type"] == "2"
     assert fake_upstream.miyoushe_requests[-1].url.path.endswith("getForumPostList")
 
     page = await provider.feed(game_of(provider, "原神"), "daily")
@@ -94,11 +94,11 @@ async def test_miyoushe_feed_params(providers, fake_upstream):
     assert page.next_cursor is None and page.has_more is False
 
 
-async def test_miyoushe_curated_unavailable(providers):
+async def test_miyoushe_curated_removed_from_all_games(providers):
+    """上游精品接口已下线（HTTP 404），所有游戏均不再声明 curated。"""
     provider = providers(MiyousheProvider)
-    with pytest.raises(UpstreamError) as excinfo:
-        await provider.feed(game_of(provider, "崩坏3"), "curated")
-    assert "精品" in excinfo.value.detail
+    for game in provider.list_meta().games:
+        assert game.source("curated") is None
 
 
 async def test_miyoushe_search_requires_keyword_passthrough(providers, fake_upstream):

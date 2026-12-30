@@ -330,7 +330,7 @@ export class HoyolabProvider implements Provider {
     try {
       response = await context.fetch(url.toString(), {
         headers: UPSTREAM_HEADERS,
-        redirect: "error",
+        redirect: "manual",
         signal: timeoutSignal(context.timeoutMs)
       });
     } catch (error) {
