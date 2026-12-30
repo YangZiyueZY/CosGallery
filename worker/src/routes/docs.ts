@@ -226,7 +226,7 @@ function buildOpenApi(version: string) {
       title: "cosgallery API",
       version,
     description:
-      "公开只读画廊 API（米游社 / 森空岛 / 库街区 / QQ 频道 / HoYoLAB / X）。全部接口为 GET、无需鉴权；错误模型见 components.schemas.Error。"
+      "公开只读画廊 API，共 6 个 provider（固定顺序：miyoushe 米游社 / skland 森空岛 / kuro 库街区 / qq QQ 频道 / hoyolab HoYoLAB / x X (Twitter)）。网页前端暂时隐藏 x（展示前 5 个数据源），API /api/meta 仍返回全部 6 个。全部接口为 GET、无需鉴权；游戏与 source 以 /api/meta 为准（米游社 curated 已下线移除，QQ 仅 hot/latest）。错误模型见 components.schemas.Error。"
   },
   servers: [{ url: "/", description: "当前站点" }],
   paths: {
@@ -278,7 +278,7 @@ function buildOpenApi(version: string) {
               type: "string",
               enum: ["hot", "latest", "daily", "weekly", "monthly", "curated", "search", "topic", "cos"]
             },
-            description: "来源 id；省略/空串默认该游戏 sources 列表第一项（多数为 hot，HoYoLAB 为 topic）"
+            description: "来源 id；省略/空串默认该游戏 sources 列表第一项（多数为 hot，HoYoLAB 为 topic）。注意：curated 上游已于 2026-12 下线（404），米游社不再提供；QQ 频道不支持 search"
           },
           { name: "keyword", in: "query", schema: { type: "string", maxLength: 100 }, description: "source=search 时必填（最长 100 字符）；非搜索源归一化为空串" },
           {

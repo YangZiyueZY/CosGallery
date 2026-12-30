@@ -3,7 +3,7 @@
 > 本文件是 backend / frontend / worker 三端的**唯一真源**。任何一端实现前先读它。
 > 版本：1.0（含 v1.3 安全与一致性修订） · 状态：冻结（不兼容变更需另开 /api/v2；本次仅统一参数校验、响应头与缓存降级语义，响应 JSON 字段形状不变）
 >
-> 安全注记：当前网页前端在元数据消费层暂时隐藏 X (Twitter) 数据源（保留全部 provider 代码与后端接口能力）；API 层仍完整支持 `provider=x`。
+> 安全注记：API 层 `/api/meta` 按固定顺序返回 6 个 provider：`miyoushe`（米游社）、`skland`（森空岛）、`kuro`（库街区）、`qq`（QQ 频道）、`hoyolab`（HoYoLAB）、`x`（X (Twitter)）。当前网页前端通过 `HIDDEN_PROVIDER_IDS` 在元数据消费层暂时隐藏 `x`（保留全部 provider 代码与 API 能力），故**网页前端展示 5 个数据源**，API 层仍完整支持 `provider=x`。
 
 ## 1. 通用约定
 
@@ -38,21 +38,23 @@
 
 | provider id | 展示名 | 游戏 | 说明 |
 |---|---|---|---|
-| `miyoushe` | 米游社 | `原神` `崩坏3` `星穹铁道` `大别野` `绝区零` | 公开接口 |
+| `miyoushe` | 米游社 | `原神` `崩坏3` `星穹铁道` `大别野` `绝区零` | 公开接口（无登录）。`hot` 走 `getForumPostList`（`is_hot=true`）；`latest` 走 `getForumPostList`（`sort_type=2`，官方 `BY_CREATE` **按发布时间倒序**）；`daily/weekly/monthly` 走 `getImagePostList`（`type=1/2/3`），仅原神/崩坏3/大别野开放（星穹铁道/绝区零上游恒返回空列表）；`search` 走 `searchPosts`。**精品 `curated`（`forumGoodPostFullList`）已于 2026-12 被上游下线（HTTP 404），所有游戏均已移除，不再提供。** |
 | `skland` | 森空岛 | `明日方舟` `终末地` | 游客 token + HMAC 签名，`pageSize<=10` |
 | `kuro` | 库街区 | `鸣潮` | 随机 devCode，无需登录 |
-| `hoyolab` | HoYoLAB | `原神` `绝区零` `星穹铁道` | 公开社区接口；**API 国内需代理**（`COS_HOYOLAB_PROXY`），图片 CDN 可直连 |
-| `x` | X (Twitter) | `原神` `绝区零` `星穹铁道` `鸣潮` `终末地` `白银之城` `异环` `蔚蓝档案` `明日方舟` `cosplay` | 经 **X-Proxy** 只读代理（`COS_X_PROXY_BASE` / Worker `X_PROXY_BASE`）；搜索需 X-Proxy 侧 Cookie，cosgallery 不保存账号 |
-| `qq` | QQ 频道 | `绝区零` `蔚蓝档案` `鸣潮` `原神`（对应各自官方频道的 COS / Cos专区 子频道） | 走 QQ 频道公开 gotrpc 接口（`GetChannelTimelineFeeds` / `GetFeedDetail`）+ 固定公开游客标识 Cookie `p_uin=o09000002`，免登录、无需 EdgeOne JS 挑战；仅提供 `hot` / `latest` source（频道内搜索需登录，故不提供 `search` source，二步筛选 `keywords` 在本页内按标题/正文/标签/作者过滤） |
+| `qq` | QQ 频道 | `原神` `绝区零` `蔚蓝档案` `鸣潮`（按此顺序；对应各自官方频道的 COS / Cos专区 子频道） | 走 QQ 频道公开 gotrpc 接口：`POST GetChannelTimelineFeeds`（`x-oidb` `uint32_service_type=11`、`uint32_command=0x10f2`）与 `GetFeedDetail`（`service_type=14`、`command=0x10f4`），带固定公开游客 Cookie `p_uin=o09000002`，免登录、无需 EdgeOne JS 挑战；仅提供 `hot` / `latest` source（频道内搜索需登录，上游 `retcode=4000`，故不提供 `search` source，二步筛选 `keywords` 在本页内按标题/正文/标签/作者过滤）。图片 `picUrl` 的 `!/b=` 改写为 `!/o=` 原图（`channel.qpic.cn`）；视频 `playUrl`（`qchannelvideo.photo.qq.com`）因防盗链拒绝第三方 Referer（404），播放走 `/api/video` |
+| `hoyolab` | HoYoLAB | `原神` `绝区零` `星穹铁道` | 公开社区接口，宿主 `https://bbs-api-os.hoyolab.com`：话题 `/community/painter/wapi/topic/post/new`（仅原神/星穹铁道）、搜索 `/community/search/wapi/search/post`（`cos` 固定词 `cosplay`，`search` 用 `keyword`）、详情 `/community/post/wapi/getPostFull`；**API 国内需代理**（`COS_HOYOLAB_PROXY`），图片 CDN 可直连 |
+| `x` | X (Twitter) | `原神` `绝区零` `星穹铁道` `鸣潮` `终末地` `白银之城` `异环` `蔚蓝档案` `明日方舟` `cosplay`（9 游戏 + cosplay 综合共 10 分区） | 经 **X-Proxy** 只读代理（`COS_X_PROXY_BASE` / Worker `X_PROXY_BASE`）；搜索需 X-Proxy 侧 Cookie，cosgallery 不保存账号；`hot`/`latest`/`search` 全部开放。**代码保留、API 支持 `provider=x`，网页前端暂时隐藏。** |
 
 ### source（榜单/排序）统一 id
-`hot`（热门/推荐）· `latest`（最新）· `daily` `weekly` `monthly`（米游社榜单）· `curated`（精品）· `search`（搜索，需 `keyword`；**五家 provider 均支持**）· `topic`（话题精选，HoYoLAB）· `cos`（Cos 关键词搜索，HoYoLAB）· X 的 `hot` = 上游 `Top`、`latest` = 上游 `Latest`
+`hot`（热门/推荐：米游社/森空岛/库街区/QQ/X；米游社用 `is_hot=true`）· `latest`（最新：米游社/森空岛/库街区/QQ/X；米游社用 `sort_type=2` 按发布时间倒序）· `daily` `weekly` `monthly`（**仅米游社原神/崩坏3/大别野**）· ~~`curated`~~（**已下线**：2026-12 上游 `forumGoodPostFullList` 返回 404，不再提供，meta 不返回）· `search`（搜索，需 `keyword`；**米游社/森空岛/库街区/HoYoLAB/X 五家支持，QQ 频道不支持**）· `topic`（话题精选，仅 HoYoLAB 原神/星穹铁道）· `cos`（Cos 关键词搜索，仅 HoYoLAB）· X 的 `hot` = 上游 `Top`、`latest` = 上游 `Latest`
 
 > 各游戏**只暴露自己支持的 source**，由 `/api/meta` 决定；前端不得硬编码。
 
 > **QQ 频道映射与字段说明**（v1.4 兼容新增 provider）：绝区零 = `juequling / 659682811`、蔚蓝档案 = `bluearchive / 652757409`、鸣潮 = `175g18elhs / 41475461`、原神 = `yuanshen / 639769143`。`post_id` 为频道 feed id（`B_...`，符合 `^[A-Za-z0-9_-]{1,64}$`）。`post_url` 为 `https://pd.qq.com/g/<slug>/post/<post_id>`。图文帖 `post_type=0`；纯视频帖上游无 `images` 时用视频封面补一张图并给 `post_type=2` + `video`，详情 `video.url` 为新鲜 MP4 `playUrl`（`duration` 由上游毫秒转整数秒）。QQ 图片（`channel.qpic.cn`）带防盗链：浏览器 `<img>`/`<video>` 必须带 `referrerpolicy="no-referrer"`（项目前端已默认携带）；`/api/image` 与 `/api/download` 白名单支持 `qq`（`channel.qpic.cn`、`channelr.photo.store.qq.com`、`.qpic.cn` 后缀）。分页 `next_cursor` 为上游 `feedAttchInfo` 原样字符串（含 `=` 的非空白 ASCII 文本）。
 >
 > X（Twitter）的媒体不直连 `pbs.twimg.com` / `video.twimg.com`，而是由 X-Proxy 的 `/media/*` 提供直链（带 `ACAO:*`、支持 Range）。`images[].url` / video `url` 可能是 X-Proxy 域名；客户端按普通 https 图片/视频处理即可。媒体基址可用 `COS_X_MEDIA_BASE` / `X_MEDIA_BASE` 单独配置（本地开发可让 API 走 8787、媒体走线上）。
+>
+> **上游请求重定向策略（运维必读）**：Worker 侧所有上游 fetch（Provider 请求与媒体代理）统一使用 `redirect: 'manual'`。**严禁使用 `redirect: 'error'`**：在 `wrangler.toml` 的 `compatibility_date = "2024-11-01"` 下，Cloudflare 运行时会直接抛出 `TypeError: Invalid redirect value`，曾导致森空岛/库街区/QQ/HoYoLAB 全部 502（米游社因未写 `redirect: 'error'` 而正常）。由 `worker/tests/compat-guard.test.ts` 做静态守护。
 
 ## 4. 接口
 
@@ -121,7 +123,7 @@
 
 ### 4.4 `GET /api/posts/{post_id}`
 查询：`provider`（默认 `miyoushe`，trim+lower）、`refresh`（仅 0/1，非法 400）。
-路径参数 `post_id`：`miyoushe` / `kuro` / `hoyolab` / `x` 必须为纯 ASCII 数字 `^[0-9]+$`（拒绝全角数字/中文数字），`skland` 须匹配 `^[A-Za-z0-9_-]{1,64}$`；不符合返回 **400 `bad_request`**。帖子确认不存在返回 404 `not_found`（404 空结果服务端缓存仅保留 **90s**，避免上游误报长期残留）。
+路径参数 `post_id`：`miyoushe` / `kuro` / `hoyolab` / `x` 必须为纯 ASCII 数字 `^[0-9]+$`（拒绝全角数字/中文数字），`skland` / `qq` 须匹配 `^[A-Za-z0-9_-]{1,64}$`；不符合返回 **400 `bad_request`**。帖子确认不存在返回 404 `not_found`（404 空结果服务端缓存仅保留 **90s**，避免上游误报长期残留）。
 ```json
 {
   "post_id": "6546680", "provider": "skland",

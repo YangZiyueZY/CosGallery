@@ -3,7 +3,8 @@
 > - 唯一真源是 [docs/API-CONTRACT.md](./API-CONTRACT.md)。本文档是它的**中文展开版**，字段与形状不得偏离契约。
 > - 状态：**冻结**（v1）。不兼容变更另开 `/api/v2`，不改现有语义。
 > - 适用端：FastAPI 后端（`backend/`）与 Cloudflare Worker（`worker/`）**行为一致**，同一份契约。
-> - 版本：1.0 · 2026-12-08
+> - 版本：1.0（含 v1.3 安全与一致性修订、v1.4 QQ 频道与视频中转、米游社 curated 下线修订） · 最近更新：2026-12-30
+> - API 架构总览（部署形态、中间件链、分层缓存、媒体代理与上游适配）：见 [API-ARCHITECTURE.md](./API-ARCHITECTURE.md)。
 
 ---
 
@@ -16,7 +17,7 @@
 | 方法 | 全部 **GET**（只读；`OPTIONS` 仅用于 CORS 预检） |
 | 鉴权 | **无**（公开只读站点） |
 | 写入 | **没有任何写接口**（收藏在浏览器 IndexedDB、设置在 localStorage） |
-| 数据源 | 米游社 / 森空岛 / 库街区 / HoYoLAB / X (Twitter) 五家，共 9 款游戏 + Cosplay 综合分区（原神 / 绝区零 / 星穹铁道跨源重叠） |
+| 数据源 | API 层共 **6 个 provider**：米游社（`miyoushe`）、森空岛（`skland`）、库街区（`kuro`）、QQ 频道（`qq`）、HoYoLAB（`hoyolab`）、X (Twitter)（`x`）。其中 `x` 的代码与 API 完整保留，但网页前端通过 `HIDDEN_PROVIDER_IDS` 暂时隐藏，故**网页前端展示 5 个数据源**，API `/api/meta` 仍返回全部 6 个 |
 | API 版本 | `1`（响应头 `X-API-Version`） |
 
 **基地址**
@@ -55,8 +56,8 @@ curl -s http://127.0.0.1:8973/api/health
 | `X-Request-ID` | 随机 hex（Worker 为 16 字符）或调用方传入值 | 每个响应都有（含错误响应），用于对日志；不要依赖长度 |
 | `X-API-Version` | `1` | API 语义版本 |
 | `X-Cache` | `HIT` / `MISS` / `STALE` / `STALE-ERROR` / `BYPASS` | 服务端缓存命中状态，见 §7 |
-| `Cache-Control` | JSON 接口 `no-store`；图片 `public, max-age=86400` | JSON 的缓存由服务端做，浏览器与 CDN 不缓存 JSON（v1.3：统一 no-store）
-| `Content-Type` | `application/json; charset=utf-8` / `image/*` / `text/markdown` | 按接口 |
+| `Cache-Control` | JSON 接口与 `/api/health` `no-store`；`/api/image` 与 `/api/download` 成功 `public, max-age=86400`；`/api/video` 成功 `private, max-age=60`；`/api/docs.md` `public, max-age=300` | JSON 的缓存由服务端做，浏览器与 CDN 不缓存 JSON（错误响应一律 `no-store`） |
+| `Content-Type` | `application/json; charset=utf-8` / `image/*` / `video/*` / `text/markdown` | 按接口 |
 | `X-RateLimit-Limit` | 整数 | 窗口内允许的请求数（见 §8） |
 | `X-RateLimit-Remaining` | 整数 | 剩余额度 |
 | `X-RateLimit-Reset` | Unix 秒 | 窗口重置时间 |
@@ -79,7 +80,7 @@ curl -s http://127.0.0.1:8973/api/health
 | `has_more` | `false` 表示到底 |
 | `count` | 本请求期望的**图片张数**（不是帖子数）。省略/0 = 本页全部，不截断；上限 `500` |
 
-> `cursor` 是**不透明字符串**，客户端不得解析其内容（不同 provider 含义不同：米游社是页码，森空岛是 `pageToken`，库街区是 `pageIndex`，HoYoLAB 搜索是 `page_num`、话题是内部游标，X 是 `查询序号|上游 cursor`）。
+> `cursor` 是**不透明字符串**，客户端不得解析其内容（不同 provider 含义不同：米游社是 `last_id`（数字帖子 ID），森空岛是 `pageToken`，库街区是页码（`pageIndex`），QQ 是上游 `feedAttchInfo`（含 `=` / `&` 的可见 ASCII 字符串，须原样 URL 编码回传），HoYoLAB 搜索是 `page_num`、话题是 `序号:游标`，X 是 `查询序号|上游 cursor`）。
 > 游标最长 2048 字符（X 的上游 cursor 单条就约 428 字符）。
 
 ---
@@ -104,11 +105,11 @@ curl -s http://127.0.0.1:8973/api/health
 
 | HTTP | code | 场景 | 客户端处置 |
 |---|---|---|---|
-| 400 | `bad_request` | 参数非法：不支持的 provider / 游戏 / source、缺 `keyword`、游标非法、帖子 ID 非数字、图片 URL 未过白名单 | 修正参数，不要重试 |
+| 400 | `bad_request` | 参数非法：不支持的 provider / 游戏 / source、缺 `keyword` 或 `keyword` 超 100 字、`cursor` 超 2048 或格式非法、`refresh` 非 0/1、帖子 ID 格式不符、图片/视频 URL 未过白名单 | 修正参数，不要重试 |
 | 404 | `not_found` | 帖子不存在或已删除；路径不存在 | 提示"内容不存在" |
 | 429 | `rate_limited` | 触发限流 | 按 `Retry-After` 退避后重试 |
-| 502 | `upstream_error` | 上游（米游社/森空岛/库街区/HoYoLAB/X-Proxy）返回错误或超时 | 可指数退避重试 1~2 次 |
-| 503 | `upstream_unavailable` | 上游连续失败，服务正在降级 | 稍后重试；UI 显示"数据源暂不可用" |
+| 502 | `upstream_error` | 上游（米游社/森空岛/库街区/QQ 频道/HoYoLAB/X-Proxy）返回错误或超时；或图片非 `image/*`/SVG/重定向超 3 跳/下载超 20MB；或视频上游失败 | 可指数退避重试 1~2 次 |
+| 503 | `upstream_unavailable` | 上游在窗口内连续失败达到阈值（默认 60s 内 5 次），服务正在降级 | 稍后重试；UI 显示"数据源暂不可用" |
 | 500 | `internal_error` | 未捕获异常 | 上报 `request_id`，不要自动重试风暴 |
 
 > 契约只定义上表 6 个 code。实现侧新增 code 必须先改契约（三端同步），不允许私自扩展。
@@ -163,7 +164,7 @@ Content-Type: application/json; charset=utf-8
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `id` | string | `miyoushe` / `skland` / `kuro` / `hoyolab` / `x` |
+| `id` | string | `miyoushe` / `skland` / `kuro` / `qq` / `hoyolab` / `x`（顺序固定为 `miyoushe, skland, kuro, qq, hoyolab, x`） |
 | `name` | string | 展示名 |
 | `games` | Game[] | 该源支持的游戏 |
 
@@ -189,16 +190,18 @@ Content-Type: application/json; charset=utf-8
 
 | `id` | 含义 | 出现范围 |
 |---|---|---|
-| `hot` | 热门 / 推荐 | 五家（HoYoLAB 暂不提供） |
-| `latest` | 最新 | 五家（HoYoLAB 暂不提供） |
-| `daily` / `weekly` / `monthly` | 日榜 / 周榜 / 月榜 | 仅米游社 |
-| `curated` | 精品 | 仅米游社，且**原神 / 星穹铁道不支持**（以 `/api/meta` 为准） |
-| `search` | 搜索（必须带 `keyword`） | **全部五家**（米游社 / 森空岛 / 库街区 / HoYoLAB / X） |
+| `hot` | 热门 / 推荐（米游社为 `is_hot=true`，森空岛为 `sortType=1`，QQ 为 `sortOption=0`） | 米游社、森空岛、库街区、QQ 频道、X（HoYoLAB 不提供） |
+| `latest` | 最新（米游社为 `getForumPostList` `sort_type=2`，即官方 BY_CREATE **按发布时间倒序**） | 米游社、森空岛、库街区、QQ 频道、X（HoYoLAB 不提供） |
+| `daily` / `weekly` / `monthly` | 日榜 / 周榜 / 月榜（上游 `getImagePostList`，`type=1/2/3`） | **仅米游社的原神 / 崩坏3 / 大别野**（星穹铁道 / 绝区零因上游恒返回空列表而不提供） |
+| `curated` | 精品 | **已下线（2026-12 上游 `forumGoodPostFullList` 返回 404），不再提供**；所有米游社游戏均已移除，传入返回 400 |
+| `search` | 搜索（必须带 `keyword`） | 米游社 / 森空岛 / 库街区 / HoYoLAB / X（**QQ 频道无 `search`**：频道内搜索需登录态，上游返回 retcode=4000） |
 | `topic` | 话题精选（服务端聚合高质量 Cos 话题） | 仅 HoYoLAB 的原神 / 星穹铁道 |
-| `cos` | Cos 关键词搜索（内部固定 `cosplay`，不需要 `keyword`） | 仅 HoYoLAB |
-| X 的 `hot` / `latest` | 上游 `Top` / `Latest` 搜索 | 仅 X（全部 10 个分区） |
+| `cos` | Cos 关键词搜索（内部固定 `cosplay`，不需要 `keyword`） | 仅 HoYoLAB（原神 / 绝区零 / 星穹铁道） |
+| X 的 `hot` / `latest` | 上游 `Top` / `Latest` 搜索 | 仅 X（9 个游戏分区 + `cosplay` 综合分区，共 10 个分区；API 可用、前端暂时隐藏） |
 
-> 森空岛：`hot` = 上游 `sortType=1`、`latest` = `sortType=2`（2026-12 实测，两条路径均 200 且数据不同）；`pageSize<=10`。
+> 米游社：`latest` 使用 `sort_type=2`（`BY_CREATE`，按发布时间倒序），`hot` 使用 `is_hot=true`。游标为上游返回的 `last_id`（数字帖子 ID 字符串，非页码）；`daily/weekly/monthly` 为一次性榜单（不支持游标翻页）。
+>
+> QQ 频道（`qq`）：上游为 `POST GetChannelTimelineFeeds`（`x-oidb`: `uint32_service_type=11`, `uint32_command=0x10f2`）与 `GetFeedDetail`（`service_type=14`, `command=0x10f4`），带固定公开游客 Cookie `p_uin=o09000002`（代码同时附带 `uin`/`uuid` 同值），免登录。游标 `feedAttchInfo` 原样透传（含 `&`、`=`）。图片为 `channel.qpic.cn` 原图（`!/b=` → `!/o=`），有防盗链，浏览器展示需 `referrerpolicy="no-referrer"`；视频 `playUrl`（`qchannelvideo.photo.qq.com`）拒绝第三方 Referer（404），前端播放自动改走 [`/api/video`](#58-get-apivideourlencoded--视频中转qq-频道v14-新增)。
 >
 > HoYoLAB：API（`bbs-api-os.hoyolab.com`）在国内**无法直连**，后端需配置 `COS_HOYOLAB_PROXY`（如 `http://127.0.0.1:7897`）；图片 CDN `upload-os-bbs.hoyolab.com` 国内可直连。YouTube 视频帖无法内嵌播放，服务端会直接跳过无图帖。
 >
@@ -302,7 +305,7 @@ Content-Type: application/json; charset=utf-8
 | `image` | `url`, `width`, `height` | 一张图 |
 | `video` | `url`, `cover`, `width`, `height`, `duration` | 视频（库街区 / 米游社视频帖）。`duration` 为整数秒；`url` 为空串表示上游暂未解析出可播放直链，客户端应回退到封面 + 原帖链接 |
 
-> 视频直链：库街区用 playAuth（含 STS 临时凭证）向阿里云 VOD 换取；米游社取 `vod_list[].resolutions` 里的 mp4（优先 1080P，不选 2K）。直链都带 `ACAO:*` 且支持 Range，浏览器可直接播放；取不到时详情照常返回（`video.url` 为空串），不会 502。
+> 视频直链：库街区用 playAuth（含 STS 临时凭证）向阿里云 VOD 换取；米游社取 `vod_list[].resolutions` 里的 mp4（优先 1080P，不选 2K）；QQ 频道取上游 `playUrl`（`qchannelvideo.photo.qq.com`）。库街区与米游社直链带 `ACAO:*` 且支持 Range，浏览器可直接播放；QQ 视频 CDN 对第三方 Referer 返回 404，前端对 `provider=qq` 自动改用 `/api/video`（见 §5.8）中转播放。取不到时详情照常返回（`video.url` 为空串），不会 502。
 
 ### 4.7 FeedResponse（列表响应）
 
@@ -397,7 +400,7 @@ curl -s http://127.0.0.1:8973/api/health
 curl -s http://127.0.0.1:8973/api/meta | python3 -m json.tool | head -40
 ```
 
-**响应 200**（节选；实际包含五家全部游戏）
+**响应 200**（节选；实际包含全部 6 个 provider。前端网页会过滤 `x`，仅展示 5 个数据源）
 
 ```json
 {
@@ -433,6 +436,15 @@ curl -s http://127.0.0.1:8973/api/meta | python3 -m json.tool | head -40
       "games": [{ "id": "鸣潮", "name": "鸣潮", "aliases": ["Wuthering Waves"], "sources": [/* … */] }]
     },
     {
+      "id": "qq", "name": "QQ 频道",
+      "games": [
+        { "id": "原神", "name": "原神", "aliases": ["ys"], "sources": [{ "id": "hot", "label": "热门" }, { "id": "latest", "label": "最新" }] },
+        { "id": "绝区零", "name": "绝区零", "aliases": ["zzz"], "sources": [/* hot / latest */] },
+        { "id": "蔚蓝档案", "name": "蔚蓝档案", "aliases": ["碧蓝档案", "ba"], "sources": [/* hot / latest */] },
+        { "id": "鸣潮", "name": "鸣潮", "aliases": ["ww"], "sources": [/* hot / latest */] }
+      ]
+    },
+    {
       "id": "hoyolab", "name": "HoYoLAB",
       "games": [
         { "id": "原神", "name": "原神", "aliases": ["Genshin Impact", "GI"], "sources": [
@@ -440,7 +452,7 @@ curl -s http://127.0.0.1:8973/api/meta | python3 -m json.tool | head -40
           { "id": "cos", "label": "Cos 搜索" },
           { "id": "search", "label": "搜索" }
         ] },
-        { "id": "绝区零", "name": "绝区零", "aliases": ["ZZZ"], "sources": [/* cos / search */] },
+        { "id": "绝区零", "name": "绝区零", "aliases": ["ZZZ"], "sources": [{ "id": "cos", "label": "Cos 搜索" }, { "id": "search", "label": "搜索" }] },
         { "id": "星穹铁道", "name": "星穹铁道", "aliases": ["HSR", "星铁"], "sources": [/* topic / cos / search */] }
       ]
     },
@@ -449,12 +461,14 @@ curl -s http://127.0.0.1:8973/api/meta | python3 -m json.tool | head -40
       "games": [
         { "id": "原神", "name": "原神", "aliases": ["Genshin Impact", "GI"], "sources": [
           { "id": "hot", "label": "热门" },
-          { "id": "latest", "label": "最新" }
+          { "id": "latest", "label": "最新" },
+          { "id": "search", "label": "搜索" }
         ] },
-        { "id": "绝区零", "name": "绝区零", "sources": [/* hot / latest */] },
-        { "id": "星穹铁道", "name": "星穹铁道", "sources": [/* hot / latest */] },
-        { "id": "白银之城", "name": "白银之城", "aliases": ["Silver Palace", "白銀の城", "실버팰리스"], "sources": [/* hot / latest */] },
-        { "id": "cosplay", "name": "Cosplay 综合", "sources": [/* hot / latest */] }
+        { "id": "绝区零", "name": "绝区零", "sources": [/* hot / latest / search */] },
+        { "id": "星穹铁道", "name": "星穹铁道", "sources": [/* hot / latest / search */] },
+        { "id": "白银之城", "name": "白银之城", "sources": [/* hot / latest / search */] },
+        { "id": "cosplay", "name": "Cosplay 综合", "sources": [/* hot / latest / search */] }
+        /* …实际共 10 个分区（9 游戏 + cosplay 综合）… */
       ]
     }
   ],
@@ -464,11 +478,17 @@ curl -s http://127.0.0.1:8973/api/meta | python3 -m json.tool | head -40
 
 | 字段 | 说明 |
 |---|---|
-| `providers[].games[].sources` | **前端唯一可信来源**：不得硬编码"米游社有五个榜"这类假设 |
+| `providers[].games[].sources` | **前端渲染筛选行唯一可信来源**：不得硬编码"米游社有五个榜"这类假设 |
 | `limits.max_count` | `count` 上限 500 |
 | `limits.default_count` | `null` = 默认不截断（本页全部） |
 
-> 示例为节选（后端实际返回）。原神 / 星穹铁道没有 `curated`，崩坏3 / 大别野 / 绝区零才有；**前端一律读 meta，不硬编码**。
+> 目录规则（与 `list_meta` 一致）：
+> - 米游社（5 游戏）：原神 / 崩坏3 / 大别野 = `hot, latest, daily, weekly, monthly, search`（6 个）；星穹铁道 / 绝区零 = `hot, latest, search`（3 个，上游 `getImagePostList` 对这两个分区恒返回空列表）；**所有游戏均已移除 `curated`**（上游 `forumGoodPostFullList` 于 2026-12 下线返回 HTTP 404）。
+> - 森空岛：明日方舟 / 终末地 = `hot, latest, search`。
+> - 库街区：鸣潮 = `hot, latest, search`。
+> - QQ 频道：原神 / 绝区零 / 蔚蓝档案 / 鸣潮 = `hot, latest`。
+> - HoYoLAB：原神 / 星穹铁道 = `topic, cos, search`；绝区零 = `cos, search`。
+> - X：9 个游戏分区（原神 / 绝区零 / 星穹铁道 / 鸣潮 / 终末地 / 白银之城 / 异环 / 蔚蓝档案 / 明日方舟）+ `cosplay`（Cosplay 综合）均支持 `hot, latest, search`。X 的 API 代码保留，网页前端通过 `HIDDEN_PROVIDER_IDS` 暂时隐藏 `x`。
 
 **错误**：无。**缓存**：600s（10 分钟，`X-Cache` 通常 `HIT`）。
 
@@ -480,14 +500,14 @@ curl -s http://127.0.0.1:8973/api/meta | python3 -m json.tool | head -40
 
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
-| `provider` | string | 否 | `miyoushe` | `miyoushe` / `skland` / `kuro` / `hoyolab` / `x` |
+| `provider` | string | 否 | `miyoushe` | `miyoushe` / `skland` / `kuro` / `qq` / `hoyolab` / `x`（服务端 `trim` + 小写归一化） |
 | `game` | string | 否 | 该源首款游戏 | 游戏名或别名（URL 编码） |
-| `source` | string | 否 | `hot` | source id（见 §4.3；须在 meta 中该游戏支持列表内） |
-| `keyword` | string | 条件 | `""` | `source=search` 时**必填**，否则 400 |
+| `source` | string | 否 | 该游戏 `sources` 第一项 | source id（见 §4.3；须在 meta 中该游戏支持列表内。多数游戏为 `hot`，HoYoLAB 原神/星穹铁道为 `topic`、绝区零为 `cos`） |
+| `keyword` | string | 条件 | `""` | `source=search` 时**必填**，否则 400；最长 **100** 字符；非搜索源归一化为 `""` |
 | `keywords` | string | 否 | `""` | **二步筛选**关键词，逗号或中文逗号分隔（如 `胡桃,kigurumi`）；全部 AND、大小写不敏感匹配标题/正文/标签/作者；服务端会把它们拼进上游搜索关键词（如 `cosplay` + `kigurumi` → `cosplay kigurumi`）并按返回校验；最多 20 个、每个 ≤64 字符 |
 | `count` | int | 否 | 省略=全部 | 图片张数；`0` 视同省略；上限 500 |
 | `cursor` | string | 否 | 无 | 上页 `next_cursor` |
-| `refresh` | 0/1 | 否 | 0 | `1`（或 `true`）= 跳过缓存回源 |
+| `refresh` | 0/1 | 否 | 0 | 仅接受 `0` 或 `1`（或省略/空串）；`1` = 跳过缓存读取回源；`true`/`2` 等返回 400 |
 
 **示例 1：米游社原神热门，只取 8 张**
 
@@ -525,7 +545,13 @@ curl -s "http://127.0.0.1:8973/api/feed?provider=x&game=%E5%8E%9F%E7%A5%9E&sourc
 curl -s "http://127.0.0.1:8973/api/feed?provider=x&game=cosplay&source=latest"
 ```
 
-**示例 6：二步筛选（服务端关键词）**
+**示例 6：QQ 频道（仅 hot / latest，游标含 `=`/`&` 须 URL 编码）**
+
+```bash
+curl -s "http://127.0.0.1:8973/api/feed?provider=qq&game=%E5%8E%9F%E7%A5%9E&source=latest"
+```
+
+**示例 7：二步筛选（服务端关键词）**
 
 ```bash
 # HoYoLAB cos：上游搜索词 cosplay -> cosplay kigurumi
@@ -536,9 +562,9 @@ curl -s "http://127.0.0.1:8973/api/feed?provider=miyoushe&game=%E5%8E%9F%E7%A5%9
 curl -s "http://127.0.0.1:8973/api/feed?provider=x&game=%E5%8E%9F%E7%A5%9E&source=search&keyword=cosplay&keywords=kigurumi"
 ```
 
-> 二步筛选（`keywords`）是**服务端筛选**：不扫描全部分区、不预取全部帖子，只把关键词拼进本次上游搜索请求，并在返回前校验本页结果（全部关键词 AND）。列表/话题来源（米游社 hot/latest 等、森空岛 hot/latest、库街区 hot/latest、HoYoLAB topic）在带 `keywords` 时改走该源搜索接口，基础词为 `cosplay`（同时保留游戏/版块过滤）；不带 `keywords` 时行为完全不变。
-
-> 搜索（`source=search`）**五家全部开放**：米游社用 `searchPosts`；森空岛用 `/web/v2/search/item`（`sortType=2`、每页 10 条、`pageToken` 翻页）；库街区用 `/forum/search/v2/post`（`pageIndex` 翻页，标题高亮标签已清理）；HoYoLAB 用 `search/wapi/search/post`；X 用 X-Proxy `/api/search`（`f=latest`，自动补 `cosplay` 与分区游戏名，仍按分区过滤）。`source=search` 缺 `keyword` 返回 400。**先读 `/api/meta` 再决定是否显示搜索框。**
+> 二步筛选（`keywords`）：对米游社、森空岛、库街区、HoYoLAB 会把关键词拼进本次上游搜索请求，并在返回前校验本页结果（全部关键词 AND）；列表/话题来源（如 hot/latest、HoYoLAB topic）在带 `keywords` 时改走该源搜索接口，基础词为 `cosplay`（同时保留游戏/版块过滤）。**QQ 频道例外**：因上游频道内搜索需登录，QQ 的 `keywords` 不拼接上游搜索词，而是在当前时间线本页结果上按标题/正文/标签/作者做 AND 过滤（原帖流与翻页游标不变）。
+>
+> 搜索（`source=search`）对 6 个 provider 中的**五家开放**（QQ 频道无 `search`）：米游社用 `searchPosts`；森空岛用 `/web/v2/search/item`（`sortType=2`、每页 10 条、`pageToken` 翻页）；库街区用 `/forum/search/v2/post`（`pageIndex` 翻页，标题高亮标签已清理）；HoYoLAB 用 `/community/search/wapi/search/post`（宿主 `https://bbs-api-os.hoyolab.com`）；X 用 X-Proxy `/api/search`（`f=latest`，自动补 `cosplay` 与分区游戏名，仍按分区过滤）。`source=search` 缺 `keyword` 返回 400。**先读 `/api/meta` 再决定是否显示搜索框。**
 >
 > HoYoLAB 的 `topic` / `cos` 不需要 `keyword`；`search` 必须带 `keyword`。视频帖（YouTube embed）会被跳过，列表里不会出现无法内嵌播放的卡片。
 
@@ -609,14 +635,14 @@ curl -s "http://127.0.0.1:8973/api/feed?provider=x&game=%E5%8E%9F%E7%A5%9E&sourc
 
 | 参数 | 类型 | 说明 |
 |---|---|---|
-| `post_id` | string | 帖子 ID。米游社 / 库街区 / HoYoLAB / X 必须纯数字；森空岛允许字母数字（实际为数字）。不合法 → 400 |
+| `post_id` | string | 帖子 ID。`miyoushe` / `kuro` / `hoyolab` / `x` 必须为纯 ASCII 数字 `^[0-9]+$`；`skland` / `qq` 须匹配 `^[A-Za-z0-9_-]{1,64}$`（QQ 为 `B_...` 的 feed id）。不合法 → 400 |
 
 **查询参数**
 
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
 | `provider` | string | 否 | `miyoushe` | 数据源 id |
-| `refresh` | 0/1 | 否 | 0 | `1`（或 `true`）= 跳过缓存回源 |
+| `refresh` | 0/1 | 否 | 0 | 仅接受 `0` 或 `1`；`1` = 跳过缓存读取回源 |
 
 ```bash
 curl -s "http://127.0.0.1:8973/api/posts/6546680?provider=skland"
@@ -649,11 +675,13 @@ curl -s "http://127.0.0.1:8973/api/posts/6546680?provider=skland"
 
 | HTTP | code | 触发 |
 |---|---|---|
-| 400 | `bad_request` | `post_id` 非数字；`provider` 不支持 |
+| 400 | `bad_request` | `post_id` 格式非法；`provider` 不支持 |
 | 404 | `not_found` | 帖子不存在或已删除 |
 | 502 / 503 | `upstream_error` / `upstream_unavailable` | 上游失败 |
 
 **缓存**：1800s。
+
+> 帖子确认不存在（上游返回 404 / 空详情）时接口返回 404 `not_found`，且服务端对该空结果只缓存 **90s**（避免上游误报长期残留）。
 
 ---
 
@@ -666,6 +694,7 @@ curl -s "http://127.0.0.1:8973/api/posts/6546680?provider=skland"
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `url` | string | 是 | 完整图片地址，**必须 URL 编码** |
+| `provider` | string | 否 | 限定只匹配该数据源的白名单分组（可选 `miyoushe`/`skland`/`kuro`/`hoyolab`/`qq`；未知 provider 返回 400）。省略时匹配白名单并集 |
 
 **安全校验（全部满足才放行，否则 400）**
 
@@ -678,7 +707,7 @@ curl -s "http://127.0.0.1:8973/api/posts/6546680?provider=skland"
 | URL 长度 | ≤ 2048 字符 |
 | 反斜杠 / 畸形编码 | 拒绝 |
 | 重定向 | 不自动跟随；逐跳校验，最多 3 跳 |
-| 响应类型 | 必须 `image/*` |
+| 响应类型 | 必须非空 `image/*` 且**拒绝 `image/svg+xml`**（否则返回 502 `upstream_error`） |
 
 ```bash
 # 注意：url 参数本身要 URL 编码
@@ -698,7 +727,7 @@ X-API-Version: 1
 ```
 
 - 流式返回，不落盘、不缓冲全图。
-- 非图片类型 → 400 `bad_request`。
+- 非图片类型或 SVG → 502 `upstream_error`。
 - 上游失败 → 502 `upstream_error`。
 
 **缓存**：86400s（浏览器/CDN 可缓存）。
@@ -707,11 +736,11 @@ X-API-Version: 1
 
 ### 5.6 `GET /api/download?url=<encoded>` —— 单图下载中转
 
-**给森空岛 / HoYoLAB 用**：森空岛图片 CDN（`bbs.hycdn.cn`）与 HoYoLAB 图片 CDN（`upload-os-bbs.hoyolab.com`）都不返回 `Access-Control-Allow-Origin`，浏览器 `fetch()` 读不到字节，无法 blob 下载；米游社、库街区、X（经 X-Proxy 媒体）都带 `ACAO: *`，前端可直接下载，不必走这里。
+**主要给森空岛 / HoYoLAB 用**：森空岛图片 CDN（`bbs.hycdn.cn`）与 HoYoLAB 图片 CDN（`upload-os-bbs.hoyolab.com`）都不返回 `Access-Control-Allow-Origin`，浏览器 `fetch()` 读不到字节，无法 blob 下载；米游社、库街区、X（经 X-Proxy 媒体）都带 `ACAO: *`，前端优先直连 `fetch → blob` 下载（QQ 图片 `channel.qpic.cn` 带防盗链，直连失败或无 ACAO 时前端也会回退到本接口，白名单支持 `qq` 分组）。
 
-- 白名单/端口/长度/重定向校验与 §5.5 完全相同。
+- 白名单/端口/长度/重定向/SVG 拒绝校验与 §5.5 完全相同（同样支持可选 `provider` 参数限定白名单分组）。
 - 返回 `Content-Disposition: attachment; filename="..."`。
-- **上限 20 MB**，超限返回 502 `upstream_error`（有 `Content-Length` 直接判，没有则边流边截断）。
+- **上限 20 MB**（`IMAGE_MAX_BYTES` 默认 20971520）：无论上游是否声明 `Content-Length` 都按**实际流字节强制计数截断**，不透传上游声明的 `Content-Length`；超限中止流并返回 502 `upstream_error`。
 - 不写服务端缓存；HTTP 响应 `Cache-Control: public, max-age=86400`。
 
 ```bash
@@ -739,11 +768,34 @@ X-Cache: BYPASS
 | 接口 | 类型 | 说明 |
 |---|---|---|
 | `GET /api/openapi.json` | `application/json` | OpenAPI 3 规范（**生成物**，见 §10） |
-| `GET /api/docs.md` | `text/markdown; charset=utf-8` | 本文档的 Markdown 版本（后端直接返回本文件原文；Worker 返回内联简版） |
+| `GET /api/docs.md` | `text/markdown; charset=utf-8` | **本文档（`docs/API.md`）的 Markdown 原文**。FastAPI 返回包内 `cosgallery/data/API.md`（由 `backend/scripts/sync_docs.py` 从 `docs/API.md` 同步）；Worker 返回构建期内联的 `API_DOC_MD`（由 `worker/scripts/sync-docs.mjs` 从 `docs/API.md` 生成）。两端响应完全一致，`Cache-Control: public, max-age=300` |
 
 ```bash
 curl -s http://127.0.0.1:8973/api/openapi.json | head -c 200
 curl -s http://127.0.0.1:8973/api/docs.md | head -20
+```
+
+> 两端 `/api/openapi.json` 的 `paths` 均为 **9 个接口路径**：`/api/health`、`/api/meta`、`/api/feed`、`/api/posts/{post_id}`、`/api/image`、`/api/download`、`/api/video`、`/api/openapi.json`、`/api/docs.md`。
+
+---
+
+### 5.8 `GET /api/video?url=<encoded>` —— 视频中转（QQ 频道）
+
+QQ 视频 CDN（`qchannelvideo.photo.qq.com`）防盗链策略对带第三方 `Referer` 的跨源浏览器媒体请求返回 **404**，而无 `Referer`（或 Referer 为 `https://pd.qq.com/`）时返回 200/206。v1.4 起提供只读流式视频中转：
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `url` | string | 是 | URL 编码后的 `https` 视频地址。白名单仅放行 `qchannelvideo.photo.qq.com`；非 https / 非 443 端口 / userinfo / 反斜杠或控制字符 / 超 2048 字符 / 不在白名单 → **400 `bad_request`** |
+
+- 请求头 `Range`：仅当匹配单一区间 `bytes=<start>-<end或空>`（长度 ≤64）时透传给上游；多区间或非规范 Range 忽略。
+- 上游行为：服务端向上游发起 GET（**不携带 `Referer`**，`Accept-Encoding: identity`，手动重定向最多 3 跳且每跳重新校验视频白名单），上游 200 或 206 才透传。
+- 响应透传：保留上游状态码（`200` 或 `206`）、`Content-Range`、`Content-Length`，并带 `Accept-Ranges: bytes`。
+- 响应头：`Content-Type` 为净化的 `video/*` 基础类型（上游 `application/octet-stream` 兼容放行；非视频类型或上游失败返回 502 `upstream_error`），`Cache-Control: private, max-age=60`（仅浏览器私有缓存，不走共享 CDN），`X-Content-Type-Options: nosniff`。
+- 前端用法：Vue 前端 `LightboxPane.vue` 对 `provider='qq'` 的视频帖自动改用 `/api/video?url=...` 播放，外部调用方也可直接使用本接口。本接口不写服务端 JSON 缓存（`X-Cache: BYPASS`）。
+
+```bash
+curl -si "http://127.0.0.1:8973/api/video?url=<URL编码后的QQ视频地址>" -H "Range: bytes=0-1023"
+# 预期返回 206 Partial Content，带 Content-Range 与 Cache-Control: private, max-age=60
 ```
 
 ---
@@ -756,6 +808,7 @@ curl -s http://127.0.0.1:8973/api/docs.md | head -20
 | `skland` | `bbs.hycdn.cn`、`*.hycdn.cn`、`assets.skland.com` |
 | `kuro` | `prod-alicdn-community.kurobbs.com`、`*.kurobbs.com` |
 | `hoyolab` | `upload-os-bbs.hoyolab.com`、`*.hoyolab.com` |
+| `qq` | `channel.qpic.cn`、`channelr.photo.store.qq.com`、`*.qpic.cn` |
 
 > X (Twitter) 的媒体不经过 `/api/image` 白名单：X-Proxy 自己就是图片/视频代理，浏览器直连；`imageMode=proxy` 对 X 自动降级为直连。本地后端常用 `COS_X_PROXY_BASE=http://127.0.0.1:8787` + `COS_X_MEDIA_BASE=https://x.ailian.kdns.fr`（API 本地、媒体线上）。
 
@@ -767,6 +820,7 @@ curl -s http://127.0.0.1:8973/api/docs.md | head -20
 | 库街区 | `*` | 同上 |
 | 森空岛 | **无** | 必须走 `/api/download`（`attachment`） |
 | HoYoLAB | **无** | 同上（图片 CDN 国内可直连，但无 CORS） |
+| QQ 频道（`channel.qpic.cn`） | 防盗链依赖 `no-referrer`，CORS 不稳定 | 显示用 `referrerpolicy="no-referrer"`；下载失败时回退 `/api/download`（支持 `provider=qq`） |
 | X (Twitter) | `*`（X-Proxy `/media/*`） | 前端 blob 直下（不走 `/api/download`） |
 
 ---
@@ -775,16 +829,16 @@ curl -s http://127.0.0.1:8973/api/docs.md | head -20
 
 | 项目 | 规则 |
 |---|---|
-| 缓存键 | 帖子 `sha256(provider|post|post_id)`；feed `sha256(provider|feed|source|game|keyword|cursor|keywords)`（keywords 为归一化后的二步筛选关键词；无则空）；meta `sha256(meta|api_version|provider_ids|catalog_fingerprint)`（`catalog_fingerprint` 由游戏清单/别名/来源生成，目录变化自动换键） |
-| TTL | feed **600s**、post **1800s**、meta **600s** |
-| SWR | 过期后先返回旧值（`X-Cache: STALE`），后台刷新（Worker 用 `ctx.waitUntil()`；FastAPI 用后台任务） |
+| 缓存键（v2 防碰撞编码） | 有序字段数组 `parts` 逐项拼接 `"<utf8字节长度>:<字段>"`（无额外分隔符），前置 `"cg2:"` 后做 sha256 hex。feed `parts` = `["v2","feed",provider,source,game.id,keyword,cursor??"",keywordsKey]`（`keywordsKey` 为归一化关键词数组紧凑 JSON，无则 `"[]"`）；post `parts` = `["v2","post",provider,post_id]`；meta 键带 `meta:v2` 与目录指纹（目录变化自动换键） |
+| TTL | feed **600s**、post **1800s**、meta **600s**；404 空帖子结果 **90s**；**TTL ≤ 0 时完全不读写缓存**（直接回源 `BYPASS`） |
+| SWR | 过期未超 `stale_grace`（默认 **3600s**）先返回旧值（`X-Cache: STALE`）并后台刷新（Worker 用 `ctx.waitUntil()`；FastAPI 用后台任务）；后台刷新失败记录 **120s** 失败标记，期间命中该过期条目返回 `STALE-ERROR` 并暂停重刷。超过宽限则同步回源，失败有旧值回落 `STALE-ERROR` |
 | 并发去重 | 同键并发 miss 只回源一次，其余等待 |
 | 降级 | 上游失败且已有旧值 → 返回旧值 `X-Cache: STALE-ERROR` |
 | 内容 | **只缓存 JSON**（帖子元数据 + 图片直链），**绝不缓存图片字节** |
 | 清理 | 惰性删除（读到过期即删/覆盖）；可选 Cron 每天清理 7 天前的行 |
 | 分层 | Worker：isolate 内存（L0）→ Cache API（L1，每 COLO）→ D1（L2，全局）；后端：SQLite `api_cache` 一级（`JsonCache` 负责 TTL/SWR/单飞）。两边遵守同一份契约 |
 
-**`refresh=1` 语义**：跳过缓存直接回源，响应 `X-Cache: BYPASS`，并覆盖缓存。前端"刷新"按钮用它。
+**`refresh=1` 语义**：跳过缓存读取直接回源，成功响应 `X-Cache: BYPASS` 并覆盖缓存；**若回源失败但已有旧值，降级返回 `200` + `X-Cache: STALE-ERROR`**（响应体 `cache`/`cached` 同步），无旧值才返回 502/503。前端"刷新"按钮用它。
 
 > `refresh=1` 能让访客绕过缓存直打上游，**是限流重点盯防的路径**。当前实现与普通请求共用同一个 per-IP 桶（没有单独更严的桶）；生产建议在 Cloudflare 侧对带 `refresh` 的请求加独立 Rate Limiting Rule，或在前端限制刷新频率。
 
@@ -807,12 +861,14 @@ curl -s http://127.0.0.1:8973/api/docs.md | head -20
 
 - 超限返回 **429** `rate_limited`，并带 `Retry-After`、`X-RateLimit-Limit/Remaining/Reset`。
 - 客户端应：读 `Retry-After` 退避；不要无脑指数重试到上游。
-- `X-RateLimit-*` 在 `/api/*` GET 响应上返回（含成功响应），便于客户端提前降速；后端对 `/api/health` 探针不计限流（Worker 连探针一起计）。
+- `X-RateLimit-*` 在 `/api/*` GET 响应上返回（含成功响应），便于客户端提前降速；**两端均对 `/api/health` 探针豁免限流**（Worker 在 `app.ts` 限流中间件中对 `/api/health` 与 `OPTIONS` 直接放行）。
 - Worker 内计数是**按 isolate** 的（不同 COLO 各算各的），只能兜底；生产必须叠加 Cloudflare Rate Limiting Rules（见 [cloudflare-worker.md](./cloudflare-worker.md) §5.3）。
 
 ---
 
-## 9. 前端接入示例
+## 9. 前端接入说明与示例
+
+本站正式前端为 **Vue 3 + Vite + TypeScript**（`frontend/`，Pinia 状态管理 + Vue Router hash 路由，构建产物 `frontend/dist`），不含旧的 `app.js` / `backend/web` 静态页面。设置页「API 参考」（`frontend/src/components/ApiReference.vue`）直接请求 `/api/docs.md` 获取本文档，经 `marked` 渲染 + `DOMPurify` 严格消毒后展示。
 
 ```ts
 // frontend/src/api/client.ts（示意，实际以实现为准）
@@ -854,6 +910,13 @@ export async function downloadImage(provider: string, url: string, filename: str
 }
 ```
 
+**前端图片来源偏好（`imageMode`：`direct` / `proxy`）**：
+
+- `direct`（默认）：`<img>` 直连上游图片 CDN（QQ 等带防盗链的图片标签默认带 `referrerpolicy="no-referrer"`），节省服务器带宽。
+- `proxy`：图片加载地址改走 `/api/image?url=...`（图片显示兜底代理，支持白名单内的米游社/森空岛/库街区/HoYoLAB/QQ），适合跨域受限或企业网络环境。
+- 特例：`provider=x` 的媒体地址指向 X-Proxy `/media/*`（自带 ACAO 与 Referer 策略），前端强制按 `direct` 处理，即使设置了 `proxy` 也不走 `/api/image`。
+- 下载（`frontend/src/lib/download.ts`）：森空岛/HoYoLAB 无 CORS，直接走 `/api/download`；其余源优先 `fetch(no-referrer)` → blob，失败自动回落 `/api/download`。QQ 视频在灯箱（`LightboxPane.vue`）中自动把 `video.url` 包成 `/api/video?url=...`。
+
 ---
 
 ## 10. OpenAPI 文档的生成方式
@@ -871,6 +934,13 @@ export async function downloadImage(provider: string, url: string, filename: str
 1. 不要手改 `docs/openapi.json`；改接口先改 [API-CONTRACT.md](./API-CONTRACT.md)，再改实现，最后重新导出。
 2. 本仓库**不提交过期的 openapi.json**（旧版本已随裁剪删除；提交物会漂移且无人守护）。
 3. 若 CI 需要产物，用上述命令在构建期生成并作为 artifact，而不是入库。
+
+**文档同步机制（`/api/docs.md`）**：`docs/API.md` 是两端 `/api/docs.md` 的**唯一真源**。修改 `docs/API.md` 后必须执行：
+
+```bash
+python3 backend/scripts/sync_docs.py          # 生成 backend/cosgallery/data/API.md（FastAPI 打包资源）
+cd worker && node scripts/sync-docs.mjs       # 生成 worker/src/generated/api-doc.ts（Worker 内联 API_DOC_MD）
+```
 
 ---
 
@@ -921,6 +991,10 @@ curl -sI "$BASE/api/feed?provider=miyoushe" | grep -Ei 'x-cache|x-request-id|x-a
 # 图片代理（白名单内）
 curl -sI "$BASE/api/image?url=https%3A%2F%2Fupload-bbs.miyoushe.com%2Fupload%2Fexample.jpg"
 
+# QQ 频道列表与视频中转
+curl -s "$BASE/api/feed?provider=qq&game=%E5%8E%9F%E7%A5%9E&source=latest" | python3 -m json.tool | head -40
+curl -si "$BASE/api/video?url=https%3A%2F%2Fqchannelvideo.photo.qq.com%2F...mp4" -H "Range: bytes=0-1023" -o /dev/null
+
 # 文档
 curl -s $BASE/api/openapi.json -o /tmp/openapi.json && python3 -m json.tool /tmp/openapi.json | head -20
 curl -s $BASE/api/docs.md | head -20
@@ -950,7 +1024,8 @@ curl -s $BASE/api/docs.md | head -20
   - `source` 省略或空串时取该游戏 meta `sources` 的**第一项**（HoYoLAB 为 `topic`），不再因缺省 `hot` 报 400。
   - `refresh` 仅接受 `0`/`1`（或省略/空串）；`true`、`2` 返回 400。
   - `keyword` 最长 100 字符（非搜索源归一化为 `""`）；`keywords` 最多 20 个、每项 ≤64 字符；`cursor` ≤2048 字符且 `"null"/"none"/"undefined"` 视同未传，游标格式非法返回 400（不再返回 502 或回退第一页）。
-  - `post_id` 对 `miyoushe`/`kuro`/`hoyolab`/`x` 要求纯 ASCII 数字 `^[0-9]+$`，`skland` 允许 `^[A-Za-z0-9_-]{1,64}$`；拒绝全角数字与汉字。
+- `post_id` 对 `miyoushe`/`kuro`/`hoyolab`/`x` 要求纯 ASCII 数字 `^[0-9]+$`，`skland` 允许 `^[A-Za-z0-9_-]{1,64}$`；拒绝全角数字与汉字。
+- `qq`（QQ 频道）的 `post_id` 与 `skland` 相同允许 `^[A-Za-z0-9_-]{1,64}$`（如 `B_...`）。
 - **响应头**：所有响应（含 500/4xx 错误）带 `X-Request-ID`（仅回显 `^[A-Za-z0-9_-]{1,64}$` 的传入值）、`X-API-Version: 1`；JSON 与 `/api/health` 为 `Cache-Control: no-store`；图片成功为 `public, max-age=86400`；非图片响应带安全头（`X-Content-Type-Options: nosniff` 等），两端 `/api/health` 均不计限流。
 - **缓存（键编码 v2，防分隔符碰撞）**：缓存键改为对 `cg2:` + 有序字段 `[utf8字节长度:字段]` 拼接做 sha256；`ttl<=0` 不读写缓存；SWR 宽限 `stale_grace` 默认 3600s（两端一致），后台刷新失败标记后续返回 `STALE-ERROR`；`refresh=1` 回源失败若有旧值同样降级返回 `200 + STALE-ERROR`。
 - **图片代理 `/api/image` 与下载 `/api/download`**：
@@ -970,15 +1045,21 @@ curl -s $BASE/api/docs.md | head -20
   - `鸣潮`：`https://pd.qq.com/g/175g18elhs?subc=41475461&type=7`（频道内版块名「Cos专区」）
   - `原神`：`https://pd.qq.com/g/yuanshen?subc=639769143&type=7`
 - **榜单来源 sources**：仅 `hot`（热门/推荐）与 `latest`（最新发布）；因 QQ 频道内搜索要求登录态，meta 中不声明 `search`，前端按 meta 渲染故不会出现 QQ 搜索 tab。二步筛选 `keywords` 仍可用（在当前时间线结果上按标题/正文/标签/作者过滤）。
+- **上游接口与鉴权**：
+  - 时间线：`POST GetChannelTimelineFeeds`（请求头 `x-oidb`：`{"uint32_service_type":11,"uint32_command":"0x10f2"}`），请求体含 `guild_number`（slug）、`channelSign`（guild_id/channel_id）、`sortOption`（`hot=0` / `latest=1`）、`feedAttchInfo`。
+  - 详情：`GetFeedDetail`（`x-oidb`：`uint32_service_type=14`、`uint32_command=0x10f4`）。
+  - Cookie：固定公开游客标识 `p_uin=o09000002`（代码同时带 `uin=o09000002; uuid=o09000002`），免登录、无需 EdgeOne JS 挑战。游标 `feedAttchInfo` 原样透传（含 `&`、`=`）。
 - **帖子与媒体**：
   - `post_id` 是 QQ 频道 feed ID（如 `B_27af...X60`，非纯数字，走字母数字下划线校验）；`post_url` 为 `https://pd.qq.com/g/<slug>/post/<post_id>`。
-  - 图文帖返回全部高清原图（`images[].url` 为原图规格 `!/o=` 直链）；视频帖 `post_type=2`、`images` 放视频封面、`video.id` 为 fileId，详情 `/api/posts/<post_id>?provider=qq` 实时返回可播放 MP4 `video.url` 与秒级 `duration`。
-  - **防盗链注意**：QQ 图片 CDN（`channel.qpic.cn`）与视频 CDN（`qchannelvideo.photo.qq.com`）对第三方 Referer 会拒绝（302 占位图或 404）。前端标签均已带 `referrerpolicy="no-referrer"`，直接播放/显示即可；若手动跨域嵌入需保持无 Referer，或使用本站 `/api/image?url=...`（白名单已加入 `channel.qpic.cn` 等，支持 `provider=qq` 分组参数）。
+  - 图文帖图片 URL 由上游 `picUrl` 的 `!/b=` 改写为原图规格 `!/o=`（域名 `channel.qpic.cn`）；视频帖 `post_type=2`、`images` 放视频封面、`video.id` 为 fileId，详情 `/api/posts/<post_id>?provider=qq` 实时返回 MP4 `playUrl`（`qchannelvideo.photo.qq.com`）与秒级 `duration`。
+  - **防盗链注意**：QQ 图片 CDN（`channel.qpic.cn`）与视频 CDN（`qchannelvideo.photo.qq.com`）对第三方 Referer 会拒绝（图片 302 占位图、视频 404）。前端 `<img>` 标签均已带 `referrerpolicy="no-referrer"` 直接显示图片；**视频播放则因防盗链自动改走 `/api/video` 中转（§5.8）**。若手动跨域嵌入图片需保持无 Referer，或使用本站 `/api/image?url=...`（白名单已加入 `channel.qpic.cn` 等，支持 `provider=qq` 分组参数）。
 
 
 ## v1.4 补充接口：`GET /api/video?url=<encoded>` —— 视频中转（QQ 频道）
 
-QQ 视频 CDN（`qchannelvideo.photo.qq.com`）防盗链策略会对带第三方 `Referer` 的跨源浏览器媒体请求返回 **404**，而无 Referer（或 Referer 为 `https://pd.qq.com/`）时返回 200/206。为保证局域网与跨源访问稳定播放，新增只读流式接口：
+> 完整接口参数与响应说明已整理进正文 **§5.8**，此处保留版本变更摘要。
+
+QQ 视频 CDN（`qchannelvideo.photo.qq.com`）防盗链策略会对带第三方 `Referer` 的跨源浏览器媒体请求返回 **404**，而无 Referer 时返回 200/206。为保证局域网与跨源访问稳定播放，v1.4 新增只读流式接口：
 
 - **参数**：`url`（URL 编码后的 `https` 视频地址，主机仅允许白名单 `qchannelvideo.photo.qq.com`，非 443 / userinfo / 非法地址一律 **400 `bad_request`**）。
 - **行为**：服务端向上游发起 GET（**不携带 `Referer` 头**），透传客户端合法的单一 `Range` 头（如 `bytes=0-`），透传 `206` 状态码、`Content-Range`、`Content-Length` 与 `Accept-Ranges: bytes`；上游非视频类型或失败返回 502。
