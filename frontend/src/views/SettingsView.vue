@@ -208,7 +208,7 @@ onMounted(async () => {
               <span class="radio__mark" />
               <span class="radio__text">
                 <span class="radio__title">Proxy · 流式中转</span>
-                <span class="radio__desc">经 /api/image 转发，CDN 不可达时兜底。</span>
+                <span class="radio__desc">经 /api/image 中转（默认 302 到源站直连，需要字节流时由服务端转发）。</span>
               </span>
             </label>
           </div>

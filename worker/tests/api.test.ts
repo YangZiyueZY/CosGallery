@@ -859,16 +859,47 @@ describe("/api/posts/{post_id}", () => {
 });
 
 describe("/api/image 与 /api/download", () => {
-  it("白名单图片流式透传，带 1 天缓存头", async () => {
+  it("默认 302 到白名单源站，不请求上游，带 1 天缓存与 no-referrer", async () => {
+    let fetched = 0;
+    const { app } = buildApp({
+      fetcher: async () => {
+        fetched += 1;
+        return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+          status: 200,
+          headers: { "Content-Type": "image/png" }
+        });
+      }
+    });
+    const target = "https://upload-bbs.miyoushe.com/a.jpg";
+    const response = await get(app, "/api/image?url=" + encodeURIComponent(target));
+    expect(response.status).toBe(302);
+    expect(response.headers.get("Location")).toBe(target);
+    expect(response.headers.get("Cache-Control")).toBe("public, max-age=86400");
+    expect(response.headers.get("Referrer-Policy")).toBe("no-referrer");
+    expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(fetched).toBe(0);
+  });
+
+  it("stream=1 时白名单图片流式透传，带 1 天缓存头", async () => {
     const { app } = buildApp();
     const response = await get(
       app,
-      "/api/image?url=" + encodeURIComponent("https://upload-bbs.miyoushe.com/a.jpg")
+      "/api/image?stream=1&url=" + encodeURIComponent("https://upload-bbs.miyoushe.com/a.jpg")
     );
     expect(response.status).toBe(200);
     expect(response.headers.get("Content-Type")).toBe("image/png");
     expect(response.headers.get("Cache-Control")).toBe("public, max-age=86400");
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
+  });
+
+  it("stream 参数非法值返回 400", async () => {
+    const { app } = buildApp();
+    const response = await get(
+      app,
+      "/api/image?stream=2&url=" + encodeURIComponent("https://upload-bbs.miyoushe.com/a.jpg")
+    );
+    expect(response.status).toBe(400);
+    expect(((await response.json()) as Record<string, unknown>).code).toBe("bad_request");
   });
 
   it("非白名单地址返回 400", async () => {
@@ -886,7 +917,7 @@ describe("/api/image 与 /api/download", () => {
     });
     const response = await get(
       app,
-      "/api/image?url=" + encodeURIComponent("https://upload-bbs.miyoushe.com/a.jpg")
+      "/api/image?stream=1&url=" + encodeURIComponent("https://upload-bbs.miyoushe.com/a.jpg")
     );
     expect(response.status).toBe(502);
     expect(((await response.json()) as Record<string, unknown>).code).toBe("upstream_error");
@@ -928,7 +959,7 @@ describe("/api/image 与 /api/download", () => {
     });
     const response = await get(
       app,
-      "/api/image?url=" + encodeURIComponent("https://upload-bbs.miyoushe.com/a.jpg")
+      "/api/image?stream=1&url=" + encodeURIComponent("https://upload-bbs.miyoushe.com/a.jpg")
     );
     expect(response.status).toBe(502);
   });

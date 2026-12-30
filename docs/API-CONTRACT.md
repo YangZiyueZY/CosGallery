@@ -141,13 +141,16 @@
 
 不存在 → 404 `not_found`。
 
-### 4.5 `GET /api/image?url=<encoded>&provider=<可选>`
-流式透传到实名白名单内图片（`image/*`，不含 `image/svg+xml`）。用于客户端无法直连的场景。
+### 4.5 `GET /api/image?url=<encoded>&provider=<可选>&stream=<可选>`
+图片代理，支持两种模式（两端行为一致）：
+- **默认（`stream` 省略或 `0`）**：白名单校验通过后返回 **302**，`Location` 为校验后的源站 https 图片地址，浏览器直连 CDN（Worker/后端不搬运字节、不请求上游）。响应头：`Cache-Control: public, max-age=86400`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`（避免 QQ 图床等防盗链 CDN 因 Referer 拒绝）、`X-Cache: BYPASS`。
+- **`stream=1`**：由服务端流式透传到白名单内图片（`image/*`，不含 `image/svg+xml`），用于浏览器 `fetch → blob`、收藏 IndexedDB 缓存等需要 CORS 的场景。
 - 白名单按 provider 分组；可选 `provider` 参数限定只匹配该源的白名单分组（未知 provider 返回 400）；`provider` 未传时匹配白名单并集。
-- 拒绝：非 https / 非白名单 / 带 userinfo / 超 2048 字符 / 非 443 端口 / 含反斜杠 `\` 或空白控制字符；hostname 转小写并剥离末尾单个 `.` 后匹配。
-- **重定向策略（两端一致）**：手动逐跳校验，最多跟随 **3 跳**，每一跳都执行完整白名单与 provider 分组校验（Worker 跟下一跳前必须 `cancel()` 上一个响应 body）。
-- 上游 Content-Type 必须非空且为 `image/*`（大小写不敏感，拒绝 SVG）；响应 `Content-Type` 只返回校验后的基础类型（如 `image/jpeg`，不带参数），并带 `X-Content-Type-Options: nosniff`。
-- 成功响应：`Cache-Control: public, max-age=86400`；非图片/SVG/超限/重定向失败返回 502 `upstream_error`（`no-store`）。
+- 拒绝：非 https / 非白名单 / 带 userinfo / 超 2048 字符 / 非 443 端口 / 含反斜杠 `\` 或空白控制字符 / `stream` 非 `0`/`1`（400 `bad_request`）；hostname 转小写并剥离末尾单个 `.` 后匹配。
+- `stream=1` 的重定向策略（两端一致）：手动逐跳校验，最多跟随 **3 跳**，每一跳都执行完整白名单与 provider 分组校验（Worker 跟下一跳前必须 `cancel()` 上一个响应 body）。
+- `stream=1` 时上游 Content-Type 必须非空且为 `image/*`（大小写不敏感，拒绝 SVG）；响应 `Content-Type` 只返回校验后的基础类型（如 `image/jpeg`，不带参数），并带 `X-Content-Type-Options: nosniff`；非图片/SVG/超限/重定向失败返回 502 `upstream_error`（`no-store`）。
+- 成功响应（302 与 `stream=1` 的 200）：`Cache-Control: public, max-age=86400`。
+- **注意**：`/api/download` 与 `/api/video` **不提供 302 模式**——`<a download>` 遇到跨域 302 会丢失强制下载与文件名语义；QQ 视频 CDN 对第三方 Referer 返回 404，必须由服务端去掉 Referer 流式转发。
 
 ### 4.6 `GET /api/download?url=<encoded>&provider=<可选>`
 同白名单与重定向校验，返回 `Content-Disposition: attachment` 与净化后的 `Content-Type`，供无 CORS 的源（森空岛 / HoYoLAB）下载。

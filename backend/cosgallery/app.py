@@ -92,6 +92,13 @@ def _apply_response_headers(
     is_media = path in {"/api/image", "/api/download"}
     success = 200 <= status_code < 300
 
+    # /api/image 默认 302 到源站：按媒体成功响应处理缓存与安全头（不套 JSON 的 no-store/CSP）
+    if path == "/api/image" and status_code == 302:
+        headers["Cache-Control"] = "public, max-age=86400"
+        headers["X-Content-Type-Options"] = "nosniff"
+        headers["Referrer-Policy"] = "no-referrer"
+        return
+
     if is_media and success:
         headers["Cache-Control"] = "public, max-age=86400"
         headers["X-Content-Type-Options"] = "nosniff"

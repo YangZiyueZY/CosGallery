@@ -1,5 +1,9 @@
 /**
- * 图片透传：GET /api/image（显示兜底）与 GET /api/download（无 CORS 源的下载，森空岛 / HoYoLAB）。
+ * 媒体接口：
+ * - GET /api/image：默认 302 重定向到校验通过的源站图片（浏览器直连 CDN，省 Worker 流量）；
+ *   传 stream=1 时改为 Worker 流式透传（供 fetch→blob / 收藏缓存等需要 CORS 的场景）。
+ * - GET /api/download：Worker 流式 attachment（302 会丢失强制下载与文件名语义，故始终流式）。
+ * - GET /api/video：QQ 视频必须由 Worker 去 Referer + 透传 Range 流式转发（CDN 对第三方 Referer 返回 404）。
  * 严格按白名单校验、provider 分组限定、逐跳校验重定向（最多 3 跳）并取消上一跳响应流，绝不落盘。
  */
 
@@ -11,6 +15,14 @@ import { parseProviderId } from "../lib/query";
 import type { AppEnv, Services } from "../types";
 
 const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
+
+/** stream：仅省略 / "" / "0" / "1" 合法，其余 → 400。 */
+function parseStreamFlag(raw: string | undefined): boolean {
+  const text = (raw ?? "").trim();
+  if (text === "" || text === "0") return false;
+  if (text === "1") return true;
+  throw new ApiError(400, "stream 仅支持 0 或 1", "bad_request");
+}
 
 const IMAGE_HEADERS: Record<string, string> = {
   "User-Agent":
@@ -223,7 +235,22 @@ export function registerMediaRoutes(app: Hono<AppEnv>): void {
     const providerParam = c.req.query("provider");
     const providerId =
       providerParam !== undefined && providerParam.trim() !== "" ? parseProviderId(providerParam) : undefined;
+    const stream = parseStreamFlag(c.req.query("stream"));
     const validated = validateImageUrl(c.req.query("url"), providerId);
+
+    if (!stream) {
+      // 默认 302：浏览器按自身策略直连源站 CDN（Referrer-Policy 在重定向响应上显式置为 no-referrer，
+      // 避免 QQ 图床等带防盗链的 CDN 因 Referer 拒绝；<img> 也带 referrerpolicy="no-referrer"）。
+      const headers = new Headers({
+        Location: validated.url.toString(),
+        "Cache-Control": "public, max-age=86400",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "X-Cache": "BYPASS"
+      });
+      return new Response(null, { status: 302, headers });
+    }
+
     const { response, contentType } = await fetchUpstreamImage(validated, services, providerId);
     const headers = new Headers({
       "Content-Type": contentType,

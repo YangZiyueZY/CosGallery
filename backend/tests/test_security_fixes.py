@@ -121,7 +121,7 @@ async def test_image_rejects_svg_and_missing_or_bad_content_type(api_factory, ct
     api.ctx.images._client = httpx.AsyncClient(
         transport=httpx.MockTransport(handler), follow_redirects=False
     )
-    r = await api.client.get("/api/image", params={"url": GOOD})
+    r = await api.client.get("/api/image", params={"url": GOOD, "stream": "1"})
     assert r.status_code == 502
     assert r.headers["Cache-Control"] == "no-store"
     assert r.headers["X-Content-Type-Options"] == "nosniff"

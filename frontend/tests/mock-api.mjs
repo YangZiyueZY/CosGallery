@@ -214,12 +214,22 @@ function buildFeed(providerId, game, sourceId) {
 async function handleImage(req, res, query) {
   const raw = query.get('url') || ''
   if (query.get('mock_idx') !== null && raw) {
-    // mock 扩展页：直接重定向到同源 /api/image 原始地址，绕过图片直链 URL 去重与同名下载覆盖
-    res.writeHead(302, { Location: '/api/image?url=' + encodeURIComponent(raw) })
+    // mock 扩展页：直接重定向到原始图片地址，绕过图片直链 URL 去重与同名下载覆盖
+    res.writeHead(302, { Location: raw, 'Cache-Control': 'public, max-age=86400' })
     return res.end()
   }
   const problem = checkImageUrl(raw)
   if (problem) return fail(res, 400, problem, 'bad_request')
+  // 与生产契约一致：默认 302 到源站；stream=1 才由服务端流式透传
+  if (query.get('stream') !== '1') {
+    res.writeHead(302, {
+      Location: raw,
+      'Cache-Control': 'public, max-age=86400',
+      'Referrer-Policy': 'no-referrer',
+      'Access-Control-Allow-Origin': '*'
+    })
+    return res.end()
+  }
   try {
     const upstream = await fetch(raw, { headers: { Accept: 'image/*' } })
     if (!upstream.ok) return fail(res, 502, '上游图片获取失败', 'upstream_error')

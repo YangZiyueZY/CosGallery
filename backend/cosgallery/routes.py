@@ -6,8 +6,8 @@ import logging
 from pathlib import Path
 from typing import Annotated, Any, Final
 
-from fastapi import APIRouter, Depends, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 
 from . import __version__
 from .constants import API_VERSION, MAX_COUNT, MAX_SEARCH_KEYWORD_LENGTH, NUMERIC_POST_ID_PROVIDERS
@@ -383,11 +383,13 @@ async def post_detail(
 @api_router.get(
     "/image",
     tags=["图片"],
-    summary="图片流式代理",
+    summary="图片代理（默认 302 到源站，stream=1 流式透传）",
     description=(
-        "把白名单内 CDN 图片流式透传（64 KiB 分块、不落盘），手动逐跳校验重定向最多 3 跳。"
-        "只接受 https、443 端口、provider 白名单域名、无 userinfo、长度 ≤2048 的地址，"
-        "且 Content-Type 为 image/*（不含 SVG）。响应 Cache-Control: public, max-age=86400。"
+        "默认返回 302 重定向到白名单校验通过的源站图片地址（浏览器直连 CDN，节省服务端流量）；"
+        "传 stream=1 时改为流式透传（64 KiB 分块、不落盘），手动逐跳校验重定向最多 3 跳。"
+        "只接受 https、443 端口、provider 白名单域名、无 userinfo、长度 ≤2048 的地址；"
+        "stream=1 时还要求上游 Content-Type 为 image/*（不含 SVG）。"
+        "响应 Cache-Control: public, max-age=86400；重定向响应带 Referrer-Policy: no-referrer。"
     ),
 )
 async def image(
@@ -395,15 +397,30 @@ async def image(
     ctx: CtxDep,
     url: str = Query(default="", description="图片地址（https）"),
     provider: str | None = Query(default=None, description="限定白名单分组（可选）"),
-) -> StreamingResponse:
+    stream: str | None = Query(
+        default=None, pattern="^[01]?$", description="1 = 强制流式透传；默认 302 重定向到源站"
+    ),
+) -> Response:
     _set_cache(request, "BYPASS")
     provider_key = _resolve_provider_param(provider)
     try:
         safe_url = validate_image_url(url, provider_key)
     except ValueError as exc:
         raise ApiError(400, str(exc), code=ErrorCode.BAD_REQUEST) from exc
+
+    if (stream or "") != "1":
+        return RedirectResponse(
+            url=safe_url,
+            status_code=302,
+            headers={
+                "Cache-Control": "public, max-age=86400",
+                "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer",
+            },
+        )
+
     try:
-        stream = await ctx.images.open(safe_url, provider_key)
+        image_stream = await ctx.images.open(safe_url, provider_key)
     except Exception as exc:
         raise _upstream_error(exc) from exc
 
@@ -411,13 +428,13 @@ async def image(
 
     async def _body():
         try:
-            async for chunk in stream.iter_bytes():
+            async for chunk in image_stream.iter_bytes():
                 if chunk:
                     yield chunk
         finally:
-            await stream.aclose()
+            await image_stream.aclose()
 
-    return StreamingResponse(_body(), media_type=stream.content_type, headers=headers)
+    return StreamingResponse(_body(), media_type=image_stream.content_type, headers=headers)
 
 
 @api_router.get(

@@ -322,14 +322,16 @@ function buildOpenApi(version: string) {
     "/api/image": {
       get: {
         tags: ["图片"],
-        summary: "图片流式透传（仅白名单域名）",
+        summary: "图片代理（默认 302 到源站，stream=1 流式透传）",
         parameters: [
           { name: "url", in: "query", required: true, schema: { type: "string" } },
-          { name: "provider", in: "query", required: false, schema: { type: "string", enum: ["miyoushe", "skland", "kuro", "hoyolab", "qq"] }, description: "可选，限定白名单分组（未知 provider 返回 400）" }
+          { name: "provider", in: "query", required: false, schema: { type: "string", enum: ["miyoushe", "skland", "kuro", "hoyolab", "qq"] }, description: "可选，限定白名单分组（未知 provider 返回 400）" },
+          { name: "stream", in: "query", required: false, schema: { type: "string", enum: ["0", "1"] }, description: "默认 0（302 到源站 CDN）；1 = 服务端流式透传字节" }
         ],
         responses: {
-          "200": { description: "图片二进制", content: { "image/*": { schema: { type: "string", format: "binary" } } } },
-          "400": { description: "地址不在白名单或 provider 非法", content: { "application/json": { schema: ERROR_SCHEMA } } },
+          "200": { description: "图片二进制（仅 stream=1）", content: { "image/*": { schema: { type: "string", format: "binary" } } } },
+          "302": { description: "重定向到白名单内源站图片（Location 为校验后的 https 地址）" },
+          "400": { description: "地址不在白名单、provider 非法或 stream 非法", content: { "application/json": { schema: ERROR_SCHEMA } } },
           "429": { description: "触发限流", content: { "application/json": { schema: ERROR_SCHEMA } } },
           "502": { description: "上游失败、非图片/SVG 或超过 3 跳重定向", content: { "application/json": { schema: ERROR_SCHEMA } } },
           "503": { description: "上游降级", content: { "application/json": { schema: ERROR_SCHEMA } } }

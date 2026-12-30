@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import { thumbUrl } from '@/api/client'
+import { thumbStreamUrl, thumbUrl } from '@/api/client'
 import { imageModeFor } from '@/lib/thumb'
 import { safeHttpUrl } from '@/lib/url'
 import {
@@ -190,10 +190,12 @@ export const useFavoritesStore = defineStore('favorites', () => {
   async function cacheImage(url: string, provider: string): Promise<boolean> {
     const relayOnly = provider === 'skland' || provider === 'hoyolab'
     try {
-      const response = await fetch(
-        thumbUrl(url, imageModeFor(provider, relayOnly ? 'proxy' : 'direct')),
-        { credentials: 'omit', referrerPolicy: 'no-referrer' }
-      )
+      // skland / hoyolab 的 CDN 无 CORS，需 Worker 返回字节流（stream=1）；
+      // 普通显示走 /api/image 默认 302 即可，但 fetch 读 blob 必须强制流式。
+      const target = relayOnly
+        ? thumbStreamUrl(url)
+        : thumbUrl(url, imageModeFor(provider, 'direct'))
+      const response = await fetch(target, { credentials: 'omit', referrerPolicy: 'no-referrer' })
       if (!response.ok) return false
       const blob = await response.blob()
       if (!blob.size) return false

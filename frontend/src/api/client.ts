@@ -55,11 +55,24 @@ export function apiUrl(path: string, params?: Record<string, QueryValue>): strin
   return `${API_BASE}${path}${buildQuery(params)}`
 }
 
-/** 图片地址：图片来源偏好 direct 直连源站，proxy 走 /api/image 流式中转 */
+/** 图片地址：direct 直连源站；proxy 走 /api/image（服务端默认 302 到源站，浏览器直连 CDN） */
 export function imageUrl(url: string, mode: 'direct' | 'proxy'): string {
   if (!url) return ''
   if (mode === 'proxy') return apiUrl('/api/image', { url })
   return url
+}
+
+/**
+ * 需要由 Worker 返回图片字节时（fetch → blob、收藏 IndexedDB 缓存等）使用：加 stream=1 强制流式透传。
+ * 普通 <img> 显示用 imageUrl(proxy) 即可，服务端会 302 到源站，省 Worker 流量。
+ */
+export function imageStreamUrl(url: string): string {
+  return apiUrl('/api/image', { url, stream: 1 })
+}
+
+/** 列表缩略图的强制流式版本（先按 CDN 能力压成缩略图，再 stream=1 走 Worker 字节流）。 */
+export function thumbStreamUrl(url: string, width: number = GRID_THUMB_WIDTH): string {
+  return imageStreamUrl(withThumb(url, width))
 }
 
 /**

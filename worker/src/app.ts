@@ -56,6 +56,18 @@ function finalize(c: AppContext, response: Response): Response {
     for (const [key, value] of Object.entries(rateHeaders)) headers.set(key, value);
   }
   const path = c.req.path;
+  // /api/image 默认 302 到源站：按媒体成功响应处理缓存与安全头（不套 JSON 的 no-store/CSP）
+  if (path === "/api/image" && response.status === 302) {
+    headers.set("Cache-Control", "public, max-age=86400");
+    headers.set("X-Content-Type-Options", "nosniff");
+    headers.set("Referrer-Policy", "no-referrer");
+    applyCors(c, headers);
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers
+    });
+  }
   const isImageSuccess =
     (path === "/api/image" || path === "/api/download") &&
     response.status >= 200 &&

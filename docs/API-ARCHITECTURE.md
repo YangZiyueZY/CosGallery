@@ -88,7 +88,7 @@ graph LR
 | 2 | `GET /api/meta` | 元信息（6 provider 的游戏、别名、sources、limits） | 600s；`no-store` |
 | 3 | `GET /api/feed` | 按 provider + game + source 拉取列表并展开扁平 `images[]` | 600s（SWR）；`no-store` |
 | 4 | `GET /api/posts/{post_id}` | 单帖详情（正文块、原图、标签、视频直链） | 1800s（404 空结果 90s）；`no-store` |
-| 5 | `GET /api/image` | 白名单图片流式兜底代理（拒 SVG） | 不写服务端 JSON 缓存；成功 `public, max-age=86400` |
+| 5 | `GET /api/image` | 默认 302 到白名单源站 CDN；`stream=1` 时流式透传（拒 SVG） | 不写服务端 JSON 缓存；成功 `public, max-age=86400` |
 | 6 | `GET /api/download` | 无 CORS 源单图下载中转（attachment，20MB 强制截断） | 不写服务端 JSON 缓存；成功 `public, max-age=86400` |
 | 7 | `GET /api/video`（v1.4） | QQ 视频去 Referer 播放中转，Range 透传 | 不写服务端缓存；成功 `private, max-age=60` |
 | 8 | `GET /api/openapi.json` | OpenAPI 3 规范（FastAPI 运行时生成；Worker 内联维护） | 不缓存；`no-store` |
@@ -209,28 +209,30 @@ graph LR
 
 ## 4. 媒体代理：三大接口选型与前端 direct/proxy 模式
 
-服务端**绝不落盘或长期保存媒体文件**，三个媒体接口都是白名单约束下的流式搬运：
+服务端**绝不落盘或长期保存媒体文件**。`/api/image` 默认 **302 重定向到源站 CDN**（浏览器直连，Worker/后端不搬运字节），`stream=1` 时才流式透传；`/api/download` 与 `/api/video` 因语义/防盗链原因必须由服务端流式转发（见下方说明）。
 
 | 对比项 | `GET /api/image` | `GET /api/download` | `GET /api/video`（v1.4 新增） |
 |---|---|---|---|
-| **定位** | 图片**显示兜底**代理：浏览器 `<img>` 加载受阻、跨域受限或希望统一走本站域名时使用 | 图片**保存到本地**下载中转：解决无 CORS 源无法 `fetch → blob` 的问题 | **QQ 视频跨源播放**中转：绕过 QQ 视频 CDN 对第三方 Referer 的 404 防盗链 |
+| **定位** | 图片**显示兜底**：默认 302 到源站 CDN（浏览器直连，省流量）；`stream=1` 时服务端流式透传（供 `fetch→blob` / 收藏缓存等需 CORS 的场景） | 图片**保存到本地**下载中转：解决无 CORS 源无法 `fetch → blob` 的问题 | **QQ 视频跨源播放**中转：绕过 QQ 视频 CDN 对第三方 Referer 的 404 防盗链 |
 | **典型调用方** | 前端 `imageMode=proxy` 时的画廊卡片与灯箱图片；外部嵌入方 | 前端下载按钮（森空岛/HoYoLAB 直接调用；其它源直连 blob 失败时回退） | Vue 前端灯箱 `LightboxPane.vue` 中 `provider === "qq"` 的视频播放源 |
 | **域名白名单** | 按 provider 分组匹配图片域名：`miyoushe`（`*.miyoushe.com`/`*.mihoyo.com` 等）、`skland`（`bbs.hycdn.cn`/`*.hycdn.cn`/`assets.skland.com`）、`kuro`（`*.kurobbs.com`）、`hoyolab`（`upload-os-bbs.hoyolab.com`/`*.hoyolab.com`）、`qq`（`channel.qpic.cn`/`channelr.photo.store.qq.com`/`*.qpic.cn`）。可选参数 `provider` 限定分组，省略取并集（**不含 `x`**） | 与 `/api/image` 完全相同的图片白名单与可选 `provider` 参数 | **仅** `qchannelvideo.photo.qq.com`（单一主机精确匹配，不支持 `provider` 分组参数） |
 | **URL 基础校验（不过 → 400 `bad_request`）** | 仅 `https:`；端口仅 443（或省略）；禁止 userinfo；长度 ≤2048；拒绝反斜杠 `\` 与控制字符；hostname 转小写并剥离末尾单个 `.` 后匹配白名单 | 同 `/api/image` | 同左基础校验（https / 443 / 无 userinfo / ≤2048 / 无反斜杠控制符），hostname 须在视频白名单内 |
-| **上游请求与重定向** | `redirect: manual`（不自动跟随）；遇 301/302/303/307/308 逐跳校验 `Location`（新地址必须同样过白名单与分组校验，Worker 先 `cancel()` 上一跳 body），**最多 3 跳**，超跳返回 502 | 与 `/api/image` 完全相同（manual 逐跳校验 ≤3 跳） | `redirect: manual` 逐跳校验（同样最多 3 跳且每跳过视频白名单）；**上游请求头不携带 `Referer`**（并带 `Accept-Encoding: identity`） |
-| **Range / 流控制** | 全量流式返回（200），不缓冲全图 | `Content-Disposition: attachment; filename="..."; filename*=UTF-8''...`；**20MB 上限强制流式字节计数截断**（有无 `Content-Length` 都校验；不透传上游 `Content-Length`），超限中止流并返回 502 | **透传客户端单一 Range**：仅当匹配 `bytes=\d+-\d*`（长度 ≤64）时转发给上游；透传上游 `200`/`206` 状态码、`Content-Range`、`Content-Length`，并返回 `Accept-Ranges: bytes` |
-| **Content-Type 校验** | 上游须为非空 `image/*` 且**拒绝 `image/svg+xml`**；响应只给净化基础类型（如 `image/jpeg`）+ `X-Content-Type-Options: nosniff`；非图片/SVG 返回 **502** | 与 `/api/image` 相同（拒非 `image/*` 与 SVG，净化基础类型 + `nosniff`） | 允许 `video/*` 基础类型（兼容 `application/octet-stream`）；拒绝非视频类型返回 502；带 `nosniff` |
-| **Cache-Control** | 成功 `public, max-age=86400`；错误 `no-store` | 成功 `public, max-age=86400`；错误 `no-store` | **`private, max-age=60`**（仅浏览器私有缓存，禁止共享 CDN 缓存；错误 `no-store`） |
+| **上游请求与重定向** | 默认 302：**不请求上游**，仅白名单校验后 `Location` 指向源站，响应带 `Referrer-Policy: no-referrer`；`stream=1` 时 `redirect: manual`，遇 301/302/303/307/308 逐跳校验 `Location`（新地址必须同样过白名单与分组校验，Worker 先 `cancel()` 上一跳 body），**最多 3 跳**，超跳返回 502 | 与 `/api/image` 完全相同（manual 逐跳校验 ≤3 跳） | `redirect: manual` 逐跳校验（同样最多 3 跳且每跳过视频白名单）；**上游请求头不携带 `Referer`**（并带 `Accept-Encoding: identity`） |
+| **Range / 流控制** | 默认 302（空 body，不搬运字节）；`stream=1` 时全量流式返回（200），不缓冲全图 | `Content-Disposition: attachment; filename="..."; filename*=UTF-8''...`；**20MB 上限强制流式字节计数截断**（有无 `Content-Length` 都校验；不透传上游 `Content-Length`），超限中止流并返回 502 | **透传客户端单一 Range**：仅当匹配 `bytes=\d+-\d*`（长度 ≤64）时转发给上游；透传上游 `200`/`206` 状态码、`Content-Range`、`Content-Length`，并返回 `Accept-Ranges: bytes` |
+| **Content-Type 校验** | 仅 `stream=1` 请求上游：须为非空 `image/*` 且**拒绝 `image/svg+xml`**；响应只给净化基础类型（如 `image/jpeg`）+ `X-Content-Type-Options: nosniff`；非图片/SVG 返回 **502**。302 模式不读上游 Content-Type | 与 `/api/image` 相同（拒非 `image/*` 与 SVG，净化基础类型 + `nosniff`） | 允许 `video/*` 基础类型（兼容 `application/octet-stream`）；拒绝非视频类型返回 502；带 `nosniff` |
+| **Cache-Control** | 302 与 `stream=1` 的 200 均 `public, max-age=86400`；错误 `no-store` | 成功 `public, max-age=86400`；错误 `no-store` | **`private, max-age=60`**（仅浏览器私有缓存，禁止共享 CDN 缓存；错误 `no-store`） |
 | **X-Cache** | `BYPASS`（不写服务端 JSON 缓存） | `BYPASS` | `BYPASS` |
 
 ### 4.1 前端 `direct` / `proxy` 模式如何选择
 
 - **`direct`（默认）**：图片 `<img src="上游直链" referrerpolicy="no-referrer">` 直连上游 CDN。优点是不消耗 Worker/后端出口带宽、无服务端限流压力；适合大多数网络环境。米游社、森空岛、库街区、HoYoLAB、QQ 图片均按此直连展示（QQ 图片靠 `no-referrer` 过防盗链）。
-- **`proxy`**：用户在设置页把「图片来源」切到 `proxy`（`settings.imageMode = 'proxy'`）后，`frontend/src/api/client.ts` 的 `imageUrl()` 会把图片地址改写为 `/api/image?url=<encoded>`。适合企业网拦截第三方图床、Referer 策略受限或跨域画布受限的环境。代价是所有图片流量经过服务端中转，且受 `/api/image` 白名单与图片大小/超时约束。
+- **`proxy`**：用户在设置页把「图片来源」切到 `proxy`（`settings.imageMode = 'proxy'`）后，`frontend/src/api/client.ts` 的 `imageUrl()` 会把图片地址改写为 `/api/image?url=<encoded>`。服务端默认返回 **302** 到校验通过的源站 CDN，浏览器直连图片，**不消耗 Worker 带宽**；只有收藏页缓存缩略图等 `fetch → blob` 场景才用 `thumbStreamUrl()` 加 `stream=1` 由 Worker 返回字节流。
+- **HoYoLAB 特殊情况**：其 API（`bbs-api-os.hoyolab.com`）国内被墙，数据由 Worker 代理回源；但图片 CDN（`upload-os-bbs.hoyolab.com`）国内可直连，因此图片显示默认直连，`proxy` 模式下也是 302 到源站，不经过 Worker 搬运；下载因 CDN 无 CORS 仍走 `/api/download` 流式 attachment。
 - **两种模式下的强制例外**：
   - **`x` 强制直连**：X 的图片/视频地址本身就是 X-Proxy 的 `/media/*` 公开地址（自带 `ACAO: *` 与无 Referer 限制），`frontend/src/lib/thumb.ts` 对 `provider === 'x'` 强制返回 `direct`，即使设置 `proxy` 也不会走 `/api/image`。
   - **下载策略独立于显示策略**（`frontend/src/lib/download.ts`）：`skland` / `hoyolab` 因 CDN 无 `Access-Control-Allow-Origin` 直接走 `/api/download`；其它 provider 先尝试 `fetch(url, { mode: "cors", referrerPolicy: "no-referrer" })` 拿 blob，一旦失败（如 QQ 图床防盗链或 CORS 拦截）**自动回退 `/api/download`**。
-  - **视频播放策略**：库街区/米游社视频直链带 `ACAO: *` 直接播放；QQ 视频直链（`qchannelvideo.photo.qq.com`）对第三方 Referer 返回 404，因此灯箱自动包装为 `/api/video?url=...` 播放（不依赖 `imageMode` 开关）。
+  - **视频播放策略**：库街区/米游社视频直链带 `ACAO: *` 直接播放；QQ 视频直链（`qchannelvideo.photo.qq.com`）对第三方 Referer 返回 404（Chromium 对 `<video>` 即使带 `referrerpolicy="no-referrer"` 仍会发送 Referer），因此灯箱自动包装为 `/api/video?url=...` 播放（不依赖 `imageMode` 开关）。
+  - **为什么不能全部 302**：`/api/download` 若 302，`<a download>` 在跨域跳转后会丢失 `download` 属性与文件名，变成内联打开图片；`/api/video` 若 302，浏览器直连 QQ 视频 CDN 会因 Referer 返回 404。实测确认后两者保留服务端流式转发。
 ---
 
 ## 5. 数据源架构与 Provider 接口规范

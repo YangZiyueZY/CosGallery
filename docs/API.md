@@ -685,9 +685,9 @@ curl -s "http://127.0.0.1:8973/api/posts/6546680?provider=skland"
 
 ---
 
-### 5.5 `GET /api/image?url=<encoded>` —— 图片代理（兜底）
+### 5.5 `GET /api/image?url=<encoded>&stream=<可选>` —— 图片代理（默认 302 到源站）
 
-用于客户端**无法直连**图片 CDN 的场景（跨域被拦、企业网限制等）。默认模式是前端直连，不经过此接口。
+用于 `imageMode=proxy`（设置页「Proxy · 流式中转」）或外部调用方的图片兜底。**默认返回 302 重定向到校验通过的源站 CDN 地址**，由浏览器直接加载图片（不消耗 Worker/后端带宽）；只有显式传 `stream=1` 时才由服务端流式透传字节（用于 `fetch → blob`、收藏 IndexedDB 缓存等需要 CORS 的场景）。
 
 **查询参数**
 
@@ -695,6 +695,7 @@ curl -s "http://127.0.0.1:8973/api/posts/6546680?provider=skland"
 |---|---|---|---|
 | `url` | string | 是 | 完整图片地址，**必须 URL 编码** |
 | `provider` | string | 否 | 限定只匹配该数据源的白名单分组（可选 `miyoushe`/`skland`/`kuro`/`hoyolab`/`qq`；未知 provider 返回 400）。省略时匹配白名单并集 |
+| `stream` | 0/1 | 否 | 默认 `0`（302 到源站）；`1` = 服务端流式透传字节。其它值返回 400 `bad_request` |
 
 **安全校验（全部满足才放行，否则 400）**
 
@@ -706,16 +707,27 @@ curl -s "http://127.0.0.1:8973/api/posts/6546680?provider=skland"
 | 端口 | 仅 443（显式 443 或省略） |
 | URL 长度 | ≤ 2048 字符 |
 | 反斜杠 / 畸形编码 | 拒绝 |
-| 重定向 | 不自动跟随；逐跳校验，最多 3 跳 |
-| 响应类型 | 必须非空 `image/*` 且**拒绝 `image/svg+xml`**（否则返回 502 `upstream_error`） |
+| 重定向（仅 `stream=1`） | 不自动跟随；逐跳校验，最多 3 跳 |
+| 响应类型（仅 `stream=1`） | 必须非空 `image/*` 且**拒绝 `image/svg+xml`**（否则返回 502 `upstream_error`） |
 
-```bash
-# 注意：url 参数本身要 URL 编码
-curl -si "http://127.0.0.1:8973/api/image?url=https%3A%2F%2Fupload-bbs.miyoushe.com%2Fupload%2F...jpg" -o /tmp/one.jpg
-file /tmp/one.jpg
+**默认响应 302（推荐，浏览器直连 CDN）**
+
+```http
+HTTP/1.1 302 Found
+Location: https://upload-bbs.miyoushe.com/upload/...jpg
+Cache-Control: public, max-age=86400
+Referrer-Policy: no-referrer
+X-Content-Type-Options: nosniff
+X-Cache: BYPASS
+X-Request-ID: 4a1b9f0c7d22
+X-API-Version: 1
 ```
 
-**响应 200**
+- 302 模式不请求上游、不读图片字节，仅做白名单校验与重定向；`Location` 必须通过白名单校验。
+- `Referrer-Policy: no-referrer` 保证浏览器跟随重定向请求 QQ 图床（`channel.qpic.cn`）时不带 Referer，避免防盗链拒绝（前端 `<img>` 同时也带 `referrerpolicy="no-referrer"`）。
+- **HoYoLAB**：其 API 在国内被墙（由服务端/Worker 代理回源），但图片 CDN `upload-os-bbs.hoyolab.com` 国内可直连——302 后浏览器直接加载图片，不再消耗 Worker 流量。
+
+**`stream=1` 响应 200（服务端流式透传）**
 
 ```http
 HTTP/1.1 200 OK
@@ -727,10 +739,18 @@ X-API-Version: 1
 ```
 
 - 流式返回，不落盘、不缓冲全图。
-- 非图片类型或 SVG → 502 `upstream_error`。
-- 上游失败 → 502 `upstream_error`。
+- 非图片类型或 SVG → 502 `upstream_error`；上游失败 → 502 `upstream_error`。
 
-**缓存**：86400s（浏览器/CDN 可缓存）。
+```bash
+# 默认：查看 302 重定向目标（不下载图片字节）
+curl -sI "http://127.0.0.1:8973/api/image?url=https%3A%2F%2Fupload-bbs.miyoushe.com%2Fupload%2F...jpg"
+# 需要字节流时加 stream=1
+curl -s "http://127.0.0.1:8973/api/image?stream=1&url=https%3A%2F%2Fupload-bbs.miyoushe.com%2Fupload%2F...jpg" -o /tmp/one.jpg
+```
+
+**缓存**：86400s（浏览器/CDN 可缓存 302 与 200）。
+
+> **为什么 `/api/download` 和 `/api/video` 不 302？** 实测 `<a download>` 遇到跨域 302 会忽略 `download` 属性并直接内联打开图片，丢失「强制下载 + 文件名」语义，因此下载必须由服务端流式 attachment；QQ 视频 CDN 对第三方 Referer 返回 404，302 后浏览器直连会失败，必须由 `/api/video` 去 Referer 流式转发。
 
 ---
 

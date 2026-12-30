@@ -507,7 +507,7 @@ describe("媒体代理契约 v1.3", () => {
       "https://upload-bbs.miyoushe.com./a.jpg"
     ]) {
       const url = bad.endsWith(".jpg") ? bad : bad;
-      const res = await app.request("/api/image?url=" + encodeURIComponent(url), undefined, env);
+      const res = await app.request("/api/image?stream=1&url=" + encodeURIComponent(url), undefined, env);
       if (url.includes("miyoushe.com.")) {
         // 末尾 '.' 允许并规范化匹配白名单（这里上游返回 SVG 应为 502 而非 400）
         expect(res.status).toBe(502);
@@ -517,11 +517,11 @@ describe("媒体代理契约 v1.3", () => {
       expect(res.headers.get("Cache-Control")).toBe("no-store");
     }
 
-    const svg = await app.request("/api/image?url=" + encodeURIComponent(base), undefined, env);
+    const svg = await app.request("/api/image?stream=1&url=" + encodeURIComponent(base), undefined, env);
     expect(svg.status).toBe(502);
     expect(((await svg.json()) as { code: string }).code).toBe("upstream_error");
 
-    const noCt = await app.request("/api/image?url=" + encodeURIComponent(base), undefined, {
+    const noCt = await app.request("/api/image?stream=1&url=" + encodeURIComponent(base), undefined, {
       ...env
     });
     expect(noCt.status).toBe(502);
@@ -532,7 +532,7 @@ describe("媒体代理契约 v1.3", () => {
       fetcher: async () =>
         new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { "Content-Type": "IMAGE/WebP; charset=binary" } })
     });
-    const ok = await app.request("/api/image?url=" + encodeURIComponent("https://bbs.hycdn.cn/a.webp"), undefined, env);
+    const ok = await app.request("/api/image?stream=1&url=" + encodeURIComponent("https://bbs.hycdn.cn/a.webp"), undefined, env);
     expect(ok.status).toBe(200);
     expect(ok.headers.get("Content-Type")).toBe("image/webp");
     expect(ok.headers.get("X-Content-Type-Options")).toBe("nosniff");
@@ -561,7 +561,7 @@ describe("媒体代理契约 v1.3", () => {
       }
     });
     const res = await app.request(
-      "/api/image?provider=miyoushe&url=" + encodeURIComponent("https://upload-bbs.miyoushe.com/start.jpg"),
+      "/api/image?provider=miyoushe&stream=1&url=" + encodeURIComponent("https://upload-bbs.miyoushe.com/start.jpg"),
       undefined,
       env
     );
@@ -583,7 +583,7 @@ describe("媒体代理契约 v1.3", () => {
       }
     });
     const over = await chainApp.app.request(
-      "/api/image?url=" + encodeURIComponent("https://upload-bbs.miyoushe.com/start.jpg"),
+      "/api/image?stream=1&url=" + encodeURIComponent("https://upload-bbs.miyoushe.com/start.jpg"),
       undefined,
       chainApp.env
     );

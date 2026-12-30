@@ -61,8 +61,20 @@ def test_provider_group_isolation():
 # ---------------------------------------------------------------------------
 # 路由：/api/image
 # ---------------------------------------------------------------------------
+async def test_image_proxy_redirects_by_default(api):
+    response = await api.client.get("/api/image", params={"url": GOOD}, follow_redirects=False)
+    assert response.status_code == 302
+    assert response.headers["location"] == GOOD
+    assert response.headers["cache-control"] == "public, max-age=86400"
+    assert response.headers["referrer-policy"] == "no-referrer"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["X-Cache"] == "BYPASS"
+    # 302 模式不请求上游，节省服务端流量
+    assert not api.upstream.image_requests
+
+
 async def test_image_proxy_streams_bytes(api):
-    response = await api.client.get("/api/image", params={"url": GOOD})
+    response = await api.client.get("/api/image", params={"url": GOOD, "stream": "1"})
     assert response.status_code == 200
     assert response.content == IMAGE_BYTES
     assert response.headers["content-type"] == "image/jpeg"
@@ -82,12 +94,13 @@ async def test_image_proxy_provider_group(api):
     response = await api.client.get("/api/image", params={"url": SKLAND, "provider": "miyoushe"})
     assert response.status_code == 400
     ok = await api.client.get("/api/image", params={"url": SKLAND, "provider": "skland"})
-    assert ok.status_code == 200
+    assert ok.status_code == 302
+    assert ok.headers["location"] == SKLAND
 
 
 async def test_image_proxy_does_not_follow_redirects(api, fake_upstream):
     fake_upstream.image_redirect = True
-    response = await api.client.get("/api/image", params={"url": GOOD})
+    response = await api.client.get("/api/image", params={"url": GOOD, "stream": "1"})
     assert response.status_code == 502
     assert response.json()["code"] == "upstream_error"
     assert len(fake_upstream.image_requests) == 1
@@ -96,14 +109,14 @@ async def test_image_proxy_does_not_follow_redirects(api, fake_upstream):
 
 async def test_image_proxy_rejects_non_image_content(api, fake_upstream):
     fake_upstream.image_content_type = "text/html"
-    response = await api.client.get("/api/image", params={"url": GOOD})
+    response = await api.client.get("/api/image", params={"url": GOOD, "stream": "1"})
     assert response.status_code == 502
     assert response.json()["code"] == "upstream_error"
 
 
 async def test_image_proxy_upstream_error(api, fake_upstream):
     fake_upstream.image_status = 500
-    response = await api.client.get("/api/image", params={"url": GOOD})
+    response = await api.client.get("/api/image", params={"url": GOOD, "stream": "1"})
     assert response.status_code == 502
     assert response.json()["code"] == "upstream_error"
 
