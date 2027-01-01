@@ -919,7 +919,8 @@ async function downloadChecks(cdp) {
     const deadline = Date.now() + 25000;
     while (Date.now() < deadline) {
       state = await evaluate(cdp, pageMetrics);
-      if (state.cards > 0) break;
+      // 必须等到真的切到森空岛（eyebrow 显示其首款游戏）且卡片已渲染，避免点到旧源卡片
+      if (state.cards > 0 && String(state.eyebrow || '').includes('明日方舟')) break;
       await sleep(400);
     }
     before = new Set(fs.readdirSync(dir));
