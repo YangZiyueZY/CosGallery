@@ -55,6 +55,7 @@ import {
 import { X_GAMES, X_QUERY_POOLS, acceptsTweet, buildXSearchQuery, decodeHtmlEntities } from "./x";
 
 const SPI_URL = "https://api.bilibili.com/x/frontend/finger/spi";
+const HOME_URL = "https://www.bilibili.com/";
 const SEARCH_URL = "https://api.bilibili.com/x/web-interface/search/type";
 const ARTICLE_PAGE_BASE = "https://www.bilibili.com/read/cv";
 const OPUS_DETAIL_URL = "https://api.bilibili.com/x/polymer/web-dynamic/v1/opus/detail";
@@ -88,12 +89,15 @@ const DESKTOP_UA =
 const SEARCH_HEADERS: Record<string, string> = {
   "User-Agent": DESKTOP_UA,
   Accept: "application/json",
+  "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+  Origin: "https://search.bilibili.com",
   Referer: "https://search.bilibili.com/"
 };
 
 const PAGE_HEADERS: Record<string, string> = {
   "User-Agent": DESKTOP_UA,
   Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+  "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
   Referer: "https://search.bilibili.com/"
 };
 
@@ -394,7 +398,7 @@ export class BilibiliProvider implements Provider {
       if (cached) return cached;
     }
     const minted = await this.mintGuest(context);
-    await this.store?.set(BILIBILI_GUEST_CACHE_KEY, minted, BILIBILI_GUEST_TTL_SECONDS);
+    if (minted) await this.store?.set(BILIBILI_GUEST_CACHE_KEY, minted, BILIBILI_GUEST_TTL_SECONDS);
     return minted;
   }
 
@@ -417,30 +421,97 @@ export class BilibiliProvider implements Provider {
     }
   }
 
-  /** 取匿名游客凭证：finger/spi -> buvid3=<b_3>; buvid4=<b_4>。 */
+  /**
+   * 取匿名游客凭证：finger/spi -> buvid3=<b_3>; buvid4=<b_4>。
+   * Cloudflare 出口访问 finger/spi 可能被 B 站返回 412；此时改抓 www.bilibili.com 首页的
+   * Set-Cookie（buvid3）兜底，仍拿不到则返回空串让搜索先尝试无 Cookie（部分场景可用）。
+   */
   private async mintGuest(context: ProviderContext): Promise<string> {
-    let response: Response;
     try {
-      response = await context.fetch(SPI_URL, {
+      const response = await context.fetch(SPI_URL, {
         headers: SEARCH_HEADERS,
         signal: timeoutSignal(context.timeoutMs)
       });
-    } catch (cause) {
-      throw new UpstreamError("Bilibili 游客凭证获取失败，请稍后重试", this.id, cause);
+      const parsed = await readJsonSafe(response);
+      const payload = isRecord(parsed) ? parsed : null;
+      if (response.ok && payload) {
+        const data = isRecord(payload.data) ? payload.data : null;
+        const b3 = asString(data?.b_3).trim();
+        const b4 = asString(data?.b_4).trim();
+        if (codeOf(payload) === 0 && b3) {
+          return b4 ? `buvid3=${b3}; buvid4=${b4}` : `buvid3=${b3}`;
+        }
+        // code=0 但缺少 b_3：上游响应异常，直接失败（测试与契约口径）
+        if (codeOf(payload) === 0) {
+          throw new UpstreamError("Bilibili 游客凭证解析失败", this.id);
+        }
+      }
+    } catch (error) {
+      if (error instanceof UpstreamError) throw error;
+      // 网络异常：继续走首页 Set-Cookie 兜底
     }
-    const parsed = await readJsonSafe(response);
-    const payload = isRecord(parsed) ? parsed : null;
-    if (!response.ok) {
-      throw new UpstreamError(`Bilibili 游客凭证获取失败（HTTP ${response.status}）`, this.id);
+    return this.mintGuestFromHome(context);
+  }
+
+  /** 首页 Set-Cookie 兜底（buvid3；只允许跳 https://www.bilibili.com / https://bilibili.com）。 */
+  private async mintGuestFromHome(context: ProviderContext): Promise<string> {
+    let current = HOME_URL;
+    for (let hop = 0; hop < 3; hop += 1) {
+      let response: Response;
+      try {
+        response = await context.fetch(current, {
+          headers: PAGE_HEADERS,
+          signal: timeoutSignal(context.timeoutMs),
+          redirect: "manual"
+        });
+      } catch {
+        return "";
+      }
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get("location") ?? "";
+        try {
+          await response.body?.cancel();
+        } catch {
+          // 忽略取消异常
+        }
+        if (!location) return "";
+        let next: URL;
+        try {
+          next = new URL(location, current);
+        } catch {
+          return "";
+        }
+        if (next.protocol !== "https:" || !/^(?:www\.)?bilibili\.com$/i.test(next.hostname)) {
+          return "";
+        }
+        current = next.toString();
+        continue;
+      }
+      if (!response.ok) {
+        try {
+          await response.body?.cancel();
+        } catch {
+          // 忽略取消异常
+        }
+        return "";
+      }
+      const header = response.headers as Headers & { getSetCookie?: () => string[] };
+      const cookies =
+        typeof header.getSetCookie === "function"
+          ? header.getSetCookie()
+          : [response.headers.get("set-cookie") ?? ""];
+      try {
+        await response.body?.cancel();
+      } catch {
+        // 忽略取消异常
+      }
+      for (const cookie of cookies) {
+        const matched = /(?:^|[\s,])buvid3=([^;\s,]+)/i.exec(cookie);
+        if (matched?.[1]) return `buvid3=${matched[1]}`;
+      }
+      return "";
     }
-    if (!payload) throw new UpstreamError("Bilibili 游客凭证返回非 JSON", this.id);
-    const data = isRecord(payload.data) ? payload.data : null;
-    const b3 = asString(data?.b_3).trim();
-    const b4 = asString(data?.b_4).trim();
-    if (codeOf(payload) !== 0 || !b3) {
-      throw new UpstreamError("Bilibili 游客凭证解析失败", this.id);
-    }
-    return b4 ? `buvid3=${b3}; buvid4=${b4}` : `buvid3=${b3}`;
+    return "";
   }
 
   /**
@@ -452,10 +523,12 @@ export class BilibiliProvider implements Provider {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const cookie = await this.guestCookie(context, refreshed);
       const nut = Math.trunc((context.now ? context.now() : Date.now()) / 1000);
+      const headers: Record<string, string> = { ...SEARCH_HEADERS };
+      if (cookie) headers.Cookie = `${cookie}; b_nut=${nut}`;
       let response: Response;
       try {
         response = await context.fetch(url, {
-          headers: { ...SEARCH_HEADERS, Cookie: `${cookie}; b_nut=${nut}` },
+          headers,
           signal: timeoutSignal(context.timeoutMs)
         });
       } catch (cause) {

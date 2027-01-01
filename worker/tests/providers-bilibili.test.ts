@@ -226,6 +226,8 @@ interface Fixture {
   opus?: (id: string) => Response;
   /** 覆盖 article/viewinfo 响应。 */
   viewinfo?: (id: string) => Response;
+  /** 覆盖 www.bilibili.com 首页（Set-Cookie buvid3 兜底）。 */
+  home?: () => Response;
   /** 覆盖 search 响应。 */
   search?: (url: URL, seq: number) => Response | undefined;
   /** 覆盖 finger/spi 响应。 */
@@ -248,6 +250,10 @@ function fixtureContext(options: Fixture = {}) {
       const custom = options.search?.(url, searchSeq);
       if (custom) return custom;
       return jsonResponse(searchBody(options.results ?? [], options.extra ?? {}));
+    }
+    if (url.hostname === "www.bilibili.com" && url.pathname === "/") {
+      if (options.home) return options.home();
+      throw new Error("未预期的首页请求：" + url.toString());
     }
     if (url.hostname === "www.bilibili.com" && url.pathname.startsWith("/read/cv")) {
       const index = cvIndexFromPath(url.pathname);
@@ -457,6 +463,32 @@ describe("Bilibili 游客凭证与搜索请求", () => {
       .catch((err: unknown) => err);
     expect(error).toBeInstanceOf(UpstreamError);
     expect(searchCalls(calls)).toHaveLength(1);
+  });
+
+  it("finger/spi HTTP 412 时用首页 Set-Cookie 的 buvid3 兜底并继续搜索", async () => {
+    const { calls, ctx } = fixtureContext({
+      results: [article(0)],
+      spi: () => new Response("precondition failed", { status: 412 }),
+      home: () =>
+        new Response("<html></html>", {
+          status: 200,
+          headers: { "set-cookie": "buvid3=HOME-B3; Path=/; Domain=.bilibili.com, b_nut=123; Path=/" }
+        })
+    });
+    const page = await newProvider().fetchFeed(ctx, query(game("原神")));
+    expect(page.posts).toHaveLength(1);
+    expect(searchCalls(calls)[0]!.headers["cookie"]).toContain("buvid3=HOME-B3");
+  });
+
+  it("finger/spi 与首页都失败时仍尝试无 Cookie 搜索", async () => {
+    const { calls, ctx } = fixtureContext({
+      results: [article(0)],
+      spi: () => new Response("precondition failed", { status: 412 }),
+      home: () => new Response("precondition failed", { status: 412 })
+    });
+    const page = await newProvider().fetchFeed(ctx, query(game("原神")));
+    expect(page.posts).toHaveLength(1);
+    expect(searchCalls(calls)[0]!.headers["cookie"]).toBeUndefined();
   });
 
   it("finger/spi 缺 b_3 时抛 UpstreamError（不发搜索请求）", async () => {
