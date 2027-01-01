@@ -12,6 +12,7 @@ from conftest import (
     MIYOUSHE_VIDEO_POST_ID,
     MIYOUSHE_VOD_URLS,
     VOD_PLAY_URL,
+    WEIBO_PHOTO_IDS,
     X_PHOTO_TWEET_ID,
     kuro_video_detail_payload,
     kuro_video_list_payload,
@@ -225,6 +226,13 @@ async def test_feed_kuro_video_post_contract(api):
             [],
             "Genshin cosplay 原神コス 0 &amp; more\n第二行不参与标题",
         ),
+        (
+            "weibo",
+            "原神",
+            "hot",
+            ["原神"],
+            "#原神[超话]# 原神 cosplay 原神コス 0\n第二行不参与标题",
+        ),
     ],
 )
 async def test_feed_posts_tags_and_text(api, provider, game, source, tags, text):
@@ -247,6 +255,7 @@ async def test_feed_posts_tags_and_text(api, provider, game, source, tags, text)
         ("kuro", "1570000000000000000", ["Cosplay", "清宵"]),
         ("hoyolab", HOYOLAB_POST_ID, ["Cosplay"]),
         ("x", X_PHOTO_TWEET_ID, []),
+        ("weibo", WEIBO_PHOTO_IDS[0], ["原神"]),
     ],
 )
 async def test_post_detail_tags(api, provider, post_id, tags):
@@ -303,7 +312,7 @@ async def test_feed_miyoushe_video_post_contract(api):
     assert detail_body["tags"] == ["cos正片", "令人心动的COS"]
 
 
-@pytest.mark.parametrize("provider", ["skland", "kuro", "x"])
+@pytest.mark.parametrize("provider", ["skland", "kuro", "weibo", "x"])
 async def test_feed_search_keyword_required_all_sources(api, provider):
     missing = await api.client.get(
         "/api/feed", params={"provider": provider, "source": "search"}

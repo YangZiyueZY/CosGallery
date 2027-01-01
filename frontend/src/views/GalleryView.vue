@@ -269,7 +269,7 @@ onBeforeUnmount(() => {
         </p>
         <h1 class="page-head__title">画廊</h1>
         <p class="page-head__sub">
-          米游社 / 森空岛 / 库街区 / QQ 频道 / HoYoLAB · 每日 cos 写真选辑
+          米游社 / 森空岛 / 库街区 / QQ 频道 / 微博 / HoYoLAB · 每日 cos 写真选辑
         </p>
       </div>
       <div class="page-head__aside">

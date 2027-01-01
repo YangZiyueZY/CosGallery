@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { apiUrl, fetchPost, imageUrl } from '@/api'
-import { thumbUrl } from '@/api/client'
+import { apiUrl, fetchPost } from '@/api'
+import { imageUrlFor, thumbUrlFor } from '@/api/client'
 import type { PostDetailResponse } from '@/api'
 import type { ViewerItem } from '@/stores/viewer'
 import { useFavoritesStore } from '@/stores/favorites'
@@ -9,7 +9,6 @@ import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
 import { useViewerStore } from '@/stores/viewer'
 import { downloadImage } from '@/lib/download'
-import { imageModeFor } from '@/lib/thumb'
 import { safeHttpUrl } from '@/lib/url'
 import { useDialogA11y } from '@/lib/dialog'
 
@@ -27,6 +26,9 @@ const videoLoading = ref(false)
 const videoFailed = ref(false)
 const videoEl = ref<HTMLVideoElement | null>(null)
 let videoController: AbortController | null = null
+
+/** 视频直链必须经本站 /api/video 中转的 provider（上游要求 Referer / 拒绝跨源直连） */
+const VIDEO_RELAY_PROVIDERS: ReadonlySet<string> = new Set(['qq', 'weibo'])
 
 /** 只有转码出 HLS 的视频帖会给 m3u8（约两成），Chrome 需要 hls.js 才能播 */
 const isHls = computed(() => /\.m3u8(?:$|\?)/i.test(videoSrc.value))
@@ -441,7 +443,7 @@ onBeforeUnmount(() => {
 
 const item = computed(() => viewer.current)
 const imgSrc = computed(() =>
-  item.value ? imageUrl(item.value.url, imageModeFor(item.value.provider, settings.imageMode)) : ''
+  item.value ? imageUrlFor(item.value.url, item.value.provider, settings.imageMode) : ''
 )
 const faved = computed(() => (item.value ? favorites.has(item.value.url) : false))
 /** 视频帖的封面帧：feed 里 video_id 非空（老接口没有该字段 → 一律按图片处理） */
@@ -513,8 +515,11 @@ async function loadVideo(target: ViewerItem): Promise<void> {
     if (controller.signal.aborted) return
     const url = pickVideoUrl(detail)
     if (url) {
-      // QQ 视频 CDN 对第三方 Referer/跨源直连返回 404，走本站 /api/video 去 Referer + Range 流式中转
-      videoSrc.value = target.provider === 'qq' ? apiUrl('/api/video', { url }) : url
+      // QQ 视频 CDN 对第三方 Referer/跨源直连返回 404；微博 f.video.weibocdn.com 必须带
+      // Referer: https://weibo.com/ 且无 ACAO。两者都走本站 /api/video 去 Referer + Range 流式中转。
+      videoSrc.value = VIDEO_RELAY_PROVIDERS.has(target.provider)
+        ? apiUrl('/api/video', { url })
+        : url
     }
     else videoFailed.value = true
   } catch (cause) {
@@ -610,7 +615,7 @@ const filmstrip = computed<FilmFrame[]>(() => {
   return chosen.slice(0, 48).map(({ entry, index }) => ({
     key: entry.url + '#' + index,
     index,
-    src: thumbUrl(entry.url, imageModeFor(entry.provider, settings.imageMode), 160),
+    src: thumbUrlFor(entry.url, entry.provider, settings.imageMode, 160),
     active: index === viewer.index
   }))
 })

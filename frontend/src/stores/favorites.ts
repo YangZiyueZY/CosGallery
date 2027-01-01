@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import { thumbStreamUrl, thumbUrl } from '@/api/client'
-import { imageModeFor } from '@/lib/thumb'
+import { thumbStreamUrl, thumbUrl, thumbUrlFor } from '@/api/client'
+import { imageModeFor, providerNeedsStream } from '@/lib/thumb'
 import { safeHttpUrl } from '@/lib/url'
 import {
   clearFavorites,
@@ -103,7 +103,8 @@ export const useFavoritesStore = defineStore('favorites', () => {
   }
 
   function displayUrl(url: string, provider: string, mode: 'direct' | 'proxy'): string {
-    return objectUrls.value[url] || thumbUrl(url, imageModeFor(provider, mode))
+    // weibo 图床有防盗链（无 Referer 403、无 ACAO）→ thumbUrlFor 内部强制 /api/image?stream=1
+    return objectUrls.value[url] || thumbUrlFor(url, provider, mode)
   }
 
   async function refreshStats(): Promise<void> {
@@ -188,9 +189,11 @@ export const useFavoritesStore = defineStore('favorites', () => {
   }
 
   async function cacheImage(url: string, provider: string): Promise<boolean> {
-    const relayOnly = provider === 'skland' || provider === 'hoyolab'
+    const relayOnly =
+      provider === 'skland' || provider === 'hoyolab' || providerNeedsStream(provider)
     try {
       // skland / hoyolab 的 CDN 无 CORS，需 Worker 返回字节流（stream=1）；
+      // weibo 图床更严格：无 Referer 直接 403 且无 ACAO，连显示都必须 stream=1。
       // 普通显示走 /api/image 默认 302 即可，但 fetch 读 blob 必须强制流式。
       const target = relayOnly
         ? thumbStreamUrl(url)

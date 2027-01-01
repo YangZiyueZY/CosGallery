@@ -1089,6 +1089,226 @@ def x_tweets_by_id() -> dict[str, dict[str, Any]]:
     return {tweet["id"]: x_tweet_page(tweet) for tweet in x_search_tweets()}
 
 
+#: 微博假数据主机（PC Ajax 接口在 weibo.com，游客 Cookie 在 visitor.passport.weibo.cn）
+WEIBO_HOST = "weibo.com"
+WEIBO_VISITOR_HOST = "visitor.passport.weibo.cn"
+WEIBO_GUEST_SUB = "_2AkMfakeGUESTSUB"
+WEIBO_GUEST_SUBP = "0033WrSXqPxfM72fakeSUBP"
+WEIBO_GUEST_COOKIE = f"SUB={WEIBO_GUEST_SUB}; SUBP={WEIBO_GUEST_SUBP}"
+#: genvisitor2 的真实响应形状（JSONP 文本）
+WEIBO_VISITOR_BODY = (
+    "window.visitor_gray_callback && visitor_gray_callback("
+    '{"retcode":20000000,"msg":"succ","data":'
+    '{"sub":"' + WEIBO_GUEST_SUB + '","subp":"' + WEIBO_GUEST_SUBP + '",'
+    '"next":"cross_domain","tid":"01AeGhFake","new_tid":true}});')
+
+#: 默认页里的微博帖子（16 位纯数字 idstr）
+WEIBO_PHOTO_IDS = [f"53824890667036{i:02d}" for i in range(10)]
+WEIBO_VIDEO_POST_ID = "5382464629637618"
+WEIBO_AD_POST_ID = "5382489066703700"
+WEIBO_PLAIN_POST_ID = "5382489066703701"
+WEIBO_NO_COS_POST_ID = "5382489066703702"
+WEIBO_WUWA_POST_ID = "5382489066703703"
+WEIBO_RETWEET_POST_ID = "5382489066703704"
+WEIBO_OTHER_GAME_POST_ID = "5382489066703705"
+WEIBO_TAG_COS_POST_ID = "5382489066703706"
+WEIBO_MISSING_POST_ID = "5382489066703999"
+WEIBO_VIDEO_COVER = "https://wx3.sinaimg.cn/orj480/wb-video-cover.jpg"
+
+
+def weibo_pic_info(
+    pid: str, *, wx: int = 1, width: int = 1080, height: int = 1920
+) -> dict[str, Any]:
+    """pic_infos[pid]：与线上 PC 接口一致（largest 是原图，其余是各档规格）。"""
+
+    base = f"https://wx{wx}.sinaimg.cn"
+    return {
+        "thumbnail": {"url": f"{base}/wap180/{pid}.jpg", "width": 146, "height": 180},
+        "bmiddle": {"url": f"{base}/wap360/{pid}.jpg", "width": 360, "height": 640},
+        "large": {"url": f"{base}/orj960/{pid}.jpg", "width": width, "height": height},
+        "original": {"url": f"{base}/orj1080/{pid}.jpg", "width": width, "height": height},
+        "largest": {"url": f"{base}/large/{pid}.jpg", "width": width, "height": height},
+        "mw2000": {"url": f"{base}/mw2000/{pid}.jpg", "width": width, "height": height},
+    }
+
+
+def weibo_pics(pids: list[str], **kwargs: Any) -> dict[str, dict[str, Any]]:
+    return {pid: weibo_pic_info(pid, **kwargs) for pid in pids}
+
+
+def weibo_video_page(
+    *,
+    page_pic: Any = WEIBO_VIDEO_COVER,
+    object_id: str = "1034:5382464328106018",
+    duration: int = 21,
+) -> dict[str, Any]:
+    """page_info：video 帖（media_info 直链实测是 http://，provider 必须换成 https://）。"""
+
+    stream = "http://f.video.weibocdn.com/o0/wb-video.mp4?label=mp4_720p"
+    return {
+        "object_type": "video",
+        "type": 11,
+        "object_id": object_id,
+        "page_pic": page_pic,
+        "media_info": {
+            "stream_url": stream,
+            "stream_url_hd": stream,
+            "mp4_hd_url": stream,
+            "mp4_sd_url": "http://f.video.weibocdn.com/o0/wb-video-sd.mp4?label=mp4_sd",
+            "duration": duration,
+            "media_id": "5382464328106018",
+        },
+    }
+
+
+def weibo_status(
+    *,
+    status_id: str,
+    text_raw: str,
+    screen_name: str = "coser",
+    uid: str = "9000000001",
+    mblogid: str | None = None,
+    pic_ids: list[str] | None = None,
+    pic_infos: dict[str, dict[str, Any]] | None = None,
+    page_info: dict[str, Any] | None = None,
+    retweeted: dict[str, Any] | None = None,
+    topic_struct: list[dict[str, Any]] | None = None,
+    is_ad: Any = False,
+    created_at: str = "Fri Jan 01 10:00:58 +0800 2027",
+    text: str = "",
+    attitudes: int = 12,
+    comments: int = 3,
+) -> dict[str, Any]:
+    """一条微博 status（字段与线上 PC /ajax/statuses/* 一致）。"""
+
+    status: dict[str, Any] = {
+        "id": int(status_id),
+        "idstr": status_id,
+        "mid": status_id,
+        "mblogid": mblogid if mblogid is not None else f"wb{status_id[-7:]}",
+        "created_at": created_at,
+        "text_raw": text_raw,
+        "text": text,
+        "user": {"id": int(uid), "idstr": uid, "screen_name": screen_name},
+        "pic_ids": list(pic_ids or []),
+        "pic_infos": dict(pic_infos or {}),
+        "topic_struct": list(topic_struct or []),
+        "isAd": is_ad,
+        "attitudes_count": attitudes,
+        "comments_count": comments,
+    }
+    if page_info is not None:
+        status["page_info"] = page_info
+    if retweeted is not None:
+        status["retweeted_status"] = retweeted
+    return status
+
+
+def weibo_search_payload(
+    statuses: list[dict[str, Any]] | None = None, *, total: int | None = None
+) -> dict[str, Any]:
+    items = list(statuses or [])
+    return {"ok": 1, "statuses": items, "total_number": total if total is not None else len(items)}
+
+
+def weibo_default_statuses() -> list[dict[str, Any]]:
+    """默认搜索页：10 条原神 cos 图帖 + 视频 / 转发帖 + 各种应被跳过或归到别区的帖子。"""
+
+    statuses: list[dict[str, Any]] = []
+    for i in range(10):
+        pids = [f"wbpic{i}a", f"wbpic{i}b"]
+        if i == 0:
+            # 3 图，且 pic_infos 的 dict 顺序与 pic_ids 相反：必须按 pic_ids 顺序取图
+            pids = ["wbpic0a", "wbpic0b", "wbpic0c"]
+            infos = {pid: weibo_pic_info(pid) for pid in reversed(pids)}
+        else:
+            infos = weibo_pics(pids)
+        statuses.append(
+            weibo_status(
+                status_id=WEIBO_PHOTO_IDS[i],
+                text_raw=f"#原神[超话]# 原神 cosplay 原神コス {i}\n第二行不参与标题",
+                screen_name=f"coser{i}",
+                pic_ids=pids,
+                pic_infos=infos,
+                topic_struct=[{"topic_title": "原神"}],
+                attitudes=100 + i,
+                comments=1 + i,
+            )
+        )
+    statuses.extend(
+        [
+            weibo_status(
+                status_id=WEIBO_VIDEO_POST_ID,
+                text_raw="原神 cosplay 動画 #原神",
+                screen_name="videocoser",
+                page_info=weibo_video_page(),
+                topic_struct=[{"topic_title": "原神"}],
+            ),
+            weibo_status(
+                status_id=WEIBO_RETWEET_POST_ID,
+                text_raw="转发微博",
+                screen_name="reposter",
+                retweeted=weibo_status(
+                    status_id="5382489066703800",
+                    text_raw="原神 cosplay 原帖 #原神#",
+                    screen_name="original",
+                    pic_ids=["wbrt0"],
+                    pic_infos=weibo_pics(["wbrt0"]),
+                ),
+            ),
+            weibo_status(
+                status_id=WEIBO_AD_POST_ID,
+                text_raw="原神 cosplay 广告",
+                is_ad=True,
+                pic_ids=["wbad"],
+                pic_infos=weibo_pics(["wbad"]),
+            ),
+            weibo_status(
+                status_id=WEIBO_PLAIN_POST_ID,
+                text_raw="原神 cosplay 没有配图",
+            ),
+            weibo_status(
+                status_id=WEIBO_NO_COS_POST_ID,
+                text_raw="今日はいい天気ですね",
+                pic_ids=["wbnocos"],
+                pic_infos=weibo_pics(["wbnocos"]),
+            ),
+            weibo_status(
+                status_id=WEIBO_WUWA_POST_ID,
+                text_raw="鳴潮 cosplayer コスプレ",
+                pic_ids=["wbwuwa"],
+                pic_infos=weibo_pics(["wbwuwa"]),
+            ),
+            weibo_status(
+                status_id=WEIBO_OTHER_GAME_POST_ID,
+                text_raw="碧蓝航线 cosplay 企业",
+                pic_ids=["wbother"],
+                pic_infos=weibo_pics(["wbother"]),
+            ),
+            weibo_status(
+                status_id=WEIBO_TAG_COS_POST_ID,
+                text_raw="#cos #コスプレ 今日のコーデ",
+                pic_ids=["wbtagcos"],
+                pic_infos=weibo_pics(["wbtagcos"]),
+            ),
+            dict(statuses[0]),  # 同一次响应里的重复 id
+        ]
+    )
+    return statuses
+
+
+def weibo_statuses_by_id() -> dict[str, dict[str, Any]]:
+    """详情（/ajax/statuses/show）可取的帖子：外层帖 + 转发内层帖。"""
+
+    by_id: dict[str, dict[str, Any]] = {}
+    for status in weibo_default_statuses():
+        by_id[status["idstr"]] = status
+        inner = status.get("retweeted_status")
+        if isinstance(inner, dict):
+            by_id.setdefault(inner["idstr"], inner)
+    return by_id
+
+
 @dataclass
 class FakeUpstream:
     """可编程的假上游：五个 provider + 图片 CDN。"""
@@ -1142,6 +1362,20 @@ class FakeUpstream:
     x_cursor: str | None = None
     x_status: int = 200
     x_bad_json: bool = False
+    #: 微博（weibo provider）：默认搜索页 / 按「q|page」定制的页 / 详情 / 游客 Cookie / 错误注入
+    weibo_search: dict[str, Any] = field(
+        default_factory=lambda: weibo_search_payload(weibo_default_statuses())
+    )
+    weibo_search_pages: dict[str, dict[str, Any]] = field(default_factory=dict)
+    weibo_statuses: dict[str, dict[str, Any]] = field(default_factory=weibo_statuses_by_id)
+    weibo_status: int = 200
+    weibo_bad_json: bool = False
+    #: 所有微博接口都返回 ok=-100（游客 Cookie 永远失效）
+    weibo_expired: bool = False
+    #: 只有第一次调用返回 ok=-100（验证重铸 Cookie 后重试一次）
+    weibo_expired_once: bool = False
+    weibo_visitor_status: int = 200
+    weibo_visitor_body: str | None = None
     #: 图片 CDN
     image_bytes: bytes = IMAGE_BYTES
     image_status: int = 200
@@ -1162,8 +1396,11 @@ class FakeUpstream:
     vod_requests: list[httpx.Request] = field(default_factory=list)
     vod_signatures: list[bool] = field(default_factory=list)
     x_requests: list[httpx.Request] = field(default_factory=list)
+    weibo_requests: list[httpx.Request] = field(default_factory=list)
+    weibo_visitor_requests: list[httpx.Request] = field(default_factory=list)
     _skland_denied: bool = False
     _kuro_denied: bool = False
+    _weibo_denied: bool = False
 
     @property
     def vod_signature_ok(self) -> bool | None:
@@ -1188,6 +1425,10 @@ class FakeUpstream:
             return await self._hoyolab(request)
         if host == X_PROXY_HOST:
             return await self._x(request)
+        if host == WEIBO_HOST:
+            return await self._weibo(request)
+        if host == WEIBO_VISITOR_HOST:
+            return await self._weibo_visitor(request)
         if host == VOD_HOST:
             return await self._vod(request)
         return await self._image(request)
@@ -1342,6 +1583,45 @@ class FakeUpstream:
                 return httpx.Response(404, text="not found")
             return httpx.Response(200, json=page)
         return httpx.Response(404, text="not found")
+
+    async def _weibo(self, request: httpx.Request) -> httpx.Response:
+        self.weibo_requests.append(request)
+        if self.feed_delay:
+            await asyncio.sleep(self.feed_delay)
+        if self.weibo_status != 200:
+            return httpx.Response(self.weibo_status, text="weibo failure")
+        if self.weibo_bad_json:
+            return httpx.Response(200, text="<html>not json</html>")
+        if self.weibo_expired or (self.weibo_expired_once and not self._weibo_denied):
+            self._weibo_denied = True
+            return httpx.Response(
+                200, json={"ok": -100, "url": "https://weibo.com/login.php?url=x"}
+            )
+        path = request.url.path
+        if path == "/ajax/statuses/search":
+            params = request.url.params
+            key = f"{params.get('q', '')}|{params.get('page', '1')}"
+            return httpx.Response(200, json=self.weibo_search_pages.get(key, self.weibo_search))
+        if path == "/ajax/statuses/show":
+            status = self.weibo_statuses.get(request.url.params.get("id", ""))
+            if status is None:
+                return httpx.Response(
+                    200, json={"ok": 0, "message": "该微博不存在", "error_code": 20101}
+                )
+            return httpx.Response(200, json={"ok": 1, **status})
+        return httpx.Response(404, text="not found")
+
+    async def _weibo_visitor(self, request: httpx.Request) -> httpx.Response:
+        """genvisitor2：铸造匿名游客 SUB/SUBP（响应是 JSONP 文本）。"""
+
+        self.weibo_visitor_requests.append(request)
+        if self.weibo_visitor_status != 200:
+            return httpx.Response(self.weibo_visitor_status, text="visitor failure")
+        return httpx.Response(
+            200,
+            text=self.weibo_visitor_body or WEIBO_VISITOR_BODY,
+            headers={"content-type": "text/javascript; charset=utf-8"},
+        )
 
     async def _vod(self, request: httpx.Request) -> httpx.Response:
         self.vod_requests.append(request)

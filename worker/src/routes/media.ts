@@ -30,6 +30,17 @@ const IMAGE_HEADERS: Record<string, string> = {
   Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
 };
 
+/** 微博图床/视频 CDN 的防盗链 Referer（Chrome UA + 无 Referer 会 403）。 */
+const WEIBO_REFERER = "https://weibo.com/";
+
+/** 图片上游请求头：weibo 分组必须带 Referer（每一跳都保持）。 */
+function imageUpstreamHeaders(providerId: string | undefined, start: ValidatedImage): Record<string, string> {
+  if (providerId === "weibo" || start.provider === "weibo") {
+    return { ...IMAGE_HEADERS, Referer: WEIBO_REFERER };
+  }
+  return IMAGE_HEADERS;
+}
+
 async function cancelBody(response: Response | null | undefined): Promise<void> {
   try {
     await response?.body?.cancel().catch(() => undefined);
@@ -55,7 +66,7 @@ export async function fetchUpstreamImage(
   let response: Response;
   try {
     response = await services.fetcher(start.url.toString(), {
-      headers: IMAGE_HEADERS,
+      headers: imageUpstreamHeaders(providerId, start),
       redirect: "manual",
       signal: timeoutSignal(services.timeoutMs)
     });
@@ -148,7 +159,17 @@ function downloadFilename(url: URL): string {
 }
 
 
-const VIDEO_HOSTS = new Set(["qchannelvideo.photo.qq.com"]);
+const VIDEO_HOSTS = new Set(["qchannelvideo.photo.qq.com", "f.video.weibocdn.com"]);
+
+/** 需要带 Referer: https://weibo.com/ 的视频主机（微博视频 CDN 无 Referer 返回 403）。 */
+const WEIBO_VIDEO_HOSTS = new Set(["f.video.weibocdn.com"]);
+
+/** 视频上游请求头：按当前跳的主机判定（微博视频加 Referer，其它保持）。 */
+function videoUpstreamHeaders(url: URL, base: Record<string, string>): Record<string, string> {
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (WEIBO_VIDEO_HOSTS.has(host)) return { ...base, Referer: WEIBO_REFERER };
+  return base;
+}
 
 function validateVideoUrl(raw: string | undefined): URL {
   const text = (raw ?? "").trim();
@@ -186,19 +207,19 @@ async function fetchUpstreamVideo(
   services: Services,
   rangeHeader: string | undefined
 ): Promise<{ response: Response; contentType: string }> {
-  const headers: Record<string, string> = {
+  const baseHeaders: Record<string, string> = {
     "User-Agent": IMAGE_HEADERS["User-Agent"] ?? "Mozilla/5.0",
     Accept: "*/*",
     "Accept-Encoding": "identity"
   };
   if (rangeHeader && /^bytes=\d+-\d*$/.test(rangeHeader.trim()) && rangeHeader.trim().length <= 64) {
-    headers.Range = rangeHeader.trim();
+    baseHeaders.Range = rangeHeader.trim();
   }
   let current = startUrl;
   for (let hop = 0; ; hop += 1) {
     try {
       const response = await services.fetcher(current.toString(), {
-        headers,
+        headers: videoUpstreamHeaders(current, baseHeaders),
         redirect: "manual",
         signal: timeoutSignal(services.timeoutMs)
       });
@@ -237,8 +258,11 @@ export function registerMediaRoutes(app: Hono<AppEnv>): void {
       providerParam !== undefined && providerParam.trim() !== "" ? parseProviderId(providerParam) : undefined;
     const stream = parseStreamFlag(c.req.query("stream"));
     const validated = validateImageUrl(c.req.query("url"), providerId);
+    // 微博图床（*.sinaimg.cn）在浏览器直连/302 跳转下会 403，强制走流式透传
+    // （不传 provider 参数时靠 URL 命中 *.sinaimg.cn → validated.provider === 'weibo'）。
+    const forceStream = validated.provider === "weibo" || providerId === "weibo";
 
-    if (!stream) {
+    if (!stream && !forceStream) {
       // 默认 302：浏览器按自身策略直连源站 CDN（Referrer-Policy 在重定向响应上显式置为 no-referrer，
       // 避免 QQ 图床等带防盗链的 CDN 因 Referer 拒绝；<img> 也带 referrerpolicy="no-referrer"）。
       const headers = new Headers({

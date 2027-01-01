@@ -47,8 +47,9 @@
 
 ### 浏览
 
-- **五源**：米游社（原神 / 崩坏3 / 星穹铁道 / 大别野 / 绝区零）、森空岛（明日方舟 / 终末地）、库街区（鸣潮）、HoYoLAB（原神 / 绝区零 / 星穹铁道）、X（原神 / 绝区零 / 星穹铁道 / 鸣潮 / 终末地 / 白银之城 / 异环 / 蔚蓝档案 / 明日方舟 / Cosplay 综合）。
-- **来源按游戏自适应**：热门 / 最新 / 日榜 / 周榜 / 月榜 / 精品 / 搜索 / Cos 话题 / Cos 搜索。每款游戏只显示它真正支持的来源，由 `/api/meta` 决定，前端不硬编码。**五家数据源都支持 `search` 关键词搜索。**
+- **多源**：米游社（原神 / 崩坏3 / 星穹铁道 / 大别野 / 绝区零）、森空岛（明日方舟 / 终末地）、库街区（鸣潮）、QQ 频道（原神 / 绝区零 / 蔚蓝档案 / 鸣潮）、**微博**（与 X 相同的 9 个游戏分区 + Cosplay 综合）、HoYoLAB（原神 / 绝区零 / 星穹铁道）、X（API 保留、网页前端暂时隐藏）。
+- **来源按游戏自适应**：热门 / 最新 / 日榜 / 周榜 / 月榜 / 搜索 / Cos 话题 / Cos 搜索。每款游戏只显示它真正支持的来源，由 `/api/meta` 决定，前端不硬编码。**除 QQ 频道外，其余数据源均支持 `search` 关键词搜索。**
+- **微博数据源**：走微博 PC Ajax 搜索（`weibo.com/ajax/statuses/search`）与详情（`/ajax/statuses/show`），使用公开匿名游客 Cookie（`genvisitor2` 铸造，不消耗个人账号）；搜索逻辑与 X 源一致（10 分区、固定查询词池 `hot/latest`、`search` 用关键词并自动补 `cosplay`/游戏名、hasCos + 游戏别名过滤）；识别并返回帖子 `#话题#` 标签（`topic_struct` + 正文正则）；图片/视频 CDN 有严格 Referer 防盗链，服务端强制流式中转。
 - **二步筛选（服务端）**：先按「数据源 + 游戏 + 来源」选分类，再添加自定义关键词（全部需出现，AND；可多个、可点标签）。关键词随 `GET /api/feed?keywords=` 传给后端，被拼进上游搜索关键词（如 `cosplay` + `kigurumi` → `cosplay kigurumi`），返回前再校验标题/正文/标签/作者；不预取全部分区，每页仍按原有分页拉取。
 - **米游社视频与标签**：米游社视频帖（`view_type=5`）用 `vod_list` 1080P mp4 播放；帖子标签（`topics`）随 feed/detail 返回。
 - **行优先网格**：相邻帖子左右并排；≥1200px 三列、≥640px 两列、手机上仍保持两列。
@@ -119,7 +120,7 @@ cosgallery/
 
 三端共用一份冻结契约：[docs/API-CONTRACT.md](docs/API-CONTRACT.md)。
 
-> **当前前端数据源显示说明**：页面暂时隐藏 X (Twitter) 源（在前端 store 层过滤 `id === 'x'`，后端与 Worker 的 X provider 代码完整保留；如需恢复展示，删除 `frontend/src/stores/gallery.ts` 中 `HIDDEN_PROVIDER_IDS` 的 `'x'` 并还原两处文案即可）。
+> **当前前端数据源显示说明**：API 固定返回 7 个 provider（miyoushe / skland / kuro / qq / weibo / hoyolab / x）；页面暂时隐藏 X (Twitter) 源（在前端 store 层过滤 `id === 'x'`），网页展示 6 个数据源。后端与 Worker 的 X provider 代码完整保留；如需恢复展示，删除 `frontend/src/stores/gallery.ts` 中 `HIDDEN_PROVIDER_IDS` 的 `'x'` 并还原两处文案即可。
 >
 > **界面主题**：前端采用「Cos 写真展廊」亮/暗双主题（白日写真奶油纸白 / 夜间展廊暗房墨 + 胭脂绯红），顶栏可一键切换。
 >

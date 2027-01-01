@@ -7,6 +7,7 @@ import { KuroProvider } from "./kuro";
 import { MiyousheProvider } from "./miyoushe";
 import { QqProvider } from "./qq";
 import { SklandProvider } from "./skland";
+import { WeiboProvider } from "./weibo";
 import { XProvider } from "./x";
 
 export const MAX_COUNT = 500;
@@ -29,6 +30,8 @@ export function createProviders(options: ProviderOptions = {}): Provider[] {
     new SklandProvider({ store: cache, seedToken: options.sklandToken ?? "" }),
     new KuroProvider({ store: cache }),
     new QqProvider(),
+    // 微博：复用共享字符串缓存存游客 SUB/SUBP（key 'weibo:guest'，TTL 6h）。
+    new WeiboProvider({ store: cache }),
     new HoyolabProvider(),
     new XProvider({ base: options.xProxyBase ?? "", mediaBase: options.xMediaBase ?? "" })
   ];

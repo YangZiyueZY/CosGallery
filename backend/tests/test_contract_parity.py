@@ -66,7 +66,7 @@ async def test_refresh_invalid_values_are_400(api, value):
 
 @pytest.mark.parametrize("post_id", ["abc", "１２３", "原神", "12a", " 12 "])
 async def test_numeric_post_ids_rejected(api, post_id):
-    for provider in ("miyoushe", "kuro", "hoyolab", "x"):
+    for provider in ("miyoushe", "kuro", "hoyolab", "weibo", "x"):
         resp = await api.client.get(f"/api/posts/{post_id}", params={"provider": provider})
         assert resp.status_code == 400, (provider, post_id)
     assert api.upstream.x_requests == [] or all(

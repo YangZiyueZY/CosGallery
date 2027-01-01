@@ -12,7 +12,9 @@ MAX_KEYWORD_LENGTH: Final[int] = 64
 MAX_SEARCH_KEYWORD_LENGTH: Final[int] = 100
 
 #: 帖子 ID 规则（契约 §4.4）：纯 ASCII 数字或森空岛安全字符
-NUMERIC_POST_ID_PROVIDERS: Final[frozenset[str]] = frozenset({"miyoushe", "kuro", "hoyolab", "x"})
+NUMERIC_POST_ID_PROVIDERS: Final[frozenset[str]] = frozenset(
+    {"miyoushe", "kuro", "hoyolab", "weibo", "x"}
+)
 
 #: 应用展示名（/api/meta 的 app 字段）
 APP_NAME: Final[str] = "Cos 画廊"
@@ -54,6 +56,19 @@ IMAGE_WHITELIST: Final[dict[str, tuple[frozenset[str], tuple[str, ...]]]] = {
     "qq": (
         frozenset({"channel.qpic.cn", "channelr.photo.store.qq.com"}),
         (".qpic.cn",),
+    ),
+    # 微博图片 CDN（wx1~wx4）：必须带 Referer: https://weibo.com/ 才 200 且不回 ACAO，
+    # 所以 /api/image 对 weibo 强制流式透传（不能 302 直连）
+    "weibo": (
+        frozenset(
+            {
+                "wx1.sinaimg.cn",
+                "wx2.sinaimg.cn",
+                "wx3.sinaimg.cn",
+                "wx4.sinaimg.cn",
+            }
+        ),
+        (".sinaimg.cn",),
     ),
     "hoyolab": (
         frozenset({"upload-os-bbs.hoyolab.com"}),

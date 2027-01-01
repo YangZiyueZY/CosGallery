@@ -11,7 +11,7 @@ import { resolveProvider, toUpstreamApiError } from "./shared";
 
 const SKLAND_POST_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const NUMERIC_POST_ID_PATTERN = /^[0-9]+$/;
-const NUMERIC_PROVIDERS = new Set(["miyoushe", "kuro", "hoyolab", "x"]);
+const NUMERIC_PROVIDERS = new Set(["miyoushe", "kuro", "hoyolab", "weibo", "x"]);
 
 export function registerPostRoutes(app: Hono<AppEnv>): void {
   app.get("/api/posts/:postId", async (c) => {

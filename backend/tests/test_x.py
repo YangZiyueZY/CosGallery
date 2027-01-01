@@ -920,6 +920,7 @@ async def test_api_meta_and_feed_for_x(api):
         "skland",
         "kuro",
         "qq",
+        "weibo",
         "hoyolab",
         "x",
     ]

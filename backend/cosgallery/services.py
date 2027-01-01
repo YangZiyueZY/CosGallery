@@ -8,7 +8,7 @@ import logging
 import time
 from collections.abc import AsyncIterator
 from typing import Any, Final
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
@@ -34,6 +34,28 @@ IMAGE_HEADERS: Final[dict[str, str]] = {
     "User-Agent": DEFAULT_USER_AGENT,
     "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
 }
+
+#: 微博图片 / 视频 CDN 的防盗链：必须带这个 Referer（无 Referer 或第三方 Referer 一律 403）
+WEIBO_REFERER: Final[str] = "https://weibo.com/"
+_SINAIMG_SUFFIX: Final[str] = ".sinaimg.cn"
+_WEIBO_VIDEO_HOST: Final[str] = "f.video.weibocdn.com"
+
+
+def _url_host(url: str) -> str:
+    try:
+        return (urlsplit(url).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return ""
+
+
+def _is_sinaimg_host(host: str) -> bool:
+    return host.endswith(_SINAIMG_SUFFIX) or host == _SINAIMG_SUFFIX.lstrip(".")
+
+
+def _needs_weibo_referer(provider: str | None, url: str) -> bool:
+    """weibo 分组的图片（或 host 命中 sinaimg）必须带 Referer 才能拉取。"""
+
+    return provider == "weibo" or _is_sinaimg_host(_url_host(url))
 
 
 class ImageTooLarge(RuntimeError):
@@ -168,7 +190,11 @@ class ImageService:
         for hop in range(MAX_IMAGE_REDIRECTS + 1):
             await self._semaphore.acquire()
             try:
-                request = self._client.build_request("GET", current_url, headers=IMAGE_HEADERS)
+                request = self._client.build_request(
+                    "GET",
+                    current_url,
+                    headers=self._image_headers(current_url, provider_key),
+                )
                 response = await self._client.send(request, stream=True)
             except httpx.HTTPError as exc:
                 self._semaphore.release()
@@ -216,9 +242,21 @@ class ImageService:
 
         raise UpstreamError("图片重定向次数过多")
 
+    @staticmethod
+    def _image_headers(url: str, provider: str | None = None) -> dict[str, str]:
+        """图片上游请求头：微博图片每一跳都要带 Referer: https://weibo.com/。"""
+
+        headers = dict(IMAGE_HEADERS)
+        if _needs_weibo_referer(provider, url):
+            headers["Referer"] = WEIBO_REFERER
+        return headers
 
     async def open_video(self, url: str, range_header: str | None = None) -> ImageStream:
-        """打开白名单视频流（不发送 Referer，透传单一 Range），支持 200/206 流式响应。"""
+        """打开白名单视频流（透传单一 Range），支持 200/206 流式响应。
+
+        QQ 频道视频 CDN 对第三方 Referer 返回 404，所以默认不带 Referer；
+        微博视频 CDN 反过来必须带 Referer: https://weibo.com/（无 Referer 403）。
+        """
 
         current_url = validate_video_url(url)
         headers = {
@@ -232,7 +270,10 @@ class ImageService:
         for hop in range(MAX_IMAGE_REDIRECTS + 1):
             await self._semaphore.acquire()
             try:
-                request = self._client.build_request("GET", current_url, headers=headers)
+                hop_headers = dict(headers)
+                if _url_host(current_url) == _WEIBO_VIDEO_HOST:
+                    hop_headers["Referer"] = WEIBO_REFERER
+                request = self._client.build_request("GET", current_url, headers=hop_headers)
                 response = await self._client.send(request, stream=True)
             except httpx.HTTPError as exc:
                 self._semaphore.release()

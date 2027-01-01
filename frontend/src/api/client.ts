@@ -1,5 +1,5 @@
 import type { ApiErrorBody } from './types'
-import { GRID_THUMB_WIDTH, withThumb } from '@/lib/thumb'
+import { GRID_THUMB_WIDTH, imageModeFor, providerNeedsStream, withThumb } from '@/lib/thumb'
 
 /**
  * API 基地址：VITE_API_BASE 为空 → 同源（dev / preview 用 vite 代理转发 /api）。
@@ -85,6 +85,35 @@ export function thumbUrl(
   width: number = GRID_THUMB_WIDTH
 ): string {
   return imageUrl(withThumb(url, width), mode)
+}
+
+/**
+ * provider-aware 的图片地址：
+ *   - weibo：图床（*.sinaimg.cn）有防盗链且无 ACAO → 强制 /api/image?stream=1 透传，
+ *     既不能直连也不能用默认 302（浏览器直连必然 403）。
+ *   - x：X-Proxy 媒体自带 ACAO 但后端取不到 → 强制直连。
+ *   - 其它：沿用 imageModeFor 的现有行为（用户设置）。
+ */
+export function imageUrlFor(
+  url: string,
+  provider: string,
+  mode: 'direct' | 'proxy'
+): string {
+  if (!url) return ''
+  if (providerNeedsStream(provider)) return imageStreamUrl(url)
+  return imageUrl(url, imageModeFor(provider, mode))
+}
+
+/** provider-aware 的缩略图地址（先按 CDN 能力压缩，再按 provider 决定直连 / 流式 / 302）。 */
+export function thumbUrlFor(
+  url: string,
+  provider: string,
+  mode: 'direct' | 'proxy',
+  width: number = GRID_THUMB_WIDTH
+): string {
+  if (!url) return ''
+  if (providerNeedsStream(provider)) return thumbStreamUrl(url, width)
+  return thumbUrl(url, imageModeFor(provider, mode), width)
 }
 
 /** 下载中转地址：森空岛图片无 ACAO，必须服务端 attachment 中转 */

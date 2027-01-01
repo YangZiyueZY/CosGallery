@@ -38,6 +38,13 @@ export const IMAGE_HOST_POLICY: readonly ImageHostRule[] = [
     provider: "qq",
     exact: ["channel.qpic.cn", "channelr.photo.store.qq.com"],
     suffixes: [".qpic.cn"]
+  },
+  {
+    // 微博：*.sinaimg.cn 在 Chrome UA + 无 Referer 下 403，必须由 /api/image 流式透传
+    // 并在上游请求带 Referer: https://weibo.com/（见 routes/media.ts）。
+    provider: "weibo",
+    exact: [],
+    suffixes: [".sinaimg.cn"]
   }
 ];
 

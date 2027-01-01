@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 from typing import Annotated, Any, Final
 
@@ -20,7 +21,12 @@ from .errors import (
     UpstreamUnavailable,
 )
 from .providers.base import flatten_images
-from .security import validate_image_url, validate_range_header, validate_video_url
+from .security import (
+    provider_for_url,
+    validate_image_url,
+    validate_range_header,
+    validate_video_url,
+)
 from .services import AppContext
 from .utils import (
     filename_for,
@@ -37,6 +43,10 @@ api_router = APIRouter(prefix="/api", responses=ERROR_RESPONSES)
 
 _POST_NOT_FOUND: Final[str] = "帖子不存在或已删除"
 _UPSTREAM_GENERIC: Final[str] = "上游请求失败，请稍后重试"
+
+#: 微博游标：search 是纯页码，hot/latest 是 "{queryIndex}|{page}"
+_WEIBO_PAGE_CURSOR: Final[re.Pattern[str]] = re.compile(r"[1-9][0-9]*")
+_WEIBO_QUERY_CURSOR: Final[re.Pattern[str]] = re.compile(r"[0-9]+\|[1-9][0-9]*")
 
 
 async def get_ctx(request: Request) -> AppContext:
@@ -169,6 +179,13 @@ def _validate_cursor_for_provider(provider_id: str, source: str, cursor: str | N
                 raise InvalidCursorError("翻页游标无效")
         elif not cursor or any(ch.isspace() for ch in cursor):
             raise InvalidCursorError("翻页游标无效")
+    elif provider_id == "weibo":
+        # 与 Worker 一致：search 只接受页码，hot/latest 只接受 "{queryIndex}|{page}"
+        if source == "search":
+            if _WEIBO_PAGE_CURSOR.fullmatch(cursor) is None:
+                raise InvalidCursorError("翻页游标无效")
+        elif _WEIBO_QUERY_CURSOR.fullmatch(cursor) is None:
+            raise InvalidCursorError("翻页游标无效")
 
 
 # ---------------------------------------------------------------------------
@@ -264,7 +281,8 @@ async def feed(
     request: Request,
     ctx: CtxDep,
     provider: str = Query(
-        default="miyoushe", description="数据源：miyoushe / skland / kuro / qq / hoyolab / x"
+        default="miyoushe",
+        description="数据源：miyoushe / skland / kuro / qq / weibo / hoyolab / x",
     ),
     game: str | None = Query(default=None, description="游戏名或别名；省略=该源首款游戏"),
     source: str | None = Query(
@@ -341,7 +359,7 @@ async def feed(
     tags=["帖子"],
     summary="单帖详情",
     description=(
-        "按帖子 ID 取详情（多数据源通用）。miyoushe/kuro/hoyolab/x 的 post_id 须为纯 ASCII 数字，"
+        "按帖子 ID 取详情（多数据源通用）。miyoushe/kuro/hoyolab/weibo/x 的 post_id 须为纯 ASCII 数字，"
         "skland/qq 须匹配 ^[A-Za-z0-9_-]{1,64}$。不存在返回 404 not_found（缓存仅 90s）；"
         "按 post_id 缓存 post_ttl（1800s），refresh=1 跳过缓存。"
     ),
@@ -351,7 +369,8 @@ async def post_detail(
     request: Request,
     ctx: CtxDep,
     provider: str = Query(
-        default="miyoushe", description="数据源：miyoushe / skland / kuro / qq / hoyolab / x"
+        default="miyoushe",
+        description="数据源：miyoushe / skland / kuro / qq / weibo / hoyolab / x",
     ),
     refresh: str | None = Query(
         default=None, pattern="^[01]?$", description="仅接受 0 或 1（1 = 跳过缓存）"
@@ -389,6 +408,8 @@ async def post_detail(
         "传 stream=1 时改为流式透传（64 KiB 分块、不落盘），手动逐跳校验重定向最多 3 跳。"
         "只接受 https、443 端口、provider 白名单域名、无 userinfo、长度 ≤2048 的地址；"
         "stream=1 时还要求上游 Content-Type 为 image/*（不含 SVG）。"
+        "微博图片（*.sinaimg.cn，或 provider=weibo）有防盗链且不回 ACAO，强制走流式透传"
+        "（即使没传 stream=1 也不 302），上游请求带 Referer: https://weibo.com/。"
         "响应 Cache-Control: public, max-age=86400；重定向响应带 Referrer-Policy: no-referrer。"
     ),
 )
@@ -408,7 +429,10 @@ async def image(
     except ValueError as exc:
         raise ApiError(400, str(exc), code=ErrorCode.BAD_REQUEST) from exc
 
-    if (stream or "") != "1":
+    # 微博图片 CDN 有防盗链且不回 ACAO：必须流式透传（不能 302 直连）。
+    # 前端只传 url+stream=1、不带 provider，所以按 URL host 命中 *.sinaimg.cn 也要强制流式。
+    needs_stream = provider_key == "weibo" or provider_for_url(safe_url) == "weibo"
+    if (stream or "") != "1" and not needs_stream:
         return RedirectResponse(
             url=safe_url,
             status_code=302,
@@ -506,8 +530,9 @@ async def download(
     tags=["图片"],
     summary="视频流式中转（去 Referer + Range 透传）",
     description=(
-        "供 QQ 频道视频 CDN（对第三方 Referer 返回 404）跨源播放使用；仅放行白名单视频主机 "
-        "qchannelvideo.photo.qq.com，向上游请求不携带 Referer，并透传浏览器单一 Range 请求与 206 Content-Range。"
+        "供 QQ 频道视频 CDN（对第三方 Referer 返回 404）与微博视频 CDN（必须带 Referer）跨源播放使用；"
+        "仅放行白名单视频主机 qchannelvideo.photo.qq.com 与 f.video.weibocdn.com，QQ 上游请求不携带 Referer、"
+        "微博上游请求带 Referer: https://weibo.com/，并透传浏览器单一 Range 请求与 206 Content-Range。"
     ),
 )
 async def video_stream(

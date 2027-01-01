@@ -56,14 +56,17 @@ cosgallery 公开只读 API（v{__version__}）。
 - 响应头：X-Request-ID、X-API-Version、X-Cache(HIT|MISS|STALE|STALE-ERROR|BYPASS)、
   X-RateLimit-Limit/Remaining/Reset（限流）。
 - 错误模型：失败统一返回 detail / code / request_id 三个字段。
-- 数据源（固定顺序共 6 个）：米游社（miyoushe）、森空岛（skland）、库街区（kuro）、QQ 频道（qq）、
-  HoYoLAB（hoyolab）、X (Twitter)（x，经 X-Proxy 只读代理）。网页前端暂时隐藏 x（展示前 5 个数据源），
-  但 /api/meta 返回全部 6 个，provider=x 可正常调用。游戏与来源以 /api/meta 为准（米游社 curated 已下线移除，
+- 数据源（固定顺序共 7 个）：米游社（miyoushe）、森空岛（skland）、库街区（kuro）、QQ 频道（qq）、
+  微博（weibo，匿名游客 Cookie 走 weibo.com PC Ajax 搜索/详情接口）、HoYoLAB（hoyolab）、
+  X (Twitter)（x，经 X-Proxy 只读代理）。网页前端暂时隐藏 x（展示前 6 个数据源），
+  但 /api/meta 返回全部 7 个，provider=x 可正常调用。游戏与来源以 /api/meta 为准（米游社 curated 已下线移除，
   QQ 仅支持 hot/latest；米游社 latest 按发布时间倒序）。
 - 缓存：feed 600s、帖子 1800s（404 空结果仅 90s）、meta 600s；过期在 stale_grace（默认 3600s）内先返回旧值
   并后台刷新，后台刷新失败后返回 STALE-ERROR 旧值；refresh=1 失败有旧值时同样降级 STALE-ERROR。
 - 媒体接口：/api/image 白名单图片兜底（拒 SVG、手动重定向 ≤3 跳）；/api/download 下载中转（attachment，上限 20MB）；
-  /api/video 视频中转（白名单 qchannelvideo.photo.qq.com、去 Referer、Range 透传、Cache-Control: private, max-age=60）。
+  /api/video 视频中转（白名单 qchannelvideo.photo.qq.com 与 f.video.weibocdn.com、Range 透传、
+  Cache-Control: private, max-age=60）。微博图片（*.sinaimg.cn）与视频（f.video.weibocdn.com）有防盗链且不回 ACAO：
+  /api/image 对 weibo 强制流式透传，上游请求带 Referer: https://weibo.com/。
 - 文档：/api/docs.md 与仓库 docs/API.md 同源；架构说明见 docs/API-ARCHITECTURE.md。
 """
 

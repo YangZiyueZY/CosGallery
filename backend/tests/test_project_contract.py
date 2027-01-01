@@ -29,6 +29,7 @@ def test_factory_builds_standalone_app(tmp_path):
         "skland",
         "kuro",
         "qq",
+        "weibo",
         "hoyolab",
         "x",
     }

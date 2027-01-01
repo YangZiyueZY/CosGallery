@@ -295,6 +295,7 @@ describe("/api/meta", () => {
       "skland",
       "kuro",
       "qq",
+      "weibo",
       "hoyolab",
       "x"
     ]);
@@ -329,18 +330,10 @@ describe("/api/meta", () => {
       expect(game.sources.map((source) => source.id)).toEqual(["hot", "latest"]);
     }
 
-    // HoYoLAB：原神 / 绝区零 / 星穹铁道；绝区零没有 cos 话题，只有 cos 搜索 + 搜索
-    expect(meta.providers[4]!.id).toBe("hoyolab");
-    expect(meta.providers[4]!.name).toBe("HoYoLAB");
-    expect(meta.providers[4]!.games.map((game) => game.id)).toEqual(["原神", "绝区零", "星穹铁道"]);
-    expect(meta.providers[4]!.games[0]!.sources.map((source) => source.id)).toEqual(["topic", "cos", "search"]);
-    expect(meta.providers[4]!.games[1]!.sources.map((source) => source.id)).toEqual(["cos", "search"]);
-    expect(meta.providers[4]!.games[2]!.sources.map((source) => source.id)).toEqual(["topic", "cos", "search"]);
-
-    // X（Twitter）：10 个分区（9 款游戏 + cosplay 综合），每个分区固定 [热门, 最新, 搜索]
-    expect(meta.providers[5]!.id).toBe("x");
-    expect(meta.providers[5]!.name).toBe("X (Twitter)");
-    expect(meta.providers[5]!.games.map((game) => game.id)).toEqual([
+    // 微博：10 个分区（与 X 源一致：9 款游戏 + cosplay 综合），每个分区固定 [热门, 最新, 搜索]
+    expect(meta.providers[4]!.id).toBe("weibo");
+    expect(meta.providers[4]!.name).toBe("微博");
+    expect(meta.providers[4]!.games.map((game) => game.id)).toEqual([
       "原神",
       "绝区零",
       "星穹铁道",
@@ -352,7 +345,35 @@ describe("/api/meta", () => {
       "明日方舟",
       "cosplay"
     ]);
-    for (const game of meta.providers[5]!.games) {
+    for (const game of meta.providers[4]!.games) {
+      expect(game.sources.map((source) => source.id)).toEqual(["hot", "latest", "search"]);
+      expect(game.sources.map((source) => source.label)).toEqual(["热门", "最新", "搜索"]);
+    }
+
+    // HoYoLAB：原神 / 绝区零 / 星穹铁道；绝区零没有 cos 话题，只有 cos 搜索 + 搜索
+    expect(meta.providers[5]!.id).toBe("hoyolab");
+    expect(meta.providers[5]!.name).toBe("HoYoLAB");
+    expect(meta.providers[5]!.games.map((game) => game.id)).toEqual(["原神", "绝区零", "星穹铁道"]);
+    expect(meta.providers[5]!.games[0]!.sources.map((source) => source.id)).toEqual(["topic", "cos", "search"]);
+    expect(meta.providers[5]!.games[1]!.sources.map((source) => source.id)).toEqual(["cos", "search"]);
+    expect(meta.providers[5]!.games[2]!.sources.map((source) => source.id)).toEqual(["topic", "cos", "search"]);
+
+    // X（Twitter）：10 个分区（9 款游戏 + cosplay 综合），每个分区固定 [热门, 最新, 搜索]
+    expect(meta.providers[6]!.id).toBe("x");
+    expect(meta.providers[6]!.name).toBe("X (Twitter)");
+    expect(meta.providers[6]!.games.map((game) => game.id)).toEqual([
+      "原神",
+      "绝区零",
+      "星穹铁道",
+      "鸣潮",
+      "终末地",
+      "白银之城",
+      "异环",
+      "蔚蓝档案",
+      "明日方舟",
+      "cosplay"
+    ]);
+    for (const game of meta.providers[6]!.games) {
       expect(game.sources.map((source) => source.id)).toEqual(["hot", "latest", "search"]);
       expect(game.sources.map((source) => source.label)).toEqual(["热门", "最新", "搜索"]);
     }
@@ -479,7 +500,7 @@ describe("/api/feed", () => {
 
   it("参数非法返回 400 bad_request", async () => {
     const { app } = buildApp();
-    const unknownProvider = await get(app, "/api/feed?provider=weibo");
+    const unknownProvider = await get(app, "/api/feed?provider=unknown");
     expect(unknownProvider.status).toBe(400);
     expect(((await unknownProvider.json()) as Record<string, unknown>).code).toBe("bad_request");
 
@@ -494,7 +515,7 @@ describe("/api/feed", () => {
     expect(((await noKeyword.json()) as Record<string, unknown>).detail).toContain("keyword");
 
     // 五家都开放 search：缺 keyword 一律 400（校验发生在回源之前，不触发上游请求）。
-    for (const provider of ["skland", "kuro", "hoyolab", "x"]) {
+    for (const provider of ["skland", "kuro", "weibo", "hoyolab", "x"]) {
       const response = await get(app, `/api/feed?provider=${provider}&source=search`);
       expect(response.status).toBe(400);
       expect(((await response.json()) as Record<string, unknown>).detail).toContain("keyword");
@@ -853,7 +874,7 @@ describe("/api/posts/{post_id}", () => {
 
   it("未知 provider 返回 400", async () => {
     const { app } = buildApp();
-    const response = await get(app, "/api/posts/80093960?provider=weibo");
+    const response = await get(app, "/api/posts/80093960?provider=unknown");
     expect(response.status).toBe(400);
   });
 });

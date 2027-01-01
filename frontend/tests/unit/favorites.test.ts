@@ -74,6 +74,31 @@ describe('favorites store 校验与并发安全', () => {
     await expect(store.add({ ...input, url: 'javascript:alert(1)' })).resolves.toBe(false)
   })
 
+  it('weibo 收藏缓存与展示都强制 /api/image?stream=1（防盗链 + 无 ACAO）', async () => {
+    const fetchMock = vi.fn(async () => ({ ok: false, blob: async () => new Blob() }))
+    vi.stubGlobal('fetch', fetchMock)
+    const { useFavoritesStore } = await import('../../src/stores/favorites')
+    const store = useFavoritesStore()
+    const weiboUrl = 'https://wx1.sinaimg.cn/large/006APoFYly1g.jpg'
+    await store.add({
+      url: weiboUrl,
+      provider: 'weibo',
+      post_id: '5000000001',
+      post_url: 'https://weibo.com/1/RyBUSs7VB',
+      title: 't',
+      author: 'a',
+      game: '原神',
+      source: 'hot'
+    })
+    const cached = String(fetchMock.mock.calls[0]?.[0] ?? '')
+    expect(cached).toContain('/api/image')
+    expect(cached).toContain('stream=1')
+    expect(cached).toContain(encodeURIComponent('https://wx1.sinaimg.cn/mw2000/006APoFYly1g.jpg'))
+    const shown = store.displayUrl(weiboUrl, 'weibo', 'direct')
+    expect(shown).toContain('/api/image')
+    expect(shown).toContain('stream=1')
+  })
+
   it('并发 load / importJson 串行执行不互相覆盖或丢记录', async () => {
     const { useFavoritesStore } = await import('../../src/stores/favorites')
     const store = useFavoritesStore()

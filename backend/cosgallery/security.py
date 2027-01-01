@@ -18,7 +18,13 @@ import httpx
 from .constants import IMAGE_WHITELIST, MAX_URL_LENGTH
 
 _ALLOWED_PORTS: Final[frozenset[int]] = frozenset({443})
-VIDEO_HOSTS: Final[frozenset[str]] = frozenset({'qchannelvideo.photo.qq.com'})
+VIDEO_HOSTS: Final[frozenset[str]] = frozenset(
+    {
+        "qchannelvideo.photo.qq.com",
+        # 微博视频 CDN：无 Referer 403，带 Referer: https://weibo.com/ 才 206（无 ACAO）
+        "f.video.weibocdn.com",
+    }
+)
 
 
 def _host_allowed(host: str, hosts: frozenset[str], suffixes: tuple[str, ...]) -> bool:

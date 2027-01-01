@@ -24,7 +24,7 @@ async def test_meta_shape(api):
     assert body["limits"] == {"max_count": 500, "default_count": None}
 
     providers = {item["id"]: item for item in body["providers"]}
-    assert list(providers) == ["miyoushe", "skland", "kuro", "qq", "hoyolab", "x"]
+    assert list(providers) == ["miyoushe", "skland", "kuro", "qq", "weibo", "hoyolab", "x"]
     assert providers["miyoushe"]["name"] == "米游社"
     assert providers["skland"]["name"] == "森空岛"
     assert providers["kuro"]["name"] == "库街区"
@@ -35,6 +35,7 @@ async def test_meta_shape(api):
         "蔚蓝档案",
         "鸣潮",
     ]
+    assert providers["weibo"]["name"] == "微博"
     assert providers["hoyolab"]["name"] == "HoYoLAB"
     assert providers["x"]["name"] == "X (Twitter)"
 
@@ -54,6 +55,15 @@ async def test_meta_shape(api):
         "明日方舟",
         "cosplay",
     ]
+
+    # 微博复用 X 的分区定义（9 个游戏 + cosplay 综合）与来源顺序
+    assert [game["id"] for game in providers["weibo"]["games"]] == [
+        game["id"] for game in providers["x"]["games"]
+    ]
+    assert [
+        [source["id"] for source in game["sources"]]
+        for game in providers["weibo"]["games"]
+    ] == [["hot", "latest", "search"] for _ in providers["weibo"]["games"]]
 
     genshin = providers["miyoushe"]["games"][0]
     assert genshin["name"] == "原神"

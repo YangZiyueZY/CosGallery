@@ -2,15 +2,14 @@
 import { computed } from 'vue'
 import type { PostGroup } from '@/stores/gallery'
 import { pad2, relTime } from '@/lib/format'
-import { thumbUrl } from '@/api/client'
-import { imageModeFor } from '@/lib/thumb'
+import { thumbUrlFor } from '@/api/client'
 import { safeHttpUrl } from '@/lib/url'
 import PhotoCard from './PhotoCard.vue'
 
 const props = defineProps<{
   group: PostGroup
   index: number
-  /** 设置里的图片偏好；X 的媒体是 X-Proxy 地址，组件内按 group.provider 强制 direct */
+  /** 设置里的图片偏好；组件内按 group.provider 决定：X 强制直连、微博强制 stream=1 */
   imageMode: 'direct' | 'proxy'
   favedKeys: Set<string>
 }>()
@@ -51,7 +50,7 @@ function seqLabel(position: number): string {
       <PhotoCard
         v-for="(image, position) in group.images"
         :key="image.url"
-        :src="thumbUrl(image.url, imageModeFor(group.provider, imageMode))"
+        :src="thumbUrlFor(image.url, group.provider, imageMode)"
         :original-url="image.url"
         :title="group.title"
         :post-url="group.post_url"

@@ -1,4 +1,4 @@
-"""数据源实现包：miyoushe / skland / kuro / qq / hoyolab / x。"""
+"""数据源实现包：miyoushe / skland / kuro / qq / weibo / hoyolab / x。"""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from .kuro import KuroProvider
 from .miyoushe import MiyousheProvider
 from .qq import QqProvider
 from .skland import SklandProvider
+from .weibo import WeiboProvider
 from .x import XProvider
 
 __all__ = [
@@ -26,6 +27,7 @@ __all__ = [
     "QqProvider",
     "SklandProvider",
     "SourceSpec",
+    "WeiboProvider",
     "XProvider",
     "build_providers",
     "flatten_images",
@@ -37,6 +39,7 @@ PROVIDER_ORDER: tuple[str, ...] = (
     "skland",
     "kuro",
     "qq",
+    "weibo",
     "hoyolab",
     "x",
 )
@@ -46,6 +49,7 @@ _PROVIDER_CLASSES: dict[str, type] = {
     "skland": SklandProvider,
     "kuro": KuroProvider,
     "qq": QqProvider,
+    "weibo": WeiboProvider,
     "hoyolab": HoyolabProvider,
     "x": XProvider,
 }

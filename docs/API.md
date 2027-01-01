@@ -17,7 +17,7 @@
 | 方法 | 全部 **GET**（只读；`OPTIONS` 仅用于 CORS 预检） |
 | 鉴权 | **无**（公开只读站点） |
 | 写入 | **没有任何写接口**（收藏在浏览器 IndexedDB、设置在 localStorage） |
-| 数据源 | API 层共 **6 个 provider**：米游社（`miyoushe`）、森空岛（`skland`）、库街区（`kuro`）、QQ 频道（`qq`）、HoYoLAB（`hoyolab`）、X (Twitter)（`x`）。其中 `x` 的代码与 API 完整保留，但网页前端通过 `HIDDEN_PROVIDER_IDS` 暂时隐藏，故**网页前端展示 5 个数据源**，API `/api/meta` 仍返回全部 6 个 |
+| 数据源 | API 层共 **7 个 provider**：米游社（`miyoushe`）、森空岛（`skland`）、库街区（`kuro`）、QQ 频道（`qq`）、微博（`weibo`）、HoYoLAB（`hoyolab`）、X (Twitter)（`x`）。其中 `x` 的代码与 API 完整保留，但网页前端通过 `HIDDEN_PROVIDER_IDS` 暂时隐藏，故**网页前端展示 6 个数据源**，API `/api/meta` 仍返回全部 7 个 |
 | API 版本 | `1`（响应头 `X-API-Version`） |
 
 **基地址**
@@ -164,7 +164,7 @@ Content-Type: application/json; charset=utf-8
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `id` | string | `miyoushe` / `skland` / `kuro` / `qq` / `hoyolab` / `x`（顺序固定为 `miyoushe, skland, kuro, qq, hoyolab, x`） |
+| `id` | string | `miyoushe` / `skland` / `kuro` / `qq` / `weibo` / `hoyolab` / `x`（顺序固定为 `miyoushe, skland, kuro, qq, weibo, hoyolab, x`） |
 | `name` | string | 展示名 |
 | `games` | Game[] | 该源支持的游戏 |
 
@@ -190,18 +190,21 @@ Content-Type: application/json; charset=utf-8
 
 | `id` | 含义 | 出现范围 |
 |---|---|---|
-| `hot` | 热门 / 推荐（米游社为 `is_hot=true`，森空岛为 `sortType=1`，QQ 为 `sortOption=0`） | 米游社、森空岛、库街区、QQ 频道、X（HoYoLAB 不提供） |
-| `latest` | 最新（米游社为 `getForumPostList` `sort_type=2`，即官方 BY_CREATE **按发布时间倒序**） | 米游社、森空岛、库街区、QQ 频道、X（HoYoLAB 不提供） |
+| `hot` | 热门 / 推荐（米游社为 `is_hot=true`，森空岛为 `sortType=1`，QQ 为 `sortOption=0`，微博为 `xsort=hot`） | 米游社、森空岛、库街区、QQ 频道、微博、X（HoYoLAB 不提供） |
+| `latest` | 最新（米游社为 `getForumPostList` `sort_type=2`，即官方 BY_CREATE **按发布时间倒序**；微博默认按时间） | 米游社、森空岛、库街区、QQ 频道、微博、X（HoYoLAB 不提供） |
 | `daily` / `weekly` / `monthly` | 日榜 / 周榜 / 月榜（上游 `getImagePostList`，`type=1/2/3`） | **仅米游社的原神 / 崩坏3 / 大别野**（星穹铁道 / 绝区零因上游恒返回空列表而不提供） |
 | `curated` | 精品 | **已下线（2026-12 上游 `forumGoodPostFullList` 返回 404），不再提供**；所有米游社游戏均已移除，传入返回 400 |
-| `search` | 搜索（必须带 `keyword`） | 米游社 / 森空岛 / 库街区 / HoYoLAB / X（**QQ 频道无 `search`**：频道内搜索需登录态，上游返回 retcode=4000） |
+| `search` | 搜索（必须带 `keyword`） | 米游社 / 森空岛 / 库街区 / 微博 / HoYoLAB / X（**QQ 频道无 `search`**：频道内搜索需登录态，上游返回 retcode=4000） |
 | `topic` | 话题精选（服务端聚合高质量 Cos 话题） | 仅 HoYoLAB 的原神 / 星穹铁道 |
 | `cos` | Cos 关键词搜索（内部固定 `cosplay`，不需要 `keyword`） | 仅 HoYoLAB（原神 / 绝区零 / 星穹铁道） |
+| 微博的 `hot` / `latest` / `search` | 上游 PC Ajax 搜索（`xsort=hot` / 默认按时间） | 仅微博（与 X 相同的 9 个游戏分区 + `cosplay` 综合分区，共 10 个分区） |
 | X 的 `hot` / `latest` | 上游 `Top` / `Latest` 搜索 | 仅 X（9 个游戏分区 + `cosplay` 综合分区，共 10 个分区；API 可用、前端暂时隐藏） |
 
 > 米游社：`latest` 使用 `sort_type=2`（`BY_CREATE`，按发布时间倒序），`hot` 使用 `is_hot=true`。游标为上游返回的 `last_id`（数字帖子 ID 字符串，非页码）；`daily/weekly/monthly` 为一次性榜单（不支持游标翻页）。
 >
 > QQ 频道（`qq`）：上游为 `POST GetChannelTimelineFeeds`（`x-oidb`: `uint32_service_type=11`, `uint32_command=0x10f2`）与 `GetFeedDetail`（`service_type=14`, `command=0x10f4`），带固定公开游客 Cookie `p_uin=o09000002`（代码同时附带 `uin`/`uuid` 同值），免登录。游标 `feedAttchInfo` 原样透传（含 `&`、`=`）。图片为 `channel.qpic.cn` 原图（`!/b=` → `!/o=`），有防盗链，浏览器展示需 `referrerpolicy="no-referrer"`；视频 `playUrl`（`qchannelvideo.photo.qq.com`）拒绝第三方 Referer（404），前端播放自动改走 [`/api/video`](#58-get-apivideourlencoded--视频中转qq-频道v14-新增)。
+>
+> 微博（`weibo`）：匿名游客 Cookie（`SUB/SUBP`，由 `POST https://visitor.passport.weibo.cn/visitor/genvisitor2` 铸造，缓存 6 小时；免个人账号）调用 `GET https://weibo.com/ajax/statuses/search?q=&page=&xsort=hot` 与 `GET https://weibo.com/ajax/statuses/show?id=`；搜索查询池与 X 源一致（如 `#cosplay #原神`），`hot` 传 `xsort=hot`，`latest`/`search` 默认按时间，`search` 自动补 `cosplay` 与分区游戏名；过滤规则同 X（hasCos + 游戏别名，跳过广告/无媒体/重复）；标签取 `topic_struct[].topic_title` 与正文 `#话题#`。游标：`hot/latest` 为 `{queryIndex}|{page}`，`search` 为页码。`post_id` 为纯数字 mid。图片 `*.sinaimg.cn` 与视频 `f.video.weibocdn.com` 必须带 `Referer: https://weibo.com/` 且无 ACAO：`/api/image` 对微博强制流式（即使未传 `stream=1` 也不 302），视频走 `/api/video` 中转，下载走 `/api/download`。
 >
 > HoYoLAB：API（`bbs-api-os.hoyolab.com`）在国内**无法直连**，后端需配置 `COS_HOYOLAB_PROXY`（如 `http://127.0.0.1:7897`）；图片 CDN `upload-os-bbs.hoyolab.com` 国内可直连。YouTube 视频帖无法内嵌播放，服务端会直接跳过无图帖。
 >
@@ -400,7 +403,7 @@ curl -s http://127.0.0.1:8973/api/health
 curl -s http://127.0.0.1:8973/api/meta | python3 -m json.tool | head -40
 ```
 
-**响应 200**（节选；实际包含全部 6 个 provider。前端网页会过滤 `x`，仅展示 5 个数据源）
+**响应 200**（节选；实际包含全部 7 个 provider。前端网页会过滤 `x`，仅展示 6 个数据源）
 
 ```json
 {
@@ -500,7 +503,7 @@ curl -s http://127.0.0.1:8973/api/meta | python3 -m json.tool | head -40
 
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
-| `provider` | string | 否 | `miyoushe` | `miyoushe` / `skland` / `kuro` / `qq` / `hoyolab` / `x`（服务端 `trim` + 小写归一化） |
+| `provider` | string | 否 | `miyoushe` | `miyoushe` / `skland` / `kuro` / `qq` / `weibo` / `hoyolab` / `x`（服务端 `trim` + 小写归一化） |
 | `game` | string | 否 | 该源首款游戏 | 游戏名或别名（URL 编码） |
 | `source` | string | 否 | 该游戏 `sources` 第一项 | source id（见 §4.3；须在 meta 中该游戏支持列表内。多数游戏为 `hot`，HoYoLAB 原神/星穹铁道为 `topic`、绝区零为 `cos`） |
 | `keyword` | string | 条件 | `""` | `source=search` 时**必填**，否则 400；最长 **100** 字符；非搜索源归一化为 `""` |
@@ -562,9 +565,9 @@ curl -s "http://127.0.0.1:8973/api/feed?provider=miyoushe&game=%E5%8E%9F%E7%A5%9
 curl -s "http://127.0.0.1:8973/api/feed?provider=x&game=%E5%8E%9F%E7%A5%9E&source=search&keyword=cosplay&keywords=kigurumi"
 ```
 
-> 二步筛选（`keywords`）：对米游社、森空岛、库街区、HoYoLAB 会把关键词拼进本次上游搜索请求，并在返回前校验本页结果（全部关键词 AND）；列表/话题来源（如 hot/latest、HoYoLAB topic）在带 `keywords` 时改走该源搜索接口，基础词为 `cosplay`（同时保留游戏/版块过滤）。**QQ 频道例外**：因上游频道内搜索需登录，QQ 的 `keywords` 不拼接上游搜索词，而是在当前时间线本页结果上按标题/正文/标签/作者做 AND 过滤（原帖流与翻页游标不变）。
+> 二步筛选（`keywords`）：对米游社、森空岛、库街区、微博、HoYoLAB 会把关键词拼进本次上游搜索请求，并在返回前校验本页结果（全部关键词 AND）；列表/话题来源（如 hot/latest、HoYoLAB topic）在带 `keywords` 时改走该源搜索接口，基础词为 `cosplay`（同时保留游戏/版块过滤）。**QQ 频道例外**：因上游频道内搜索需登录，QQ 的 `keywords` 不拼接上游搜索词，而是在当前时间线本页结果上按标题/正文/标签/作者做 AND 过滤（原帖流与翻页游标不变）。
 >
-> 搜索（`source=search`）对 6 个 provider 中的**五家开放**（QQ 频道无 `search`）：米游社用 `searchPosts`；森空岛用 `/web/v2/search/item`（`sortType=2`、每页 10 条、`pageToken` 翻页）；库街区用 `/forum/search/v2/post`（`pageIndex` 翻页，标题高亮标签已清理）；HoYoLAB 用 `/community/search/wapi/search/post`（宿主 `https://bbs-api-os.hoyolab.com`）；X 用 X-Proxy `/api/search`（`f=latest`，自动补 `cosplay` 与分区游戏名，仍按分区过滤）。`source=search` 缺 `keyword` 返回 400。**先读 `/api/meta` 再决定是否显示搜索框。**
+> 搜索（`source=search`）对 7 个 provider 中的**六家开放**（QQ 频道无 `search`）：米游社用 `searchPosts`；森空岛用 `/web/v2/search/item`（`sortType=2`、每页 10 条、`pageToken` 翻页）；库街区用 `/forum/search/v2/post`（`pageIndex` 翻页，标题高亮标签已清理）；微博用 `/ajax/statuses/search`（`page` 页码翻页，自动补 `cosplay` 与分区游戏名）；HoYoLAB 用 `/community/search/wapi/search/post`（宿主 `https://bbs-api-os.hoyolab.com`）；X 用 X-Proxy `/api/search`（`f=latest`，自动补 `cosplay` 与分区游戏名，仍按分区过滤）。`source=search` 缺 `keyword` 返回 400。**先读 `/api/meta` 再决定是否显示搜索框。**
 >
 > HoYoLAB 的 `topic` / `cos` 不需要 `keyword`；`search` 必须带 `keyword`。视频帖（YouTube embed）会被跳过，列表里不会出现无法内嵌播放的卡片。
 
@@ -635,7 +638,7 @@ curl -s "http://127.0.0.1:8973/api/feed?provider=x&game=%E5%8E%9F%E7%A5%9E&sourc
 
 | 参数 | 类型 | 说明 |
 |---|---|---|
-| `post_id` | string | 帖子 ID。`miyoushe` / `kuro` / `hoyolab` / `x` 必须为纯 ASCII 数字 `^[0-9]+$`；`skland` / `qq` 须匹配 `^[A-Za-z0-9_-]{1,64}$`（QQ 为 `B_...` 的 feed id）。不合法 → 400 |
+| `post_id` | string | 帖子 ID。`miyoushe` / `kuro` / `hoyolab` / `weibo` / `x` 必须为纯 ASCII 数字 `^[0-9]+$`；`skland` / `qq` 须匹配 `^[A-Za-z0-9_-]{1,64}$`（QQ 为 `B_...` 的 feed id）。不合法 → 400 |
 
 **查询参数**
 
@@ -694,7 +697,7 @@ curl -s "http://127.0.0.1:8973/api/posts/6546680?provider=skland"
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `url` | string | 是 | 完整图片地址，**必须 URL 编码** |
-| `provider` | string | 否 | 限定只匹配该数据源的白名单分组（可选 `miyoushe`/`skland`/`kuro`/`hoyolab`/`qq`；未知 provider 返回 400）。省略时匹配白名单并集 |
+| `provider` | string | 否 | 限定只匹配该数据源的白名单分组（可选 `miyoushe`/`skland`/`kuro`/`qq`/`weibo`/`hoyolab`；未知 provider 返回 400）。省略时匹配白名单并集 |
 | `stream` | 0/1 | 否 | 默认 `0`（302 到源站）；`1` = 服务端流式透传字节。其它值返回 400 `bad_request` |
 
 **安全校验（全部满足才放行，否则 400）**
@@ -726,6 +729,7 @@ X-API-Version: 1
 - 302 模式不请求上游、不读图片字节，仅做白名单校验与重定向；`Location` 必须通过白名单校验。
 - `Referrer-Policy: no-referrer` 保证浏览器跟随重定向请求 QQ 图床（`channel.qpic.cn`）时不带 Referer，避免防盗链拒绝（前端 `<img>` 同时也带 `referrerpolicy="no-referrer"`）。
 - **HoYoLAB**：其 API 在国内被墙（由服务端/Worker 代理回源），但图片 CDN `upload-os-bbs.hoyolab.com` 国内可直连——302 后浏览器直接加载图片，不再消耗 Worker 流量。
+- **微博（强制流式）**：`*.sinaimg.cn` 在浏览器 UA 下无 Referer/第三方 Referer 返回 403，必须带 `Referer: https://weibo.com/` 才 200 且无 ACAO。因此 URL 命中 `*.sinaimg.cn`（或 `provider=weibo`）时本接口**始终强制流式**（即使未传 `stream=1` 也不返回 302），上游请求自动带 `Referer: https://weibo.com/`。前端对 weibo 图片统一走 `stream=1`。
 
 **`stream=1` 响应 200（服务端流式透传）**
 
@@ -799,19 +803,19 @@ curl -s http://127.0.0.1:8973/api/docs.md | head -20
 
 ---
 
-### 5.8 `GET /api/video?url=<encoded>` —— 视频中转（QQ 频道）
+### 5.8 `GET /api/video?url=<encoded>` —— 视频中转（QQ 频道 / 微博）
 
-QQ 视频 CDN（`qchannelvideo.photo.qq.com`）防盗链策略对带第三方 `Referer` 的跨源浏览器媒体请求返回 **404**，而无 `Referer`（或 Referer 为 `https://pd.qq.com/`）时返回 200/206。v1.4 起提供只读流式视频中转：
+QQ 视频 CDN（`qchannelvideo.photo.qq.com`）对带第三方 `Referer` 的跨源请求返回 **404**；微博视频 CDN（`f.video.weibocdn.com`）必须带 `Referer: https://weibo.com/` 才返回 206。v1.4 起提供只读流式视频中转（v1.5 起同时支持微博）：
 
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `url` | string | 是 | URL 编码后的 `https` 视频地址。白名单仅放行 `qchannelvideo.photo.qq.com`；非 https / 非 443 端口 / userinfo / 反斜杠或控制字符 / 超 2048 字符 / 不在白名单 → **400 `bad_request`** |
+| `url` | string | 是 | URL 编码后的 `https` 视频地址。白名单仅放行 `qchannelvideo.photo.qq.com`（QQ，不带 Referer）与 `f.video.weibocdn.com`（微博，带 `Referer: https://weibo.com/`）；非 https / 非 443 端口 / userinfo / 反斜杠或控制字符 / 超 2048 字符 / 不在白名单 → **400 `bad_request`** |
 
 - 请求头 `Range`：仅当匹配单一区间 `bytes=<start>-<end或空>`（长度 ≤64）时透传给上游；多区间或非规范 Range 忽略。
-- 上游行为：服务端向上游发起 GET（**不携带 `Referer`**，`Accept-Encoding: identity`，手动重定向最多 3 跳且每跳重新校验视频白名单），上游 200 或 206 才透传。
+- 上游行为：服务端向上游发起 GET（QQ 视频**不携带 `Referer`**；微博视频带 `Referer: https://weibo.com/`；`Accept-Encoding: identity`，手动重定向最多 3 跳且每跳重新校验视频白名单），上游 200 或 206 才透传。
 - 响应透传：保留上游状态码（`200` 或 `206`）、`Content-Range`、`Content-Length`，并带 `Accept-Ranges: bytes`。
 - 响应头：`Content-Type` 为净化的 `video/*` 基础类型（上游 `application/octet-stream` 兼容放行；非视频类型或上游失败返回 502 `upstream_error`），`Cache-Control: private, max-age=60`（仅浏览器私有缓存，不走共享 CDN），`X-Content-Type-Options: nosniff`。
-- 前端用法：Vue 前端 `LightboxPane.vue` 对 `provider='qq'` 的视频帖自动改用 `/api/video?url=...` 播放，外部调用方也可直接使用本接口。本接口不写服务端 JSON 缓存（`X-Cache: BYPASS`）。
+- 前端用法：Vue 前端 `LightboxPane.vue` 对 `provider='qq'` 与 `provider='weibo'` 的视频帖自动改用 `/api/video?url=...` 播放，外部调用方也可直接使用本接口。本接口不写服务端 JSON 缓存（`X-Cache: BYPASS`）。
 
 ```bash
 curl -si "http://127.0.0.1:8973/api/video?url=<URL编码后的QQ视频地址>" -H "Range: bytes=0-1023"
@@ -829,6 +833,7 @@ curl -si "http://127.0.0.1:8973/api/video?url=<URL编码后的QQ视频地址>" -
 | `kuro` | `prod-alicdn-community.kurobbs.com`、`*.kurobbs.com` |
 | `hoyolab` | `upload-os-bbs.hoyolab.com`、`*.hoyolab.com` |
 | `qq` | `channel.qpic.cn`、`channelr.photo.store.qq.com`、`*.qpic.cn` |
+| `weibo` | `wx1.sinaimg.cn`、`wx2.sinaimg.cn`、`wx3.sinaimg.cn`、`wx4.sinaimg.cn`、`*.sinaimg.cn` |
 
 > X (Twitter) 的媒体不经过 `/api/image` 白名单：X-Proxy 自己就是图片/视频代理，浏览器直连；`imageMode=proxy` 对 X 自动降级为直连。本地后端常用 `COS_X_PROXY_BASE=http://127.0.0.1:8787` + `COS_X_MEDIA_BASE=https://x.ailian.kdns.fr`（API 本地、媒体线上）。
 
@@ -841,6 +846,7 @@ curl -si "http://127.0.0.1:8973/api/video?url=<URL编码后的QQ视频地址>" -
 | 森空岛 | **无** | 必须走 `/api/download`（`attachment`） |
 | HoYoLAB | **无** | 同上（图片 CDN 国内可直连，但无 CORS） |
 | QQ 频道（`channel.qpic.cn`） | 防盗链依赖 `no-referrer`，CORS 不稳定 | 显示用 `referrerpolicy="no-referrer"`；下载失败时回退 `/api/download`（支持 `provider=qq`） |
+| 微博（`*.sinaimg.cn`） | **无**（且必须带 `Referer: https://weibo.com/`，无 Referer 403） | 显示必须走 `/api/image?stream=1`（服务端带 Referer 中转）；下载必须走 `/api/download` |
 | X (Twitter) | `*`（X-Proxy `/media/*`） | 前端 blob 直下（不走 `/api/download`） |
 
 ---
@@ -935,6 +941,7 @@ export async function downloadImage(provider: string, url: string, filename: str
 - `direct`（默认）：`<img>` 直连上游图片 CDN（QQ 等带防盗链的图片标签默认带 `referrerpolicy="no-referrer"`），节省服务器带宽。
 - `proxy`：图片加载地址改走 `/api/image?url=...`（图片显示兜底代理，支持白名单内的米游社/森空岛/库街区/HoYoLAB/QQ），适合跨域受限或企业网络环境。
 - 特例：`provider=x` 的媒体地址指向 X-Proxy `/media/*`（自带 ACAO 与 Referer 策略），前端强制按 `direct` 处理，即使设置了 `proxy` 也不走 `/api/image`。
+- 特例：`provider=weibo` 的图片 CDN（`*.sinaimg.cn`）必须带 `Referer: https://weibo.com/` 且无 ACAO，前端对其**始终**走 `/api/image?url=...&stream=1` 服务端流式透传（不直连、不 302），视频始终走 `/api/video`，下载走 `/api/download`。
 - 下载（`frontend/src/lib/download.ts`）：森空岛/HoYoLAB 无 CORS，直接走 `/api/download`；其余源优先 `fetch(no-referrer)` → blob，失败自动回落 `/api/download`。QQ 视频在灯箱（`LightboxPane.vue`）中自动把 `video.url` 包成 `/api/video?url=...`。
 
 ---
@@ -1044,7 +1051,7 @@ curl -s $BASE/api/docs.md | head -20
   - `source` 省略或空串时取该游戏 meta `sources` 的**第一项**（HoYoLAB 为 `topic`），不再因缺省 `hot` 报 400。
   - `refresh` 仅接受 `0`/`1`（或省略/空串）；`true`、`2` 返回 400。
   - `keyword` 最长 100 字符（非搜索源归一化为 `""`）；`keywords` 最多 20 个、每项 ≤64 字符；`cursor` ≤2048 字符且 `"null"/"none"/"undefined"` 视同未传，游标格式非法返回 400（不再返回 502 或回退第一页）。
-- `post_id` 对 `miyoushe`/`kuro`/`hoyolab`/`x` 要求纯 ASCII 数字 `^[0-9]+$`，`skland` 允许 `^[A-Za-z0-9_-]{1,64}$`；拒绝全角数字与汉字。
+- `post_id` 对 `miyoushe`/`kuro`/`hoyolab`/`weibo`/`x` 要求纯 ASCII 数字 `^[0-9]+$`，`skland` 允许 `^[A-Za-z0-9_-]{1,64}$`；拒绝全角数字与汉字。
 - `qq`（QQ 频道）的 `post_id` 与 `skland` 相同允许 `^[A-Za-z0-9_-]{1,64}$`（如 `B_...`）。
 - **响应头**：所有响应（含 500/4xx 错误）带 `X-Request-ID`（仅回显 `^[A-Za-z0-9_-]{1,64}$` 的传入值）、`X-API-Version: 1`；JSON 与 `/api/health` 为 `Cache-Control: no-store`；图片成功为 `public, max-age=86400`；非图片响应带安全头（`X-Content-Type-Options: nosniff` 等），两端 `/api/health` 均不计限流。
 - **缓存（键编码 v2，防分隔符碰撞）**：缓存键改为对 `cg2:` + 有序字段 `[utf8字节长度:字段]` 拼接做 sha256；`ttl<=0` 不读写缓存；SWR 宽限 `stale_grace` 默认 3600s（两端一致），后台刷新失败标记后续返回 `STALE-ERROR`；`refresh=1` 回源失败若有旧值同样降级返回 `200 + STALE-ERROR`。
@@ -1084,3 +1091,20 @@ QQ 视频 CDN（`qchannelvideo.photo.qq.com`）防盗链策略会对带第三方
 - **参数**：`url`（URL 编码后的 `https` 视频地址，主机仅允许白名单 `qchannelvideo.photo.qq.com`，非 443 / userinfo / 非法地址一律 **400 `bad_request`**）。
 - **行为**：服务端向上游发起 GET（**不携带 `Referer` 头**），透传客户端合法的单一 `Range` 头（如 `bytes=0-`），透传 `206` 状态码、`Content-Range`、`Content-Length` 与 `Accept-Ranges: bytes`；上游非视频类型或失败返回 502。
 - **响应头**：`Content-Type: video/mp4`（或其它 `video/*` 基础类型）、`Cache-Control: private, max-age=60`、`X-Content-Type-Options: nosniff`。前端 `provider='qq'` 的视频帖在灯箱中自动改用 `/api/video?url=...` 播放。OpenAPI `paths` 包含 `/api/video`（两端共 9 个路径）。
+
+
+---
+
+## v1.5 新增数据源：微博（provider = weibo）
+
+- **展示名**：`微博`；`provider` id 为 `weibo`。与 X 源相同的 10 个游戏分区（9 游戏 + `cosplay` Cosplay 综合），均提供 `hot` / `latest` / `search`。
+- **搜索逻辑（与 X 源一致）**：
+  - 匿名游客 Cookie：`POST https://visitor.passport.weibo.cn/visitor/genvisitor2`（固定表单参数）纯 HTTP 铸造 `SUB` / `SUBP`，缓存 6 小时；遇 `ok=-100` 自动重铸并重试一次。**不消耗任何个人账号**。
+  - 搜索接口：`GET https://weibo.com/ajax/statuses/search?q=<query>&page=<N>[&xsort=hot]`（请求头带桌面 UA、`Referer: https://weibo.com/`、`Cookie: SUB=...; SUBP=...`）；`hot` 传 `xsort=hot`，`latest` / `search` 默认按时间。每页约 44~49 条。
+  - 查询池与 X 源相同（如 `#cosplay #原神`、`#cosplay #GenshinImpact`）；`search` 用用户 `keyword` 并通过 `buildXSearchQuery` 自动补 `cosplay` 与分区游戏名；`keywords` 二步筛选追加到 query 并校验本页。
+  - 过滤：hasCos（cosplay/cos/コスプレ）+ 游戏分区别名（cosplay 综合排除 9 个游戏别名）；跳过广告（`isAd`）、无图无视频帖、重复 `post_id`。
+  - **标签识别**：`tags` 取 `topic_struct[].topic_title` 与正文 `#话题#`（正则 `/#([^#\s]{1,30})#/g`，去掉尾部 `[超话]`，去重保序）；`text` 取 `text_raw`（去零宽字符）。转发帖外层无媒体时展开 `retweeted_status` 的媒体并合并正文/标签。
+- **详情**：`GET https://weibo.com/ajax/statuses/show?id=<纯数字 mid>`；`ok=0`（如「该微博不存在」）或 HTTP 400/404 → 404 `not_found`。
+- **字段映射**：`post_id` = `idstr`（纯数字，加入数字 ID 校验）；`post_url` = `https://weibo.com/{user.id}/{mblogid}`；`created_at` 解析微博英文日期串为 Unix 秒；图片按 `pic_ids` 顺序取 `pic_infos[pid].largest.url`（`https://wxN.sinaimg.cn/large/<pid>.jpg`，回退 original/large/mw2000）；视频 `page_info.media_info`（`mp4_hd_url` > `stream_url_hd` > `stream_url` > `mp4_sd_url`，`http://` → `https://`，`duration` 秒），封面 `page_info.page_pic`（缺失回退首图）；`stats` = likes=`attitudes_count`、comments=`comments_count`、views=0。
+- **游标**：`hot`/`latest` 为 `"{queryIndex}|{page}"`（初始 null 等价 `0|1`）；`search` 为页码字符串；每页 `page < 20` 且 `statuses` 非空才继续；一次 feed 最多 3 次上游请求，过滤后 <8 条继续翻页/切下一个 query。
+- **媒体**：`*.sinaimg.cn` 图片必须带 `Referer: https://weibo.com/` 才 200（无 Referer/第三方 Referer 403）且无 ACAO；`/api/image` 对微博**强制流式**（不 302），前端 `weibo` 图片统一 `stream=1`、网格缩略图用 `mw2000`；`f.video.weibocdn.com` 视频走 `/api/video` 中转（带 Referer）；下载走 `/api/download`（weibo 在强制中转名单）。

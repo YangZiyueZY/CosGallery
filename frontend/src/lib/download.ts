@@ -54,9 +54,10 @@ export type DownloadMode = 'blob' | 'relay'
  * 图片 CDN 不带 Access-Control-Allow-Origin 的 provider：
  *   - skland：bbs.hycdn.cn 无 ACAO
  *   - hoyolab：upload-os-bbs.hoyolab.com 无 ACAO（浏览器 fetch 会被 CORS 拦掉）
+ *   - weibo：*.sinaimg.cn 无 ACAO，且不带 Referer: https://weibo.com/ 直接 403
  * 这些直接走中转，省掉一次必然失败的 fetch。
  */
-const RELAY_ONLY_PROVIDERS: ReadonlySet<string> = new Set(['skland', 'hoyolab'])
+const RELAY_ONLY_PROVIDERS: ReadonlySet<string> = new Set(['skland', 'hoyolab', 'weibo'])
 
 /**
  * 单图下载：

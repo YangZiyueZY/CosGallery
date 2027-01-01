@@ -7,7 +7,7 @@ import type {
   PostDetailResponse
 } from './types'
 
-export { ApiError, API_BASE, apiUrl, buildQuery, downloadUrl, imageUrl } from './client'
+export { ApiError, API_BASE, apiUrl, buildQuery, downloadUrl, imageStreamUrl, imageUrl, imageUrlFor, thumbStreamUrl, thumbUrlFor } from './client'
 export type * from './types'
 
 export function fetchHealth(signal?: AbortSignal): Promise<HealthResponse> {

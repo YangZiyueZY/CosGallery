@@ -1,0 +1,119 @@
+import { describe, expect, it, vi } from 'vitest'
+import { PROVIDER_STREAM_IMAGE, imageModeFor, providerNeedsStream, withThumb } from '../../src/lib/thumb'
+import { imageUrlFor, thumbUrlFor } from '../../src/api/client'
+import { fileNameFromUrl, downloadImage } from '../../src/lib/download'
+
+const WEIBO_ORIGINAL = 'https://wx1.sinaimg.cn/large/006APoFYly1g1abc.jpg'
+const WEIBO_MW2000 = 'https://wx1.sinaimg.cn/mw2000/006APoFYly1g1abc.jpg'
+
+describe('weibo 图床缩略图（sinaimg /large/ → /mw2000/）', () => {
+  it('网格缩略图把 /large/ 换成 /mw2000/', () => {
+    expect(withThumb(WEIBO_ORIGINAL)).toBe(WEIBO_MW2000)
+  })
+
+  it('orj<数字> 规格同样换成 /mw2000/', () => {
+    expect(withThumb('https://wx2.sinaimg.cn/orj360/006APoFYly1g.jpg')).toBe(
+      'https://wx2.sinaimg.cn/mw2000/006APoFYly1g.jpg'
+    )
+  })
+
+  it('替换路径时保留其它 query，不做重编码', () => {
+    expect(withThumb('https://wx3.sinaimg.cn/large/006APoFYly1g.jpg?foo=1&bar=a%20b')).toBe(
+      'https://wx3.sinaimg.cn/mw2000/006APoFYly1g.jpg?foo=1&bar=a%20b'
+    )
+  })
+
+  it('已是 mw2000 / 其它路径的原样返回', () => {
+    expect(withThumb(WEIBO_MW2000)).toBe(WEIBO_MW2000)
+    expect(withThumb('https://wx1.sinaimg.cn/thumb300/006APoFYly1g.jpg')).toBe(
+      'https://wx1.sinaimg.cn/thumb300/006APoFYly1g.jpg'
+    )
+  })
+
+  it('其它源缩略图逻辑不受影响', () => {
+    const miyoushe = withThumb('https://upload-bbs.miyoushe.com/upload/a.jpg')
+    expect(miyoushe).toContain('x-oss-process=')
+    expect(withThumb('https://example.com/a.jpg')).toBe('https://example.com/a.jpg')
+  })
+
+  it('文件名仍取 URL 末段（大图原图链接可下载）', () => {
+    expect(fileNameFromUrl(WEIBO_ORIGINAL)).toBe('006APoFYly1g1abc.jpg')
+  })
+})
+
+describe('weibo 强制流式（不能直连 / 不能 302）', () => {
+  it('providerNeedsStream 只对 weibo 为真', () => {
+    expect(providerNeedsStream('weibo')).toBe(true)
+    for (const provider of ['x', 'miyoushe', 'kuro', 'skland', 'hoyolab', 'qq', '']) {
+      expect(providerNeedsStream(provider)).toBe(false)
+    }
+    expect(PROVIDER_STREAM_IMAGE.has('weibo')).toBe(true)
+  })
+
+  it('imageUrlFor：weibo 无论设置是 direct 还是 proxy 都走 stream=1，且用原图 URL', () => {
+    for (const mode of ['direct', 'proxy'] as const) {
+      const url = imageUrlFor(WEIBO_ORIGINAL, 'weibo', mode)
+      expect(url).toContain('/api/image')
+      expect(url).toContain('stream=1')
+      expect(url).toContain(encodeURIComponent(WEIBO_ORIGINAL))
+    }
+  })
+
+  it('thumbUrlFor：weibo 用 mw2000 缩略图 + stream=1', () => {
+    const url = thumbUrlFor(WEIBO_ORIGINAL, 'weibo', 'direct')
+    expect(url).toContain('/api/image')
+    expect(url).toContain('stream=1')
+    expect(url).toContain(encodeURIComponent(WEIBO_MW2000))
+    // 自定义宽度（灯箱胶片 160）同样走 mw2000 + stream=1
+    expect(thumbUrlFor(WEIBO_ORIGINAL, 'weibo', 'proxy', 160)).toContain(encodeURIComponent(WEIBO_MW2000))
+  })
+
+  it('imageUrlFor：x 仍然强制直连（不带 /api/image）', () => {
+    const xUrl = 'https://x.ailian.kdns.fr/media/pbs.twimg.com/media/abc?format=jpg&name=large'
+    expect(imageModeFor('x', 'proxy')).toBe('direct')
+    expect(imageUrlFor(xUrl, 'x', 'proxy')).toBe(xUrl)
+    const thumb = thumbUrlFor(xUrl, 'x', 'proxy')
+    expect(thumb).not.toContain('/api/image')
+    expect(thumb).toContain('name=small')
+  })
+
+  it('imageUrlFor / thumbUrlFor：其它 provider 沿用用户设置', () => {
+    const url = 'https://upload-bbs.miyoushe.com/upload/a.jpg'
+    expect(imageUrlFor(url, 'miyoushe', 'direct')).toBe(url)
+    const proxied = imageUrlFor(url, 'miyoushe', 'proxy')
+    expect(proxied).toContain('/api/image')
+    expect(proxied).not.toContain('stream=1')
+    expect(thumbUrlFor(url, 'miyoushe', 'direct')).toContain('x-oss-process=')
+    expect(thumbUrlFor('', 'weibo', 'direct')).toBe('')
+    expect(imageUrlFor('', 'weibo', 'direct')).toBe('')
+  })
+})
+
+describe('weibo 下载强制走服务端中转', () => {
+  it('downloadImage 对 weibo 不发起 fetch，直接 /api/download', async () => {
+    const fetchSpy = vi.fn(async () => ({ ok: true, blob: async () => new Blob(['x']) }))
+    vi.stubGlobal('fetch', fetchSpy)
+    const created: HTMLAnchorElement[] = []
+    // jsdom 里点 <a> 会触发未实现的导航，这里只做记录
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+    const appendSpy = vi
+      .spyOn(document.body, 'appendChild')
+      .mockImplementation((node: Node) => {
+        if (node instanceof HTMLAnchorElement) created.push(node)
+        return node
+      })
+    try {
+      const mode = await downloadImage(WEIBO_ORIGINAL, 'weibo')
+      expect(mode).toBe('relay')
+      expect(fetchSpy).not.toHaveBeenCalled()
+      expect(created.length).toBe(1)
+      expect(created[0].href).toContain('/api/download')
+      expect(created[0].href).toContain(encodeURIComponent(WEIBO_ORIGINAL))
+      expect(created[0].download).toBe('006APoFYly1g1abc.jpg')
+    } finally {
+      clickSpy.mockRestore()
+      appendSpy.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+})

@@ -39,6 +39,22 @@ export function imageModeFor(
   return provider === 'x' ? 'direct' : mode
 }
 
+/**
+ * 微博图床：*.sinaimg.cn。
+ * 实测：Chrome UA + 无 Referer（或第三方 Referer）直接请求返回 403，必须带
+ * `Referer: https://weibo.com/` 才 200，且响应没有 Access-Control-Allow-Origin。
+ * 因此微博图片既不能直连，也不能走 /api/image 默认的 302，只能 stream=1 由服务端透传。
+ */
+const WEIBO_IMAGE_HOST_RE = /(?:^|\.)sinaimg\.cn$/i
+
+/** 必须强制流式中转（/api/image?stream=1）的 provider */
+export const PROVIDER_STREAM_IMAGE: ReadonlySet<string> = new Set(['weibo'])
+
+/** 某个 provider 的图片是否必须走 /api/image?stream=1（不能直连、不能 302） */
+export function providerNeedsStream(provider: string): boolean {
+  return PROVIDER_STREAM_IMAGE.has(provider)
+}
+
 /** X-Proxy 媒体路径前缀：<host>/media/pbs.twimg.com/... */
 const X_PROXY_PBS_PREFIX = '/media/pbs.twimg.com/'
 
@@ -65,6 +81,14 @@ export function withThumb(url: string, width: number = GRID_THUMB_WIDTH): string
   // 网格缩略图直接做字符串规格替换为 !/b=（避免 URLSearchParams 对 ! 和 / 的重编码）
   if (parsed.hostname === 'channel.qpic.cn' || parsed.hostname.endsWith('.qpic.cn')) {
     return url.replace(/!(?:%2F|\/)(o|m|c)=/i, '!/b=')
+  }
+  // 微博图床：原图规格 /large/ 或 /orj<数字>/ 换成网格用的 /mw2000/（路径字符串替换，
+  // 其它 query 原样保留，避免 URLSearchParams 重编码）
+  if (WEIBO_IMAGE_HOST_RE.test(parsed.hostname)) {
+    const origin = parsed.origin
+    const rest = url.startsWith(origin) ? url.slice(origin.length) : parsed.pathname + parsed.search
+    const next = rest.replace(/^\/(?:large|orj\d+)\//, '/mw2000/')
+    return next === rest ? url : `${origin}${next}`
   }
   if (!RESIZABLE_HOSTS.some((pattern) => pattern.test(parsed.hostname))) return url
   // 已带 x-oss-process 的地址（库街区部分直链自带）会被整体覆盖为新参数
