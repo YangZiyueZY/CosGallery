@@ -755,6 +755,26 @@ describe("Bilibili fetchFeed 映射", () => {
 // ---------------------------------------------------------------------------
 
 describe("Bilibili fetchPost", () => {
+  it("搜索已带多图时跳过详情页，并缓存搜索级详情供 fetchPost 使用", async () => {
+    const results = Array.from({ length: 8 }, (_, index) =>
+      article(index, {
+        image_urls: [
+          `//i0.hdslb.com/bfs/new_dyn/a${index}.jpg`,
+          `//i1.hdslb.com/bfs/new_dyn/b${index}.jpg`
+        ]
+      })
+    );
+    const { calls, ctx } = fixtureContext({ results });
+    const store = new MemoryStringCache();
+    const provider = new BilibiliProvider({ store });
+    const page = await provider.fetchFeed(ctx, query(game("原神")));
+    expect(page.posts).toHaveLength(8);
+    expect(page.posts[0]!.images).toHaveLength(2);
+    expect(pageCalls(calls)).toHaveLength(0);
+    const detail = await provider.fetchPost(ctx, cv(0));
+    expect(detail?.images).toHaveLength(2);
+    expect(pageCalls(calls)).toHaveLength(0);
+  });
   it("数字 cv id 走 cv 页面 state：正文块 / 图片 / 统计 / tags 正确", async () => {
     const { calls, ctx } = fixtureContext();
     const detail = await newProvider().fetchPost(ctx, cv(0));

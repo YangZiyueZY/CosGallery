@@ -66,6 +66,8 @@ export const BILIBILI_GUEST_CACHE_KEY = "bilibili:guest";
 export const BILIBILI_GUEST_TTL_SECONDS = 21600;
 /** 详情 JSON 缓存 TTL（6 小时）。 */
 export const BILIBILI_DETAIL_TTL_SECONDS = 21600;
+/** 详情暂时拿不到时，用搜索结果构造的封面级详情缓存（10 分钟，避免反复打详情页）。 */
+export const BILIBILI_FALLBACK_TTL_SECONDS = 600;
 /** 详情 JSON 缓存键：bilibili:detail:<cv id>。 */
 export function bilibiliDetailCacheKey(cvId: string): string {
   return `bilibili:detail:${cvId}`;
@@ -353,17 +355,45 @@ export class BilibiliProvider implements Provider {
     descs: Map<string, string>
   ): Promise<FeedPost | null> {
     const item = candidate.item;
-    const article = await this.resolveArticle(context, candidate.cvId, true);
     const searchImages = normalizeImageList(item.image_urls);
-    const images = article && article.images.length > 0 ? article.images : searchImages;
+    // 老专栏的搜索结果 image_urls 已带多张正文图：直接使用，免去详情页请求（也降低 B 站风控）。
+    // 只有搜索只给 1 张封面（新专栏常见）时才抓详情补正文与多图。
+    let article: BilibiliArticle | null = null;
+    if (searchImages.length < 2) {
+      article = await this.resolveArticle(context, candidate.cvId, true);
+    }
+    let fallback: BilibiliArticle | null = null;
+    if (!article && searchImages.length > 0) {
+      fallback = {
+        cv_id: candidate.cvId,
+        opus_id: "",
+        title: candidate.title,
+        author: searchAuthor(item),
+        mid: digitsOf(item.mid),
+        created_at: searchCreatedAt(item),
+        text: candidate.desc,
+        images: searchImages,
+        cover: searchImages[0] ?? null,
+        stats: {
+          likes: statCount(item.like),
+          comments: statCount(item.reply),
+          views: statCount(item.view)
+        },
+        tags: candidate.topics
+      };
+      // 让后续 /api/posts/<id> 也能返回（否则详情 404）；10 分钟后可重试抓完整详情。
+      await this.writeDetail(candidate.cvId, fallback, BILIBILI_FALLBACK_TTL_SECONDS);
+    }
+    const effective = article ?? fallback;
+    const images = effective && effective.images.length > 0 ? effective.images : searchImages;
     if (images.length === 0) return null;
     const cover = images[0]!;
-    const text = (article?.text ?? "") || candidate.desc;
-    const author = article?.author || searchAuthor(item);
-    const title = pickBilibiliTitle(article?.title || candidate.title, text, author);
+    const text = (effective?.text ?? "") || candidate.desc;
+    const author = effective?.author || searchAuthor(item);
+    const title = pickBilibiliTitle(effective?.title || candidate.title, text, author);
     const tags = mergeBilibiliTags(
       extractBilibiliTopics(`${candidate.title} ${candidate.desc} ${text}`),
-      article?.tags ?? [],
+      effective?.tags ?? [],
       candidate.topics
     );
     // keywords 二步校验用「title + desc + 正文 + tags」合并文本：desc 不放进 text 字段，
@@ -375,7 +405,7 @@ export class BilibiliProvider implements Provider {
       post_url: bilibiliPostUrl(candidate.cvId),
       title,
       author,
-      created_at: article?.created_at || searchCreatedAt(item),
+      created_at: effective?.created_at || searchCreatedAt(item),
       cover: cover.url,
       images,
       image_count: images.length,
@@ -632,11 +662,14 @@ export class BilibiliProvider implements Provider {
    */
   private async fetchArticlePage(context: ProviderContext, cvId: string): Promise<{ html: string; finalUrl: string }> {
     let current = `${ARTICLE_PAGE_BASE}${cvId}/?from=search`;
+    const cookie = await this.readGuest();
+    const headers: Record<string, string> = { ...PAGE_HEADERS };
+    if (cookie) headers.Cookie = cookie;
     for (let hop = 0; hop < 4; hop += 1) {
       let response: Response;
       try {
         response = await context.fetch(current, {
-          headers: PAGE_HEADERS,
+          headers,
           signal: timeoutSignal(context.timeoutMs),
           redirect: "manual"
         });
@@ -689,8 +722,11 @@ export class BilibiliProvider implements Provider {
       const url = new URL(OPUS_DETAIL_URL);
       url.searchParams.set("timezone_offset", "-480");
       url.searchParams.set("id", opusId);
+      const cookie = await this.readGuest();
+      const headers: Record<string, string> = { ...API_HEADERS };
+      if (cookie) headers.Cookie = cookie;
       const response = await context.fetch(url.toString(), {
-        headers: API_HEADERS,
+        headers,
         signal: timeoutSignal(context.timeoutMs)
       });
       if (!response.ok) return null;
@@ -709,8 +745,11 @@ export class BilibiliProvider implements Provider {
     try {
       const url = new URL(VIEWINFO_URL);
       url.searchParams.set("id", cvId);
+      const cookie = await this.readGuest();
+      const headers: Record<string, string> = { ...API_HEADERS };
+      if (cookie) headers.Cookie = cookie;
       const response = await context.fetch(url.toString(), {
-        headers: API_HEADERS,
+        headers,
         signal: timeoutSignal(context.timeoutMs)
       });
       if (!response.ok) return null;
@@ -735,10 +774,14 @@ export class BilibiliProvider implements Provider {
     }
   }
 
-  private async writeDetail(cvId: string, article: BilibiliArticle): Promise<void> {
+  private async writeDetail(
+    cvId: string,
+    article: BilibiliArticle,
+    ttlSeconds: number = BILIBILI_DETAIL_TTL_SECONDS
+  ): Promise<void> {
     if (!this.store) return;
     try {
-      await this.store.set(bilibiliDetailCacheKey(cvId), JSON.stringify(article), BILIBILI_DETAIL_TTL_SECONDS);
+      await this.store.set(bilibiliDetailCacheKey(cvId), JSON.stringify(article), ttlSeconds);
     } catch {
       // 忽略缓存写入失败（下次现取）
     }
