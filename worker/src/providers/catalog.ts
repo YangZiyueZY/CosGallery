@@ -22,6 +22,10 @@ export interface ProviderOptions {
   xProxyBase?: string;
   /** X 媒体基址（env X_MEDIA_BASE）；为空时跟随 xProxyBase。 */
   xMediaBase?: string;
+  /** B 站 EdgeOne relay 基址（env BILI_RELAY_URL）；为空或缺少 secret 时直连 B 站。 */
+  biliRelayUrl?: string;
+  /** B 站 EdgeOne relay 共享密钥（env BILI_RELAY_SECRET）；绝不硬编码。 */
+  biliRelaySecret?: string;
 }
 
 export function createProviders(options: ProviderOptions = {}): Provider[] {
@@ -34,8 +38,12 @@ export function createProviders(options: ProviderOptions = {}): Provider[] {
     // 微博：复用共享字符串缓存存游客 SUB/SUBP（key 'weibo:guest'，TTL 6h）。
     new WeiboProvider({ store: cache }),
     // Bilibili 专栏：复用共享字符串缓存存游客 buvid（key 'bilibili:guest'）与详情 JSON
-    // （key 'bilibili:detail:<cv>'），TTL 均为 6h。
-    new BilibiliProvider({ store: cache }),
+    // （key 'bilibili:detail:<cv>'），TTL 均为 6h；配置了 EdgeOne relay 时上游走中转。
+    new BilibiliProvider({
+      store: cache,
+      relayUrl: options.biliRelayUrl ?? "",
+      relaySecret: options.biliRelaySecret ?? ""
+    }),
     new HoyolabProvider(),
     new XProvider({ base: options.xProxyBase ?? "", mediaBase: options.xMediaBase ?? "" })
   ];

@@ -383,6 +383,8 @@ pnpm exec wrangler rollback             # 回滚上一版本
 | `SKLAND_TOKEN`（可选） | 空 | 预置森空岛游客 token；不填自动申请并缓存 |
 | `X_PROXY_BASE` | `https://x.ailian.kdns.fr` | X (Twitter) **API** 地址（X-Proxy 部署地址）；X-Proxy 的搜索 Cookie 在其自己的 secret 里 |
 | `X_MEDIA_BASE` | `https://x.ailian.kdns.fr` | 浏览器加载 X 图片/视频的公开基址；本地开发也建议指向线上，避免 8787 只对本机可见 |
+| `BILI_RELAY_URL` | `https://bilibili-proxy.sumuxi.cfd` | B 站 EdgeOne 中转基址（`/api/relay`，HMAC 签名）；Cloudflare 出口直连 B 站常被 412 风控，生产走此中转。未配置或缺少 secret 时回退直连 |
+| `BILI_RELAY_SECRET`（Secret，不入库） | 空 | EdgeOne relay 共享密钥；用 `wrangler secret put BILI_RELAY_SECRET` 设置，值需与 EdgeOne 项目的 `BILI_RELAY_SECRET` 一致 |
 
 ### 6.2 后端（环境变量，见 `backend/cosgallery/config.py`）
 
@@ -522,7 +524,7 @@ docker compose up --build
 
 - [ ] 后端 `/api/health` 200，`X-API-Version: 1`
 - [ ] `/api/meta` 含八家 provider 与各游戏 sources
-- [ ] 八家 feed 各拉一次（米游社/森空岛/库街区/QQ 频道/微博/Bilibili/HoYoLAB/X）都有图（HoYoLAB 需 `COS_HOYOLAB_PROXY`，X 需 X-Proxy 与 `COS_X_PROXY_BASE` / `X_PROXY_BASE`；Bilibili 需要能访问 api.bilibili.com 与 www.bilibili.com）
+- [ ] 八家 feed 各拉一次（米游社/森空岛/库街区/QQ 频道/微博/Bilibili/HoYoLAB/X）都有图（HoYoLAB 需 `COS_HOYOLAB_PROXY`，X 需 X-Proxy 与 `COS_X_PROXY_BASE` / `X_PROXY_BASE`；Bilibili 生产 Worker 建议配置 `BILI_RELAY_URL` + `BILI_RELAY_SECRET` 走 EdgeOne 中转，否则直连 B 站易 412）
 - [ ] `X-Cache` 二次请求变 `HIT`
 - [ ] 429 有 `Retry-After` 与 `X-RateLimit-*`
 - [ ] `/api/image` 白名单外 URL 返回 400

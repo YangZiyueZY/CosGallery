@@ -39,9 +39,18 @@ export function resolveProviders(env: Env, deps: AppDeps): Provider[] {
   // X-Proxy 基址也是装配参数：改了就得重建 provider，否则 isolate 会一直用旧地址。
   const xProxyBase = envStr(env.X_PROXY_BASE, "");
   const xMediaBase = envStr(env.X_MEDIA_BASE, "");
-  const key = `${token}|${xProxyBase}|${xMediaBase}`;
+  // B 站 EdgeOne relay 同理：URL / secret 变更要重建 provider 才会生效。
+  const biliRelayUrl = envStr(env.BILI_RELAY_URL, "");
+  const biliRelaySecret = envStr(env.BILI_RELAY_SECRET, "");
+  const key = `${token}|${xProxyBase}|${xMediaBase}|${biliRelayUrl}|${biliRelaySecret}`;
   if (!sharedProviders || sharedProvidersToken !== key) {
-    sharedProviders = createProviders({ sklandToken: token, xProxyBase, xMediaBase });
+    sharedProviders = createProviders({
+      sklandToken: token,
+      xProxyBase,
+      xMediaBase,
+      biliRelayUrl,
+      biliRelaySecret
+    });
     sharedProvidersToken = key;
   }
   return sharedProviders;

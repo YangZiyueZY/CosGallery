@@ -28,9 +28,22 @@
  *   - MAX_PAGE=50（B 站搜索上限）；
  *   - 详情 JSON 用注入的 store 缓存（key 'bilibili:detail:<cv>'，TTL 6h）；
  *     详情失败不拖垮整页，降级为搜索结果里的封面 / desc / 标题 / 作者。
+ *
+ * 上游中转：配置了 env BILI_RELAY_URL + BILI_RELAY_SECRET（经 ProviderOptions 注入）时，
+ * api.bilibili.com / www.bilibili.com 的请求统一签名转发给 EdgeOne relay（见 lib/bili-relay.ts），
+ * 避免 Cloudflare 出口直连 B 站被 412 风控；未配置时全部直连，行为不变。
  */
 
 import { UpstreamError } from "../lib/errors";
+import {
+  biliFetch,
+  biliRelayConfig,
+  isRelayedResponse,
+  readSetCookies,
+  relayFinalUrl,
+  type BiliRelayConfig,
+  type BiliRelayOptions
+} from "../lib/bili-relay";
 import { readJsonSafe, timeoutSignal } from "../lib/http";
 import { joinQuery, matchesKeywords, normalizeKeywords } from "../lib/keywords";
 import type { StringCache } from "../lib/stringcache";
@@ -130,6 +143,10 @@ const SEARCH_ORDER = "pubdate" as const;
 export interface BilibiliOptions {
   /** 游客 Cookie 与详情 JSON 的缓存（不传则每次现取 / 不缓存）。 */
   store?: StringCache;
+  /** EdgeOne relay 基址（env BILI_RELAY_URL）；空串 = 直连 B 站。 */
+  relayUrl?: string;
+  /** EdgeOne relay 共享密钥（env BILI_RELAY_SECRET）；空串 = 直连 B 站。 */
+  relaySecret?: string;
 }
 
 interface PoolCursor {
@@ -187,9 +204,25 @@ export class BilibiliProvider implements Provider {
   readonly imageHosts: string[] = ["i0.hdslb.com", "i1.hdslb.com", "i2.hdslb.com", "i3.hdslb.com", "*.hdslb.com"];
 
   private readonly store: StringCache | null;
+  /** EdgeOne relay 配置（URL 或 secret 缺失时为 null = 直连）。 */
+  private readonly relay: BiliRelayConfig | null;
 
   constructor(options: BilibiliOptions = {}) {
     this.store = options.store ?? null;
+    this.relay = biliRelayConfig(options.relayUrl, options.relaySecret);
+  }
+
+  /**
+   * 上游 GET 统一入口：配置了 relay 时把 api.bilibili.com / www.bilibili.com 的请求
+   * 签名转发给 EdgeOne relay（见 lib/bili-relay.ts），否则保持直连。
+   */
+  private fetchUpstream(
+    context: ProviderContext,
+    url: string,
+    init: RequestInit = {},
+    options: BiliRelayOptions = {}
+  ): Promise<Response> {
+    return biliFetch(context, url, init, this.relay, options);
   }
 
   async fetchFeed(context: ProviderContext, query: FeedQuery): Promise<FeedPage> {
@@ -485,7 +518,7 @@ export class BilibiliProvider implements Provider {
    */
   private async mintGuest(context: ProviderContext): Promise<string> {
     try {
-      const response = await context.fetch(SPI_URL, {
+      const response = await this.fetchUpstream(context, SPI_URL, {
         headers: SEARCH_HEADERS,
         signal: timeoutSignal(context.timeoutMs)
       });
@@ -516,7 +549,7 @@ export class BilibiliProvider implements Provider {
     for (let hop = 0; hop < 3; hop += 1) {
       let response: Response;
       try {
-        response = await context.fetch(current, {
+        response = await this.fetchUpstream(context, current, {
           headers: PAGE_HEADERS,
           signal: timeoutSignal(context.timeoutMs),
           redirect: "manual"
@@ -552,11 +585,8 @@ export class BilibiliProvider implements Provider {
         }
         return "";
       }
-      const header = response.headers as Headers & { getSetCookie?: () => string[] };
-      const cookies =
-        typeof header.getSetCookie === "function"
-          ? header.getSetCookie()
-          : [response.headers.get("set-cookie") ?? ""];
+      // relay 把各跳的 Set-Cookie 收进 x-bili-set-cookie（精简 name=value 数组），优先读它。
+      const cookies = readSetCookies(response.headers);
       try {
         await response.body?.cancel();
       } catch {
@@ -584,7 +614,7 @@ export class BilibiliProvider implements Provider {
       if (cookie) headers.Cookie = `${cookie}; b_nut=${nut}`;
       let response: Response;
       try {
-        response = await context.fetch(url, {
+        response = await this.fetchUpstream(context, url, {
           headers,
           signal: timeoutSignal(context.timeoutMs)
         });
@@ -686,6 +716,8 @@ export class BilibiliProvider implements Provider {
    * 抓 cv 页面（桌面 UA + 搜索页 Referer）。
    * Worker 上游 fetch 统一 `redirect: "manual"`（契约 §3 运维必读），手动跟最多 3 跳，
    * 只允许跳到 https://www.bilibili.com / https://bilibili.com；网络异常抛 UpstreamError。
+   * 走 EdgeOne relay 时由 relay 自行跟随重定向：最终 URL 取响应头 x-bili-final-url，
+   * 不再手动跟跳（仍兼容 relay 意外返回 3xx 的情况）。
    */
   private async fetchArticlePage(context: ProviderContext, cvId: string): Promise<{ html: string; finalUrl: string }> {
     let current = `${ARTICLE_PAGE_BASE}${cvId}/?from=search`;
@@ -695,13 +727,32 @@ export class BilibiliProvider implements Provider {
     for (let hop = 0; hop < 4; hop += 1) {
       let response: Response;
       try {
-        response = await context.fetch(current, {
+        response = await this.fetchUpstream(context, current, {
           headers,
           signal: timeoutSignal(context.timeoutMs),
           redirect: "manual"
         });
       } catch (cause) {
         throw new UpstreamError("Bilibili 专栏正文请求失败，请稍后重试", this.id, cause);
+      }
+      if (isRelayedResponse(response)) {
+        // relay 已跟完重定向：最终 URL 以 x-bili-final-url 为准（形如 /opus/<id>）
+        const finalUrl = relayFinalUrl(response, current);
+        if (!response.ok) {
+          try {
+            await response.body?.cancel();
+          } catch {
+            // 忽略取消异常
+          }
+          return { html: "", finalUrl };
+        }
+        let html = "";
+        try {
+          html = await response.text();
+        } catch {
+          html = "";
+        }
+        return { html, finalUrl };
       }
       if (response.status >= 300 && response.status < 400) {
         const location = response.headers.get("location") ?? "";
@@ -752,7 +803,7 @@ export class BilibiliProvider implements Provider {
       const cookie = await this.readGuest();
       const headers: Record<string, string> = { ...API_HEADERS };
       if (cookie) headers.Cookie = cookie;
-      const response = await context.fetch(url.toString(), {
+      const response = await this.fetchUpstream(context, url.toString(), {
         headers,
         signal: timeoutSignal(context.timeoutMs)
       });
@@ -775,7 +826,7 @@ export class BilibiliProvider implements Provider {
       const cookie = await this.readGuest();
       const headers: Record<string, string> = { ...API_HEADERS };
       if (cookie) headers.Cookie = cookie;
-      const response = await context.fetch(url.toString(), {
+      const response = await this.fetchUpstream(context, url.toString(), {
         headers,
         signal: timeoutSignal(context.timeoutMs)
       });

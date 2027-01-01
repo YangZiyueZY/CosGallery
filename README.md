@@ -51,6 +51,7 @@
 - **来源按游戏自适应**：热门 / 最新 / 日榜 / 周榜 / 月榜 / 搜索 / Cos 话题 / Cos 搜索。每款游戏只显示它真正支持的来源，由 `/api/meta` 决定，前端不硬编码。**除 QQ 频道外，其余数据源均支持 `search` 关键词搜索。**
 - **微博数据源**：走微博 PC Ajax 搜索（`weibo.com/ajax/statuses/search`）与详情（`/ajax/statuses/show`），使用公开匿名游客 Cookie（`genvisitor2` 铸造，不消耗个人账号）；搜索逻辑与 X 源一致（10 分区、固定查询词池 `hot/latest`、`search` 用关键词并自动补 `cosplay`/游戏名、hasCos + 游戏别名过滤）；识别并返回帖子 `#话题#` 标签（`topic_struct` + 正文正则）；图片/视频 CDN 有严格 Referer 防盗链，服务端强制流式中转。
 - **Bilibili 数据源**：只搜 B 站**专栏**（`search_type=article`，`hot` 用 `order=click`、`latest`/`search` 用 `order=pubdate`），匿名游客 Cookie 来自 `/x/frontend/finger/spi`（`buvid3/buvid4`，缓存 6h，不消耗个人账号）；查询池/过滤与 X 源一致（10 分区、hasCos + 游戏别名、标签取 `#话题#`）；详情抓 `/read/cv<id>/?from=search` 跳转后的 `/opus/<id>` 页面并解析 `window.__INITIAL_STATE__.detail`，正文图片取 `MODULE_TYPE_CONTENT` 的 `pic.pics`；图片 CDN `i*.hdslb.com` 有 `ACAO:*` 和长缓存，网格缩略图用 `@640w.webp`。
+- **Bilibili 生产中转**：Cloudflare Worker 出口直连 B 站易被 412 风控；生产 Worker 配置 `BILI_RELAY_URL=https://bilibili-proxy.sumuxi.cfd` + `BILI_RELAY_SECRET`（Cloudflare secret，值为 EdgeOne relay 的 `BILI_RELAY_SECRET`），由 EdgeOne 中转签名转发 B 站 API/页面（HMAC-SHA256，仅 `api.bilibili.com`/`www.bilibili.com`）。未配置或 relay 不可用时自动回退直连。
 - **二步筛选（服务端）**：先按「数据源 + 游戏 + 来源」选分类，再添加自定义关键词（全部需出现，AND；可多个、可点标签）。关键词随 `GET /api/feed?keywords=` 传给后端，被拼进上游搜索关键词（如 `cosplay` + `kigurumi` → `cosplay kigurumi`），返回前再校验标题/正文/标签/作者；不预取全部分区，每页仍按原有分页拉取。
 - **米游社视频与标签**：米游社视频帖（`view_type=5`）用 `vod_list` 1080P mp4 播放；帖子标签（`topics`）随 feed/detail 返回。
 - **行优先网格**：相邻帖子左右并排；≥1200px 三列、≥640px 两列、手机上仍保持两列。

@@ -22,6 +22,10 @@ export interface Env {
   X_PROXY_BASE?: string;
   /** X 媒体（图片/视频）基址；为空时跟随 X_PROXY_BASE。 */
   X_MEDIA_BASE?: string;
+  /** B 站 EdgeOne relay 基址（Bilibili provider 上游中转）；为空或缺少 secret 时直连 B 站。 */
+  BILI_RELAY_URL?: string;
+  /** B 站 EdgeOne relay 共享密钥（`wrangler secret put BILI_RELAY_SECRET`）；不得写进仓库。 */
+  BILI_RELAY_SECRET?: string;
   /** 静态资源绑定（wrangler.toml 的 [assets]），用于 SPA 深链接回退。 */
   ASSETS?: Fetcher;
 }
