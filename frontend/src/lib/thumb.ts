@@ -48,7 +48,8 @@ export function imageModeFor(
 const WEIBO_IMAGE_HOST_RE = /(?:^|\.)sinaimg\.cn$/i
 
 /** 必须强制流式中转（/api/image?stream=1）的 provider */
-export const PROVIDER_STREAM_IMAGE: ReadonlySet<string> = new Set(['weibo'])
+// weibo：图床有 Referer 防盗链且无 CORS；skland：hycdn 无 Cache-Control（易被浏览器反复重新请求），统一流式以拿到可缓存的响应头
+export const PROVIDER_STREAM_IMAGE: ReadonlySet<string> = new Set(['weibo', 'skland'])
 
 /** 某个 provider 的图片是否必须走 /api/image?stream=1（不能直连、不能 302） */
 export function providerNeedsStream(provider: string): boolean {

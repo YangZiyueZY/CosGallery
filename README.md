@@ -59,7 +59,7 @@
 
 - **CDN 缩略图**：网格按 640px 取 webp 缩略图（原图 1.0~1.6 MB → 30~38 KB），**一页下载量从约 50 MB 降到约 1.3 MB**；灯箱与下载仍取原图。
 - **服务端只搬 JSON**：图片字节不经过后端、不落盘、不缓存，全部由浏览器直连 CDN。
-- **浏览器图片缓存**：生产 HTTPS 下注册 Service Worker（`frontend/public/sw.js`），对 `/api/image` 与图片 CDN 的 GET 请求做 Cache Storage cache-first（最多 600 条），滚动回看/刷新直接命中本地缓存；Service Worker 不可用的环境（局域网 HTTP）仍依赖服务器 `Cache-Control: public, max-age=86400` 的 HTTP 缓存。
+- **浏览器图片缓存**：`index.html` 头部尽早注册 Service Worker（`frontend/public/sw.js`），对 `/api/image` 与图片 CDN 的 GET 请求做 Cache Storage cache-first（最多 600 条），滚动回看/刷新直接命中本地缓存；森空岛图床（`bbs.hycdn.cn`）缺少 `Cache-Control`，其图片与微博一样统一走 `/api/image?stream=1`（响应带 `Cache-Control: public, max-age=86400`），因此 Service Worker 不可用的环境（局域网 HTTP）也能命中浏览器 HTTP 缓存。
 - **两级缓存**：Worker 用 Cache API（L1）+ D1（L2），后端用 SQLite；SWR（先返回旧值、后台刷新）+ 上游故障降级（`STALE-ERROR`）。
 - **屏外跳过渲染**：`content-visibility: auto`。
 

@@ -17,6 +17,12 @@
         }
       })();
     </script>
+    <script>
+      // 尽早注册图片缓存 Service Worker，避免首屏图片在 SW 接管前就发出而未被缓存
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/sw.js').catch(function () {});
+      }
+    </script>
     <meta name="description" content="COS 档案 · 聚合米游社 / 森空岛 / 库街区的 Cos 画廊，浏览、收藏与单图下载" />
     <title>COS 档案 · Cos 画廊</title>
   </head>

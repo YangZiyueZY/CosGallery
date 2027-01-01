@@ -41,13 +41,29 @@ describe('weibo 图床缩略图（sinaimg /large/ → /mw2000/）', () => {
   })
 })
 
-describe('weibo 强制流式（不能直连 / 不能 302）', () => {
-  it('providerNeedsStream 只对 weibo 为真', () => {
+describe('weibo / skland 强制流式（不能直连 / 不能 302）', () => {
+  it('providerNeedsStream 对 weibo 与 skland 为真，其它源为假', () => {
     expect(providerNeedsStream('weibo')).toBe(true)
-    for (const provider of ['x', 'miyoushe', 'kuro', 'skland', 'hoyolab', 'qq', '']) {
+    expect(providerNeedsStream('skland')).toBe(true)
+    for (const provider of ['x', 'miyoushe', 'kuro', 'hoyolab', 'qq', '']) {
       expect(providerNeedsStream(provider)).toBe(false)
     }
     expect(PROVIDER_STREAM_IMAGE.has('weibo')).toBe(true)
+    expect(PROVIDER_STREAM_IMAGE.has('skland')).toBe(true)
+  })
+
+  it('imageUrlFor / thumbUrlFor：skland 也走 stream=1（hycdn 无 Cache-Control）', () => {
+    const skland = 'https://bbs.hycdn.cn/image/common/20261231/1/abc.webp'
+    for (const mode of ['direct', 'proxy'] as const) {
+      const url = imageUrlFor(skland, 'skland', mode)
+      expect(url).toContain('/api/image')
+      expect(url).toContain('stream=1')
+      expect(url).toContain(encodeURIComponent(skland))
+    }
+    const thumb = thumbUrlFor(skland, 'skland', 'direct')
+    expect(thumb).toContain('/api/image')
+    expect(thumb).toContain('stream=1')
+    expect(thumb).toContain(encodeURIComponent(skland))
   })
 
   it('imageUrlFor：weibo 无论设置是 direct 还是 proxy 都走 stream=1，且用原图 URL', () => {
