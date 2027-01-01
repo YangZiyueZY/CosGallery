@@ -1,0 +1,193 @@
+{
+  "provider": "bilibili",
+  "game": "原神",
+  "source": "hot",
+  "keyword": "",
+  "count": null,
+  "cursor": null,
+  "next_cursor": null,
+  "has_more": false,
+  "fetched_at": "2027-01-01T00:00:00+08:00",
+  "cached": false,
+  "cache": "MISS",
+  "posts": [
+    {
+      "post_id": "345678901",
+      "provider": "bilibili",
+      "post_url": "https://www.bilibili.com/read/cv345678901",
+      "title": "原神 cos 专栏（mock 图 1）",
+      "author": "bili-mock-a",
+      "created_at": 1796634034,
+      "cover": "https://i0.hdslb.com/bfs/static/jinkela/long/images/512.png",
+      "image_count": 2,
+      "post_type": 0,
+      "video": null,
+      "tags": [
+        "原神",
+        "cosplay"
+      ],
+      "text": "#原神# #cosplay# 这是 Bilibili mock 专栏正文。",
+      "images": [
+        {
+          "url": "https://i0.hdslb.com/bfs/static/jinkela/long/images/512.png",
+          "width": 512,
+          "height": 512
+        },
+        {
+          "url": "https://i1.hdslb.com/bfs/static/jinkela/long/images/512.png",
+          "width": 512,
+          "height": 512
+        }
+      ]
+    },
+    {
+      "post_id": "345678902",
+      "provider": "bilibili",
+      "post_url": "https://www.bilibili.com/read/cv345678902",
+      "title": "绝区零 cos 专栏（mock 图 2）",
+      "author": "bili-mock-b",
+      "created_at": 1796634099,
+      "cover": "https://i2.hdslb.com/bfs/static/jinkela/long/images/512.png",
+      "image_count": 3,
+      "post_type": 0,
+      "video": null,
+      "tags": [
+        "绝区零",
+        "cosplay"
+      ],
+      "text": "#绝区零# #cosplay# 这是 Bilibili mock 专栏正文。",
+      "images": [
+        {
+          "url": "https://i2.hdslb.com/bfs/static/jinkela/long/images/512.png",
+          "width": 512,
+          "height": 512
+        },
+        {
+          "url": "https://i0.hdslb.com/bfs/face/member/noface.jpg",
+          "width": null,
+          "height": null
+        },
+        {
+          "url": "https://i0.hdslb.com/bfs/static/jinkela/long/images/512.png@100w.webp",
+          "width": 100,
+          "height": 100
+        }
+      ]
+    },
+    {
+      "post_id": "345678903",
+      "provider": "bilibili",
+      "post_url": "https://www.bilibili.com/read/cv345678903",
+      "title": "星穹铁道 cos 专栏（mock 图 3）",
+      "author": "bili-mock-c",
+      "created_at": 1796634165,
+      "cover": "https://i0.hdslb.com/bfs/static/jinkela/long/images/512.png@640w_1e_1c.webp",
+      "image_count": 2,
+      "post_type": 0,
+      "video": null,
+      "tags": [
+        "星穹铁道",
+        "cosplay"
+      ],
+      "text": "#星穹铁道# #cosplay# 这是 Bilibili mock 专栏正文。",
+      "images": [
+        {
+          "url": "https://i0.hdslb.com/bfs/static/jinkela/long/images/512.png@640w_1e_1c.webp",
+          "width": 640,
+          "height": 640
+        },
+        {
+          "url": "https://i0.hdslb.com/bfs/static/jinkela/long/images/512.png@640w.webp",
+          "width": 640,
+          "height": 640
+        }
+      ]
+    }
+  ],
+  "images": [
+    {
+      "url": "https://i0.hdslb.com/bfs/static/jinkela/long/images/512.png",
+      "post_id": "345678901",
+      "post_url": "https://www.bilibili.com/read/cv345678901",
+      "title": "原神 cos 专栏（mock 图 1）",
+      "author": "bili-mock-a",
+      "provider": "bilibili",
+      "index": 1,
+      "total": 2,
+      "width": 512,
+      "height": 512
+    },
+    {
+      "url": "https://i1.hdslb.com/bfs/static/jinkela/long/images/512.png",
+      "post_id": "345678901",
+      "post_url": "https://www.bilibili.com/read/cv345678901",
+      "title": "原神 cos 专栏（mock 图 1）",
+      "author": "bili-mock-a",
+      "provider": "bilibili",
+      "index": 2,
+      "total": 2,
+      "width": 512,
+      "height": 512
+    },
+    {
+      "url": "https://i2.hdslb.com/bfs/static/jinkela/long/images/512.png",
+      "post_id": "345678902",
+      "post_url": "https://www.bilibili.com/read/cv345678902",
+      "title": "绝区零 cos 专栏（mock 图 2）",
+      "author": "bili-mock-b",
+      "provider": "bilibili",
+      "index": 1,
+      "total": 3,
+      "width": 512,
+      "height": 512
+    },
+    {
+      "url": "https://i0.hdslb.com/bfs/face/member/noface.jpg",
+      "post_id": "345678902",
+      "post_url": "https://www.bilibili.com/read/cv345678902",
+      "title": "绝区零 cos 专栏（mock 图 2）",
+      "author": "bili-mock-b",
+      "provider": "bilibili",
+      "index": 2,
+      "total": 3,
+      "width": null,
+      "height": null
+    },
+    {
+      "url": "https://i0.hdslb.com/bfs/static/jinkela/long/images/512.png@100w.webp",
+      "post_id": "345678902",
+      "post_url": "https://www.bilibili.com/read/cv345678902",
+      "title": "绝区零 cos 专栏（mock 图 2）",
+      "author": "bili-mock-b",
+      "provider": "bilibili",
+      "index": 3,
+      "total": 3,
+      "width": 100,
+      "height": 100
+    },
+    {
+      "url": "https://i0.hdslb.com/bfs/static/jinkela/long/images/512.png@640w_1e_1c.webp",
+      "post_id": "345678903",
+      "post_url": "https://www.bilibili.com/read/cv345678903",
+      "title": "星穹铁道 cos 专栏（mock 图 3）",
+      "author": "bili-mock-c",
+      "provider": "bilibili",
+      "index": 1,
+      "total": 2,
+      "width": 640,
+      "height": 640
+    },
+    {
+      "url": "https://i0.hdslb.com/bfs/static/jinkela/long/images/512.png@640w.webp",
+      "post_id": "345678903",
+      "post_url": "https://www.bilibili.com/read/cv345678903",
+      "title": "星穹铁道 cos 专栏（mock 图 3）",
+      "author": "bili-mock-c",
+      "provider": "bilibili",
+      "index": 2,
+      "total": 2,
+      "width": 640,
+      "height": 640
+    }
+  ]
+}

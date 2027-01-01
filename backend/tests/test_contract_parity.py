@@ -66,7 +66,7 @@ async def test_refresh_invalid_values_are_400(api, value):
 
 @pytest.mark.parametrize("post_id", ["abc", "１２３", "原神", "12a", " 12 "])
 async def test_numeric_post_ids_rejected(api, post_id):
-    for provider in ("miyoushe", "kuro", "hoyolab", "weibo", "x"):
+    for provider in ("miyoushe", "kuro", "hoyolab", "weibo", "bilibili", "x"):
         resp = await api.client.get(f"/api/posts/{post_id}", params={"provider": provider})
         assert resp.status_code == 400, (provider, post_id)
     assert api.upstream.x_requests == [] or all(
@@ -90,6 +90,9 @@ async def test_skland_post_id_rule(api):
         ("hoyolab", "1.5"),
         ("miyoushe", "abc"),
         ("skland", "bad token with space"),
+        ("bilibili", "abc"),
+        ("bilibili", "0|1"),
+        ("bilibili", "1|0"),
     ],
 )
 async def test_invalid_cursors_return_400_not_502(api, provider, cursor):

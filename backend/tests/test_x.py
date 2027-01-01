@@ -921,6 +921,7 @@ async def test_api_meta_and_feed_for_x(api):
         "kuro",
         "qq",
         "weibo",
+        "bilibili",
         "hoyolab",
         "x",
     ]

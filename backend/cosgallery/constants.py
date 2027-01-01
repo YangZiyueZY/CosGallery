@@ -13,7 +13,7 @@ MAX_SEARCH_KEYWORD_LENGTH: Final[int] = 100
 
 #: 帖子 ID 规则（契约 §4.4）：纯 ASCII 数字或森空岛安全字符
 NUMERIC_POST_ID_PROVIDERS: Final[frozenset[str]] = frozenset(
-    {"miyoushe", "kuro", "hoyolab", "weibo", "x"}
+    {"miyoushe", "kuro", "hoyolab", "weibo", "bilibili", "x"}
 )
 
 #: 应用展示名（/api/meta 的 app 字段）
@@ -69,6 +69,12 @@ IMAGE_WHITELIST: Final[dict[str, tuple[frozenset[str], tuple[str, ...]]]] = {
             }
         ),
         (".sinaimg.cn",),
+    ),
+    # Bilibili 专栏图片 CDN（i0~i3.hdslb.com）：无需 Referer、带 ACAO 且强缓存，前端默认直连；
+    # 这里放行是为了收藏缩略图（/api/image?stream=1）、下载兜底与 /api/download
+    "bilibili": (
+        frozenset({"i0.hdslb.com", "i1.hdslb.com", "i2.hdslb.com", "i3.hdslb.com"}),
+        (".hdslb.com",),
     ),
     "hoyolab": (
         frozenset({"upload-os-bbs.hoyolab.com"}),

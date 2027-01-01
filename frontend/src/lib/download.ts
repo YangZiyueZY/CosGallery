@@ -56,12 +56,13 @@ export type DownloadMode = 'blob' | 'relay'
  *   - hoyolab：upload-os-bbs.hoyolab.com 无 ACAO（浏览器 fetch 会被 CORS 拦掉）
  *   - weibo：*.sinaimg.cn 无 ACAO，且不带 Referer: https://weibo.com/ 直接 403
  * 这些直接走中转，省掉一次必然失败的 fetch。
+ * bilibili（i0~i3.hdslb.com）带 ACAO: * 与强缓存，默认 fetch → blob，失败才回落中转。
  */
 const RELAY_ONLY_PROVIDERS: ReadonlySet<string> = new Set(['skland', 'hoyolab', 'weibo'])
 
 /**
  * 单图下载：
- *   - miyoushe / kuro 图片 CDN 带 ACAO:* → fetch → blob → a[download]
+ *   - miyoushe / kuro / bilibili 图片 CDN 带 ACAO:* → fetch → blob → a[download]
  *   - skland / hoyolab 图片无 ACAO → 走 ${API_BASE}/api/download?url= 直接 a 标签（服务端 attachment）
  * 直连失败时自动回落到服务端中转，保证「点了就能下」。
  */

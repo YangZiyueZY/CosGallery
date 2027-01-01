@@ -1,4 +1,4 @@
-"""数据源实现包：miyoushe / skland / kuro / qq / weibo / hoyolab / x。"""
+"""数据源实现包：miyoushe / skland / kuro / qq / weibo / bilibili / hoyolab / x。"""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import httpx
 
 from ..config import Settings
 from .base import FeedPage, GameSpec, Provider, ProviderMeta, SourceSpec, flatten_images
+from .bilibili import BilibiliProvider
 from .hoyolab import HoyolabProvider
 from .kuro import KuroProvider
 from .miyoushe import MiyousheProvider
@@ -17,6 +18,7 @@ from .weibo import WeiboProvider
 from .x import XProvider
 
 __all__ = [
+    "BilibiliProvider",
     "FeedPage",
     "GameSpec",
     "HoyolabProvider",
@@ -40,6 +42,7 @@ PROVIDER_ORDER: tuple[str, ...] = (
     "kuro",
     "qq",
     "weibo",
+    "bilibili",
     "hoyolab",
     "x",
 )
@@ -50,6 +53,7 @@ _PROVIDER_CLASSES: dict[str, type] = {
     "kuro": KuroProvider,
     "qq": QqProvider,
     "weibo": WeiboProvider,
+    "bilibili": BilibiliProvider,
     "hoyolab": HoyolabProvider,
     "x": XProvider,
 }

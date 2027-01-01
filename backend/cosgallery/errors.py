@@ -56,7 +56,9 @@ ERROR_RESPONSES: Final[dict[int | str, dict[str, Any]]] = {
     500: {"model": ErrorResponse, "description": "服务器内部错误"},
     502: {
         "model": ErrorResponse,
-        "description": "上游（米游社 / 森空岛 / 库街区 / HoYoLAB / X-Proxy）请求失败",
+        "description": (
+            "上游（米游社 / 森空岛 / 库街区 / QQ 频道 / 微博 / Bilibili / HoYoLAB / X-Proxy）请求失败"
+        ),
     },
     503: {"model": ErrorResponse, "description": "上游连续失败，正在降级"},
 }

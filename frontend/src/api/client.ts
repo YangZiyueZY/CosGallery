@@ -92,6 +92,8 @@ export function thumbUrl(
  *   - weibo：图床（*.sinaimg.cn）有防盗链且无 ACAO → 强制 /api/image?stream=1 透传，
  *     既不能直连也不能用默认 302（浏览器直连必然 403）。
  *   - x：X-Proxy 媒体自带 ACAO 但后端取不到 → 强制直连。
+ *   - bilibili：i*.hdslb.com 自带 ACAO: * 与长缓存（1 年），不走 stream=1，
+ *     按用户设置直连 / 302，仅网格缩略图加 @640w.webp 后缀。
  *   - 其它：沿用 imageModeFor 的现有行为（用户设置）。
  */
 export function imageUrlFor(

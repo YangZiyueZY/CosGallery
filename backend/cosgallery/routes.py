@@ -48,6 +48,10 @@ _UPSTREAM_GENERIC: Final[str] = "上游请求失败，请稍后重试"
 _WEIBO_PAGE_CURSOR: Final[re.Pattern[str]] = re.compile(r"[1-9][0-9]*")
 _WEIBO_QUERY_CURSOR: Final[re.Pattern[str]] = re.compile(r"[0-9]+\|[1-9][0-9]*")
 
+#: Bilibili 游标：search 是 "{page}|{offset}"，hot/latest 是 "{queryIndex}|{page}|{offset}"
+_BILIBILI_SEARCH_CURSOR: Final[re.Pattern[str]] = re.compile(r"[1-9][0-9]*\|[0-9]+")
+_BILIBILI_QUERY_CURSOR: Final[re.Pattern[str]] = re.compile(r"[0-9]+\|[1-9][0-9]*\|[0-9]+")
+
 
 async def get_ctx(request: Request) -> AppContext:
     """取应用上下文；未跑 lifespan（如 ASGITransport 测试）时按需初始化。"""
@@ -186,6 +190,13 @@ def _validate_cursor_for_provider(provider_id: str, source: str, cursor: str | N
                 raise InvalidCursorError("翻页游标无效")
         elif _WEIBO_QUERY_CURSOR.fullmatch(cursor) is None:
             raise InvalidCursorError("翻页游标无效")
+    elif provider_id == "bilibili":
+        # 与 Worker 一致：search 只接受 "{page}|{offset}"，hot/latest 只接受 "{queryIndex}|{page}|{offset}"
+        if source == "search":
+            if _BILIBILI_SEARCH_CURSOR.fullmatch(cursor) is None:
+                raise InvalidCursorError("翻页游标无效")
+        elif _BILIBILI_QUERY_CURSOR.fullmatch(cursor) is None:
+            raise InvalidCursorError("翻页游标无效")
 
 
 # ---------------------------------------------------------------------------
@@ -282,7 +293,7 @@ async def feed(
     ctx: CtxDep,
     provider: str = Query(
         default="miyoushe",
-        description="数据源：miyoushe / skland / kuro / qq / weibo / hoyolab / x",
+        description="数据源：miyoushe / skland / kuro / qq / weibo / bilibili / hoyolab / x",
     ),
     game: str | None = Query(default=None, description="游戏名或别名；省略=该源首款游戏"),
     source: str | None = Query(
@@ -359,7 +370,7 @@ async def feed(
     tags=["帖子"],
     summary="单帖详情",
     description=(
-        "按帖子 ID 取详情（多数据源通用）。miyoushe/kuro/hoyolab/weibo/x 的 post_id 须为纯 ASCII 数字，"
+        "按帖子 ID 取详情（多数据源通用）。miyoushe/kuro/hoyolab/weibo/bilibili/x 的 post_id 须为纯 ASCII 数字，"
         "skland/qq 须匹配 ^[A-Za-z0-9_-]{1,64}$。不存在返回 404 not_found（缓存仅 90s）；"
         "按 post_id 缓存 post_ttl（1800s），refresh=1 跳过缓存。"
     ),
@@ -370,7 +381,7 @@ async def post_detail(
     ctx: CtxDep,
     provider: str = Query(
         default="miyoushe",
-        description="数据源：miyoushe / skland / kuro / qq / weibo / hoyolab / x",
+        description="数据源：miyoushe / skland / kuro / qq / weibo / bilibili / hoyolab / x",
     ),
     refresh: str | None = Query(
         default=None, pattern="^[01]?$", description="仅接受 0 或 1（1 = 跳过缓存）"

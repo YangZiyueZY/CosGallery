@@ -45,6 +45,14 @@ export const IMAGE_HOST_POLICY: readonly ImageHostRule[] = [
     provider: "weibo",
     exact: [],
     suffixes: [".sinaimg.cn"]
+  },
+  {
+    // Bilibili 专栏图床：i0..i3.hdslb.com（*.hdslb.com 后缀兜底）。CDN 有
+    // Access-Control-Allow-Origin: * 与强缓存，无需 Referer、前端默认直连；
+    // 白名单只服务于 /api/image?stream=1、/api/download 与 proxy 场景。
+    provider: "bilibili",
+    exact: ["i0.hdslb.com", "i1.hdslb.com", "i2.hdslb.com", "i3.hdslb.com"],
+    suffixes: [".hdslb.com"]
   }
 ];
 

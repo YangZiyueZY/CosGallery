@@ -245,10 +245,10 @@ describe("Weibo provider 配置与 meta", () => {
     expect(game("cosplay").aliases).toEqual(["cosplay", "Cosplay 综合", "综合"]);
   });
 
-  it("注册顺序为 miyoushe/skland/kuro/qq/weibo/hoyolab/x（共 7 个 provider）", () => {
+  it("注册顺序为 miyoushe/skland/kuro/qq/weibo/bilibili/hoyolab/x（共 8 个 provider）", () => {
     const ids = createProviders({ stringCache: new MemoryStringCache() }).map((provider) => provider.id);
-    expect(ids).toEqual(["miyoushe", "skland", "kuro", "qq", "weibo", "hoyolab", "x"]);
-    expect(ids).toHaveLength(7);
+    expect(ids).toEqual(["miyoushe", "skland", "kuro", "qq", "weibo", "bilibili", "hoyolab", "x"]);
+    expect(ids).toHaveLength(8);
   });
 });
 

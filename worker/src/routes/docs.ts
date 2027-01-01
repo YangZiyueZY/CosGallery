@@ -226,7 +226,7 @@ function buildOpenApi(version: string) {
       title: "cosgallery API",
       version,
     description:
-      "公开只读画廊 API，共 7 个 provider（固定顺序：miyoushe 米游社 / skland 森空岛 / kuro 库街区 / qq QQ 频道 / weibo 微博 / hoyolab HoYoLAB / x X (Twitter)）。网页前端暂时隐藏 x（展示前 6 个数据源），API /api/meta 仍返回全部 7 个。全部接口为 GET、无需鉴权；游戏与 source 以 /api/meta 为准（米游社 curated 已下线移除，QQ 仅 hot/latest；微博 10 个分区与 X 一致，均支持 hot/latest/search）。错误模型见 components.schemas.Error。"
+      "公开只读画廊 API，共 8 个 provider（固定顺序：miyoushe 米游社 / skland 森空岛 / kuro 库街区 / qq QQ 频道 / weibo 微博 / bilibili Bilibili / hoyolab HoYoLAB / x X (Twitter)）。网页前端暂时隐藏 x（展示前 7 个数据源），API /api/meta 仍返回全部 8 个。全部接口为 GET、无需鉴权；游戏与 source 以 /api/meta 为准（米游社 curated 已下线移除，QQ 仅 hot/latest；微博 / Bilibili 10 个分区与 X 一致，均支持 hot/latest/search）。Bilibili 为专栏图文（无视频，post_type 恒 0、video 恒 null），hot/latest 游标为 {queryIndex}|{page}|{offset}、search 游标为 {page}|{offset}。错误模型见 components.schemas.Error。"
   },
   servers: [{ url: "/", description: "当前站点" }],
   paths: {
@@ -269,7 +269,7 @@ function buildOpenApi(version: string) {
         tags: ["画廊"],
         summary: "帖子/图片列表（游标分页）",
         parameters: [
-          { name: "provider", in: "query", schema: { type: "string", enum: ["miyoushe", "skland", "kuro", "qq", "weibo", "hoyolab", "x"], default: "miyoushe" } },
+          { name: "provider", in: "query", schema: { type: "string", enum: ["miyoushe", "skland", "kuro", "qq", "weibo", "bilibili", "hoyolab", "x"], default: "miyoushe" } },
           { name: "game", in: "query", schema: { type: "string" }, description: "游戏名或别名，默认该源首款游戏；响应与缓存键统一回显 game.id" },
           {
             name: "source",
@@ -305,8 +305,8 @@ function buildOpenApi(version: string) {
         tags: ["帖子"],
         summary: "单帖详情",
         parameters: [
-          { name: "post_id", in: "path", required: true, schema: { type: "string" }, description: "miyoushe/kuro/hoyolab/weibo/x 为 ^[0-9]+$；skland/qq 为 ^[A-Za-z0-9_-]{1,64}$" },
-          { name: "provider", in: "query", schema: { type: "string", enum: ["miyoushe", "skland", "kuro", "qq", "weibo", "hoyolab", "x"], default: "miyoushe" } },
+          { name: "post_id", in: "path", required: true, schema: { type: "string" }, description: "miyoushe/kuro/hoyolab/weibo/bilibili/x 为 ^[0-9]+$；skland/qq 为 ^[A-Za-z0-9_-]{1,64}$（bilibili 为专栏 cv id）" },
+          { name: "provider", in: "query", schema: { type: "string", enum: ["miyoushe", "skland", "kuro", "qq", "weibo", "bilibili", "hoyolab", "x"], default: "miyoushe" } },
           { name: "refresh", in: "query", description: "仅支持 0 或 1（其它值返回 400）", schema: { type: "integer", enum: [0, 1], default: 0 } }
         ],
         responses: {
@@ -325,7 +325,7 @@ function buildOpenApi(version: string) {
         summary: "图片代理（默认 302 到源站，stream=1 流式透传）",
         parameters: [
           { name: "url", in: "query", required: true, schema: { type: "string" } },
-          { name: "provider", in: "query", required: false, schema: { type: "string", enum: ["miyoushe", "skland", "kuro", "hoyolab", "qq", "weibo"] }, description: "可选，限定白名单分组（未知 provider 返回 400）；weibo 分组为 *.sinaimg.cn" },
+          { name: "provider", in: "query", required: false, schema: { type: "string", enum: ["miyoushe", "skland", "kuro", "hoyolab", "qq", "weibo", "bilibili"] }, description: "可选，限定白名单分组（未知 provider 返回 400）；weibo 分组为 *.sinaimg.cn；bilibili 分组为 i0..i3.hdslb.com 与 *.hdslb.com" },
           { name: "stream", in: "query", required: false, schema: { type: "string", enum: ["0", "1"] }, description: "默认 0（302 到源站 CDN）；1 = 服务端流式透传字节。weibo（*.sinaimg.cn）因防盗链一律强制流式，即使传 0/省略也不 302" }
         ],
         responses: {
@@ -357,7 +357,7 @@ function buildOpenApi(version: string) {
         summary: "图片下载（attachment，上限 20 MB）",
         parameters: [
           { name: "url", in: "query", required: true, schema: { type: "string" } },
-          { name: "provider", in: "query", required: false, schema: { type: "string", enum: ["miyoushe", "skland", "kuro", "hoyolab", "qq", "weibo"] }, description: "可选，限定白名单分组（未知 provider 返回 400）；weibo 分组为 *.sinaimg.cn" }
+          { name: "provider", in: "query", required: false, schema: { type: "string", enum: ["miyoushe", "skland", "kuro", "hoyolab", "qq", "weibo", "bilibili"] }, description: "可选，限定白名单分组（未知 provider 返回 400）；weibo 分组为 *.sinaimg.cn；bilibili 分组为 i0..i3.hdslb.com 与 *.hdslb.com" }
         ],
         responses: {
           "200": { description: "图片二进制（attachment）", content: { "image/*": { schema: { type: "string", format: "binary" } } } },

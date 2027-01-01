@@ -40,7 +40,7 @@ describe("QqProvider", () => {
   const provider = new QqProvider();
   const context = { fetch: vi.fn() as unknown as FetchLike, timeoutMs: 5000 };
 
-  it("meta 暴露 4 个游戏与 hot/latest 来源，且注册顺序为 miyoushe/skland/kuro/qq/weibo/hoyolab/x", () => {
+  it("meta 暴露 4 个游戏与 hot/latest 来源，且注册顺序为 miyoushe/skland/kuro/qq/weibo/bilibili/hoyolab/x", () => {
     expect(provider.id).toBe("qq");
     expect(provider.name).toBe("QQ 频道");
     expect(provider.games.map((g) => g.id)).toEqual(["原神", "绝区零", "蔚蓝档案", "鸣潮"]);
@@ -49,7 +49,7 @@ describe("QqProvider", () => {
       expect(g.sources.map((s) => s.id)).toEqual(["hot", "latest"]);
     }
     const ids = createProviders({ stringCache: new MemoryStringCache() }).map((p) => p.id);
-    expect(ids).toEqual(["miyoushe", "skland", "kuro", "qq", "weibo", "hoyolab", "x"]);
+    expect(ids).toEqual(["miyoushe", "skland", "kuro", "qq", "weibo", "bilibili", "hoyolab", "x"]);
   });
 
   it("fetchFeed 发送 sortOption（hot=0/latest=1）、游标原样透传与正确 headers/body", async () => {

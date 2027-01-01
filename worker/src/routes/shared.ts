@@ -105,6 +105,15 @@ export function ensureValidCursor(
       if (!/^[0-9]+\|[1-9][0-9]*$/.test(cursor)) throw badRequest("翻页游标无效");
       return;
     }
+    case "bilibili": {
+      // hot/latest："{queryIndex}|{page}|{offset}"；search："{page}|{offset}"
+      if (source === "search") {
+        if (!/^[1-9][0-9]*\|[0-9]+$/.test(cursor)) throw badRequest("翻页游标无效");
+        return;
+      }
+      if (!/^[0-9]+\|[1-9][0-9]*\|[0-9]+$/.test(cursor)) throw badRequest("翻页游标无效");
+      return;
+    }
     case "x": {
       // hot/latest："{queryPoolIndex}|{X cursor}"；search：X-Proxy 原始游标
       if (/^[0-9]+\|[\x21-\x7e]*$/.test(cursor)) {

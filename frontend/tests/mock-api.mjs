@@ -6,6 +6,8 @@
  * （真实米游社公开数据快照，图片直链指向真实 CDN，因此浏览器可真实解码）。
  * 森空岛 / 库街区条目复用同一批图片直链：只为验证前端的「多源 + 下载分流」逻辑，
  * 真实三源数据由 backend/ 负责。
+ * Bilibili 用 tests/fixtures/bilibili.json（真实 hdslb.com 直链，覆盖 @640w.webp
+ * 网格缩略图与灯箱原图两条路径）；其余源复用 feed.json。
  *
  * 用法：
  *   node tests/mock-api.mjs --port 8974
@@ -19,6 +21,7 @@ import { fileURLToPath } from 'node:url'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const FIXTURE = path.join(HERE, 'fixtures', 'feed.json')
+const BILIBILI_FIXTURE = path.join(HERE, 'fixtures', 'bilibili.json')
 
 const args = new Map()
 for (let i = 2; i < process.argv.length; i += 2) {
@@ -28,6 +31,30 @@ const PORT = Number(args.get('port') || process.env.MOCK_PORT || 8974)
 const PAGE_SIZE = Number(args.get('page-size') || 30)
 
 const fixture = JSON.parse(fs.readFileSync(FIXTURE, 'utf8'))
+const bilibiliFixture = JSON.parse(fs.readFileSync(BILIBILI_FIXTURE, 'utf8'))
+
+/** Bilibili：与 X / 微博一致的 10 个分区，每个分区 热门 / 最新 / 搜索 三个来源 */
+const BILIBILI_GAMES = [
+  ['原神', '原神', ['OP', '原']],
+  ['绝区零', '绝区零', ['ZZZ']],
+  ['星穹铁道', '星穹铁道', ['SR']],
+  ['鸣潮', '鸣潮', ['MC']],
+  ['终末地', '终末地', ['EF']],
+  ['白银之城', '白银之城', ['BSZC']],
+  ['异环', '异环', ['YH']],
+  ['蔚蓝档案', '蔚蓝档案', ['BA']],
+  ['明日方舟', '明日方舟', ['AK']],
+  ['cosplay', 'Cosplay 综合', []]
+].map(([id, name, aliases]) => ({
+  id,
+  name,
+  aliases,
+  sources: [
+    { id: 'hot', label: '热门' },
+    { id: 'latest', label: '最新' },
+    { id: 'search', label: '搜索' }
+  ]
+}))
 
 const META = {
   app: 'Cos 画廊',
@@ -127,6 +154,11 @@ const META = {
           ]
         }
       ]
+    },
+    {
+      id: 'bilibili',
+      name: 'Bilibili',
+      games: BILIBILI_GAMES
     }
   ],
   limits: { max_count: 500, default_count: null }
@@ -137,7 +169,11 @@ const IMAGE_HOSTS = [
   'upload-bbs.mihoyo.com',
   'bbs.hycdn.cn',
   'assets.skland.com',
-  'prod-alicdn-community.kurobbs.com'
+  'prod-alicdn-community.kurobbs.com',
+  'i0.hdslb.com',
+  'i1.hdslb.com',
+  'i2.hdslb.com',
+  'i3.hdslb.com'
 ]
 
 function allowedHost(hostname) {
@@ -146,7 +182,8 @@ function allowedHost(hostname) {
     hostname.endsWith('.miyoushe.com') ||
     hostname.endsWith('.mihoyo.com') ||
     hostname.endsWith('.hycdn.cn') ||
-    hostname.endsWith('.kurobbs.com')
+    hostname.endsWith('.kurobbs.com') ||
+    hostname.endsWith('.hdslb.com')
   )
 }
 
@@ -195,15 +232,21 @@ function findGame(providerId, gameId) {
   return provider.games.find((game) => game.id === gameId || game.aliases.includes(gameId)) ?? provider.games[0]
 }
 
+/** 各 provider 的 fixture：Bilibili 用真实的 hdslb 直链，其余复用米游社快照 */
+function fixtureFor(providerId) {
+  return providerId === 'bilibili' ? bilibiliFixture : fixture
+}
+
 /** 把 fixture 重贴到请求的 provider / game / source 上 */
 function buildFeed(providerId, game, sourceId) {
   const providerName = META.providers.find((item) => item.id === providerId)?.name ?? providerId
-  const posts = fixture.posts.map((post) => ({
+  const sourceFixture = fixtureFor(providerId)
+  const posts = sourceFixture.posts.map((post) => ({
     ...post,
     provider: providerId,
     images: post.images.map((image) => ({ ...image }))
   }))
-  const images = fixture.images.map((image) => ({
+  const images = sourceFixture.images.map((image) => ({
     ...image,
     provider: providerId,
     title: providerName === '米游社' ? image.title : `[mock·${providerName}] ${image.title}`
@@ -372,7 +415,10 @@ const server = http.createServer(async (req, res) => {
   if (pathname.startsWith('/api/posts/')) {
     const postId = decodeURIComponent(pathname.replace('/api/posts/', ''))
     const providerId = searchParams.get('provider') || 'miyoushe'
-    const post = fixture.posts.find((item) => String(item.post_id) === postId)
+    const post =
+      fixtureFor(providerId).posts.find((item) => String(item.post_id) === postId) ??
+      fixture.posts.find((item) => String(item.post_id) === postId) ??
+      bilibiliFixture.posts.find((item) => String(item.post_id) === postId)
     if (!post) return fail(res, 404, '帖子不存在', 'not_found')
     return send(res, 200, {
       post_id: post.post_id,

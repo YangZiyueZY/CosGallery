@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 from conftest import (
+    BILIBILI_PHOTO_IDS,
     HOYOLAB_POST_ID,
     KURO_VIDEO_COVER,
     KURO_VIDEO_ID,
@@ -220,6 +221,13 @@ async def test_feed_kuro_video_post_contract(api):
         ("kuro", "鸣潮", "hot", ["Cosplay"], "库街区正文 0"),
         ("hoyolab", "原神", "cos", ["Cosplay"], f"HoYoLAB 正文 {HOYOLAB_POST_ID}"),
         (
+            "bilibili",
+            "原神",
+            "hot",
+            ["原神", "cos正片"],
+            "原神 cosplay 正文 0\n第二段正文 0",
+        ),
+        (
             "x",
             "原神",
             "hot",
@@ -254,6 +262,7 @@ async def test_feed_posts_tags_and_text(api, provider, game, source, tags, text)
         ("skland", "6540000", ["创作者应援", "赫拉格"]),
         ("kuro", "1570000000000000000", ["Cosplay", "清宵"]),
         ("hoyolab", HOYOLAB_POST_ID, ["Cosplay"]),
+        ("bilibili", BILIBILI_PHOTO_IDS[0], ["原神", "cos正片"]),
         ("x", X_PHOTO_TWEET_ID, []),
         ("weibo", WEIBO_PHOTO_IDS[0], ["原神"]),
     ],

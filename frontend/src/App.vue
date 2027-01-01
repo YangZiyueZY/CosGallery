@@ -123,7 +123,7 @@ onBeforeUnmount(() => {
             COS 档案 · 多源 Cos 画廊 <span class="mono">{{ version }}</span>
           </p>
           <p class="site-foot__note">
-            图像版权归原作者所有 · 数据来自米游社 / 森空岛 / 库街区 / QQ 频道 / 微博 / HoYoLAB 公开接口
+            图像版权归原作者所有 · 数据来自米游社 / 森空岛 / 库街区 / QQ 频道 / 微博 / Bilibili / HoYoLAB 公开接口
           </p>
           <p class="site-foot__hint mono">← → 切换 · ESC 关闭 · 点击作品查看大图</p>
         </div>

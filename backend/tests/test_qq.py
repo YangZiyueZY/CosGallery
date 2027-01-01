@@ -174,7 +174,16 @@ async def qq_env(tmp_path: Path):
 
 
 def test_registration_meta_and_whitelist():
-    assert PROVIDER_ORDER == ("miyoushe", "skland", "kuro", "qq", "weibo", "hoyolab", "x")
+    assert PROVIDER_ORDER == (
+        "miyoushe",
+        "skland",
+        "kuro",
+        "qq",
+        "weibo",
+        "bilibili",
+        "hoyolab",
+        "x",
+    )
     assert "qq" not in NUMERIC_POST_ID_PROVIDERS
     p = QqProvider(make_settings(Path("/tmp/qq-meta-test")))
     meta = p.list_meta()

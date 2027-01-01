@@ -1,7 +1,8 @@
 """pytest 公共 fixture：完全隔离（tmp_path）+ 假上游（httpx.MockTransport）。
 
 - 每个用例用独立 tmp_path 构造 Settings(base_dir=tmp_path)，SQLite 缓存也只写临时目录；
-- 三个 provider 的上游（米游社 / 森空岛 / 库街区）与图片 CDN 全部由 FakeUpstream 应答，
+ - 全部 provider 的上游（米游社 / 森空岛 / 库街区 / QQ 频道 / 微博 / Bilibili / HoYoLAB / X-Proxy）
+   与图片 CDN 全部由 FakeUpstream 应答，
   测试进程**不产生任何外网连接**；
 - proxy 置空，避免误走真实代理。
 """
@@ -13,6 +14,7 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -1309,9 +1311,357 @@ def weibo_statuses_by_id() -> dict[str, dict[str, Any]]:
     return by_id
 
 
+#: Bilibili 假数据主机（搜索 / 匿名 Cookie 在 api.bilibili.com，专栏详情页在 www.bilibili.com）
+BILIBILI_API_HOST = "api.bilibili.com"
+BILIBILI_WEB_HOST = "www.bilibili.com"
+BILIBILI_B3 = "FAKE-buvid3-3-9f2c"
+BILIBILI_B4 = "FAKE-buvid4-4-7a1e"
+BILIBILI_GUEST_COOKIE = f"buvid3={BILIBILI_B3}; buvid4={BILIBILI_B4}"
+BILIBILI_REFERER = "https://search.bilibili.com/"
+#: 默认搜索页里的专栏（cv id 都是 10 位纯数字）
+BILIBILI_PHOTO_IDS = [f"90000000{i:02d}" for i in range(10)]
+BILIBILI_NON_ARTICLE_ID = "9000000101"
+BILIBILI_NO_COS_ID = "9000000102"
+BILIBILI_WUWA_ID = "9000000103"
+BILIBILI_OTHER_GAME_ID = "9000000104"
+BILIBILI_SILVER_ID = "9000000105"
+BILIBILI_DEGRADE_ID = "9000000106"
+BILIBILI_DETAIL_ONLY_ID = "9000000107"
+BILIBILI_NO_IMAGE_ID = "9000000100"
+BILIBILI_HSR_ID = "9000000108"
+BILIBILI_MISSING_ID = "9000000999"
+
+
+def bilibili_image_url(
+    tag: str, index: int = 0, *, scheme: str = "//", host: int = 0
+) -> str:
+    """B 站图片地址：搜索封面是 //i0.hdslb.com/...，详情 pic 是 http://i0.hdslb.com/...。"""
+
+    return f"{scheme}i{host}.hdslb.com/bfs/article/{tag}-{index}.jpg"
+
+
+def bilibili_search_item(
+    cv_id: str,
+    *,
+    title: str,
+    desc: str,
+    author: str = "bili作者",
+    pubdate: int = 1795000000,
+    image_urls: list[str] | None = None,
+    view: int = 1000,
+    like: int = 100,
+    reply: int = 5,
+    kind: str = "article",
+) -> dict[str, Any]:
+    """一条专栏搜索结果（字段与线上 search_type=article 一致）。"""
+
+    return {
+        "type": kind,
+        "id": cv_id,
+        "mid": 123456,
+        "title": title,
+        "desc": desc,
+        "author": author,
+        "pubdate": pubdate,
+        "pub_time": pubdate,
+        "image_urls": list(image_urls or []),
+        "view": view,
+        "like": like,
+        "reply": reply,
+        "category_id": 1,
+        "category_name": "专栏",
+        "is_official": False,
+        "is_rk1": False,
+        "is_fold": False,
+        "is_comment": True,
+        "template_id": 4,
+        "sub_type": 0,
+    }
+
+
+def bilibili_search_payload(
+    items: list[dict[str, Any]], *, page: int = 1, num_pages: int = 1
+) -> dict[str, Any]:
+    return {
+        "code": 0,
+        "message": "OK",
+        "data": {
+            "page": page,
+            "pagesize": 20,
+            "numResults": len(items),
+            "numPages": num_pages,
+            "result": list(items),
+        },
+    }
+
+
+def bilibili_paragraph_text(text: str) -> dict[str, Any]:
+    """MODULE_TYPE_CONTENT 的文本段（para_type=1，text.nodes[].word.words）。"""
+
+    return {
+        "para_type": 1,
+        "text": {
+            "nodes": [
+                {"type": "TEXT_NODE_TYPE_WORD", "word": {"words": text, "style": {}}}
+            ]
+        },
+    }
+
+
+def bilibili_paragraph_images(pics: list[dict[str, Any]]) -> dict[str, Any]:
+    """MODULE_TYPE_CONTENT 的图片段（para_type=2，pic.pics[]）。"""
+
+    return {"para_type": 2, "pic": {"pics": list(pics)}}
+
+
+def bilibili_opus_detail(
+    cv_id: str,
+    *,
+    opus_id: str = "1000000000000000001",
+    title: str = "专栏标题",
+    author: str = "bili作者",
+    pub_ts: int = 1796000000,
+    paragraphs: list[dict[str, Any]] | None = None,
+    topics: list[str] | None = None,
+    cover: list[dict[str, Any]] | None = None,
+    like: int = 12,
+    comment: int = 3,
+) -> dict[str, Any]:
+    """opus 详情对象（与 opus/detail 的 data.item 同构，也是页面 __INITIAL_STATE__.detail）。"""
+
+    modules: list[dict[str, Any]] = [
+        {"module_type": "MODULE_TYPE_TITLE", "module_title": {"text": title}},
+        {
+            "module_type": "MODULE_TYPE_AUTHOR",
+            "module_author": {
+                "name": author,
+                "mid": 123456,
+                "face": "https://i0.hdslb.com/bfs/face/author.jpg",
+                "pub_ts": str(pub_ts),
+                "pub_time": "2027-01-01 10:00:00",
+            },
+        },
+        {
+            "module_type": "MODULE_TYPE_STAT",
+            "module_stat": {
+                "like": {"count": like},
+                "comment": {"count": comment},
+                "favorite": {"count": 1},
+                "coin": {"count": 0},
+                "forward": {"count": 0},
+            },
+        },
+    ]
+    if cover:
+        modules.append(
+            {
+                "module_type": "MODULE_TYPE_TOP",
+                "module_top": {"display": {"album": {"pics": list(cover)}}},
+            }
+        )
+    if topics:
+        modules.append(
+            {
+                "module_type": "MODULE_TYPE_TOPIC",
+                "module_topic": {"topics": [{"name": name} for name in topics]},
+            }
+        )
+    modules.append(
+        {
+            "module_type": "MODULE_TYPE_CONTENT",
+            "module_content": {"paragraphs": list(paragraphs or [])},
+        }
+    )
+    return {
+        "id_str": opus_id,
+        "type": "DYNAMIC_TYPE_WORD",
+        "basic": {
+            "comment_id_str": str(1000 + int(cv_id[-4:])),
+            "rid_str": cv_id,
+            "uid": 123456,
+            "title": f"{title} - 哔哩哔哩",
+        },
+        "modules": modules,
+    }
+
+
+def bilibili_state_page(detail: dict[str, Any] | None = None, *, extra: str = "") -> str:
+    """专栏详情页 HTML：内嵌 window.__INITIAL_STATE__={...};（detail 为 None 时是没有 detail 的壳）。"""
+
+    state: dict[str, Any] = {"detail": detail} if detail is not None else {"readInfo": {"id": 0}}
+    return (
+        "<!DOCTYPE html><html><head><title>专栏</title></head><body>"
+        + extra
+        + "<script>window.__INITIAL_STATE__="
+        + json.dumps(state, ensure_ascii=False)
+        + ";</script></body></html>"
+    )
+
+
+def bilibili_default_items() -> list[dict[str, Any]]:
+    """默认搜索页（20 条）：10 条原神 cos 图帖 + 各类应被跳过 / 归到别区的条目。"""
+
+    items: list[dict[str, Any]] = []
+    for i in range(10):
+        items.append(
+            bilibili_search_item(
+                BILIBILI_PHOTO_IDS[i],
+                title=f'<em class="keyword">原神</em> cosplay 原神コス {i}',
+                desc=f"#原神# 原神 cosplay 摘要 {i}",
+                author=f"coser{i}",
+                pubdate=1795000000 + i,
+                image_urls=[bilibili_image_url(f"gs{i}", 0)],
+                view=1000 + i,
+                like=100 + i,
+                reply=10 + i,
+            )
+        )
+    items.extend(
+        [
+            bilibili_search_item(
+                BILIBILI_NON_ARTICLE_ID,
+                title="原神 cosplay 视频投稿",
+                desc="#原神# 视频",
+                kind="video",
+                image_urls=[bilibili_image_url("video", 0)],
+            ),
+            bilibili_search_item(
+                BILIBILI_NO_COS_ID,
+                title="今日はいい天気ですね",
+                desc="日常随笔专栏，没有相关关键词",
+                image_urls=[bilibili_image_url("nocos", 0)],
+            ),
+            bilibili_search_item(
+                BILIBILI_WUWA_ID,
+                title="鳴潮 cosplayer コスプレ",
+                desc="#鸣潮# 鳴潮 cosplay",
+                author="wuwa-coser",
+                image_urls=[bilibili_image_url("wuwa", 0)],
+            ),
+            bilibili_search_item(
+                BILIBILI_OTHER_GAME_ID,
+                title="碧蓝航线 cosplay 企业",
+                desc="碧蓝航线 cosplay",
+                image_urls=[bilibili_image_url("other", 0)],
+            ),
+            bilibili_search_item(
+                BILIBILI_SILVER_ID,
+                title="白银之城 cosplay SilverPalace",
+                desc="#白银之城# cosplay",
+                image_urls=[bilibili_image_url("silver", 0)],
+            ),
+            bilibili_search_item(
+                BILIBILI_DEGRADE_ID,
+                title="原神 cosplay 详情缺失帖",
+                desc="#原神# 原神 cosplay 摘要（详情页 404）",
+                author="degrade",
+                pubdate=1795100000,
+                image_urls=[bilibili_image_url("degrade", 0)],
+            ),
+            bilibili_search_item(
+                BILIBILI_DETAIL_ONLY_ID,
+                title="原神 cosplay 详情补图帖",
+                desc="#原神# 原神 cosplay 摘要（搜索无封面）",
+                author="detail-only",
+                pubdate=1795200000,
+                image_urls=[],
+            ),
+            bilibili_search_item(
+                BILIBILI_NO_IMAGE_ID,
+                title="原神 cosplay 无图帖",
+                desc="#原神# 原神 cosplay 无图",
+                image_urls=[],
+            ),
+            bilibili_search_item(
+                BILIBILI_HSR_ID,
+                title="星穹铁道 cosplay 星铁",
+                desc="#星穹铁道# cosplay",
+                image_urls=[bilibili_image_url("hsr", 0)],
+            ),
+            dict(items[0]),  # 同一次响应里的重复 id
+        ]
+    )
+    return items
+
+
+def bilibili_default_pages() -> dict[str, str]:
+    """cv id -> 专栏详情页 HTML（10 条原神帖 + 详情补图帖 + 无图帖有详情，其余 404）。"""
+
+    pages: dict[str, str] = {}
+    for i in range(10):
+        detail = bilibili_opus_detail(
+            BILIBILI_PHOTO_IDS[i],
+            opus_id=f"10000000000000{i:05d}",
+            title=f"原神 cosplay 原神コス {i}",
+            author=f"coser{i}",
+            pub_ts=1796000000 + i,
+            topics=["原神", "cos正片"],
+            cover=[
+                {
+                    "url": bilibili_image_url(f"gs{i}", 9, scheme="http://"),
+                    "width": 1080,
+                    "height": 1920,
+                }
+            ],
+            paragraphs=[
+                bilibili_paragraph_text(f"原神 cosplay 正文 {i}"),
+                bilibili_paragraph_images(
+                    [
+                        {
+                            "url": bilibili_image_url(f"detail{i}", 0, scheme="http://"),
+                            "width": 1080,
+                            "height": 1920,
+                        },
+                        {
+                            "url": bilibili_image_url(f"detail{i}", 1, scheme="//", host=1),
+                            "width": 1080,
+                            "height": 1920,
+                        },
+                    ]
+                ),
+                bilibili_paragraph_text(f"第二段正文 {i}"),
+            ],
+            like=100 + i,
+            comment=10 + i,
+        )
+        pages[BILIBILI_PHOTO_IDS[i]] = bilibili_state_page(detail)
+    pages[BILIBILI_DETAIL_ONLY_ID] = bilibili_state_page(
+        bilibili_opus_detail(
+            BILIBILI_DETAIL_ONLY_ID,
+            opus_id="1000000000000090001",
+            title="原神 cosplay 详情补图帖",
+            author="detail-only",
+            pub_ts=1795200000,
+            paragraphs=[
+                bilibili_paragraph_text("原神 cosplay 详情补图帖正文"),
+                bilibili_paragraph_images(
+                    [
+                        {
+                            "url": bilibili_image_url("detail-only", 0, scheme="http://"),
+                            "width": 1080,
+                            "height": 1920,
+                        }
+                    ]
+                ),
+            ],
+        )
+    )
+    pages[BILIBILI_NO_IMAGE_ID] = bilibili_state_page(
+        bilibili_opus_detail(
+            BILIBILI_NO_IMAGE_ID,
+            opus_id="1000000000000090002",
+            title="原神 cosplay 无图帖",
+            author="noimage",
+            pub_ts=1795300000,
+            paragraphs=[bilibili_paragraph_text("原神 cosplay 无图帖正文")],
+        )
+    )
+    return pages
+
+
 @dataclass
 class FakeUpstream:
-    """可编程的假上游：五个 provider + 图片 CDN。"""
+    """可编程的假上游：各 provider 的上游接口 + 图片 CDN。"""
 
     #: 米游社
     miyoushe_list: dict[str, Any] = field(default_factory=miyoushe_list_payload)
@@ -1376,6 +1726,28 @@ class FakeUpstream:
     weibo_expired_once: bool = False
     weibo_visitor_status: int = 200
     weibo_visitor_body: str | None = None
+    #: Bilibili（bilibili provider）：搜索页 / 按「keyword|page」定制的页 / 专栏详情页 / 匿名 Cookie / 错误注入
+    bilibili_search: dict[str, Any] = field(
+        default_factory=lambda: bilibili_search_payload(bilibili_default_items())
+    )
+    bilibili_search_pages: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: cv id -> 专栏详情页 HTML（/read/cv<id>/ 直接 200）
+    bilibili_pages: dict[str, str] = field(default_factory=bilibili_default_pages)
+    #: cv id -> opus id（/read/cv<id>/ 302 到 /opus/<opus_id>）
+    bilibili_redirects: dict[str, str] = field(default_factory=dict)
+    #: opus id -> 专栏页 HTML（无 detail 的跳转壳）
+    bilibili_opus_pages: dict[str, str] = field(default_factory=dict)
+    #: opus id -> opus/detail API 响应
+    bilibili_opus_details: dict[str, dict[str, Any]] = field(default_factory=dict)
+    bilibili_viewinfo: dict[str, dict[str, Any]] = field(default_factory=dict)
+    bilibili_status: int = 200
+    bilibili_bad_json: bool = False
+    #: 搜索响应的 code（-352 / -509 / -412 是风控）
+    bilibili_code: int = 0
+    #: 只有第一次搜索返回该 code（验证重铸 Cookie 后重试一次）
+    bilibili_code_once: int = 0
+    #: finger/spi（匿名 Cookie）的 HTTP 状态
+    bilibili_finger_status: int = 200
     #: 图片 CDN
     image_bytes: bytes = IMAGE_BYTES
     image_status: int = 200
@@ -1398,9 +1770,13 @@ class FakeUpstream:
     x_requests: list[httpx.Request] = field(default_factory=list)
     weibo_requests: list[httpx.Request] = field(default_factory=list)
     weibo_visitor_requests: list[httpx.Request] = field(default_factory=list)
+    bilibili_requests: list[httpx.Request] = field(default_factory=list)
+    bilibili_web_requests: list[httpx.Request] = field(default_factory=list)
+    bilibili_finger_requests: list[httpx.Request] = field(default_factory=list)
     _skland_denied: bool = False
     _kuro_denied: bool = False
     _weibo_denied: bool = False
+    _bilibili_denied: bool = False
 
     @property
     def vod_signature_ok(self) -> bool | None:
@@ -1429,6 +1805,10 @@ class FakeUpstream:
             return await self._weibo(request)
         if host == WEIBO_VISITOR_HOST:
             return await self._weibo_visitor(request)
+        if host == BILIBILI_API_HOST:
+            return await self._bilibili(request)
+        if host == BILIBILI_WEB_HOST:
+            return await self._bilibili_web(request)
         if host == VOD_HOST:
             return await self._vod(request)
         return await self._image(request)
@@ -1656,6 +2036,93 @@ class FakeUpstream:
                 json={"RequestId": "fake-vod-request", "PlayInfoList": {"PlayInfo": []}},
             )
         return httpx.Response(200, json=vod_play_payload())
+
+    async def _bilibili(self, request: httpx.Request) -> httpx.Response:
+        """api.bilibili.com：匿名 Cookie（finger/spi）、专栏搜索、opus/detail 兜底。"""
+
+        self.bilibili_requests.append(request)
+        if self.feed_delay:
+            await asyncio.sleep(self.feed_delay)
+        path = request.url.path
+        if path == "/x/frontend/finger/spi":
+            self.bilibili_finger_requests.append(request)
+            if self.bilibili_finger_status != 200:
+                return httpx.Response(self.bilibili_finger_status, text="finger failure")
+            return httpx.Response(
+                200,
+                json={"code": 0, "message": "0", "data": {"b_3": BILIBILI_B3, "b_4": BILIBILI_B4}},
+            )
+        if path == "/x/web-interface/search/type":
+            if self.bilibili_status != 200:
+                return httpx.Response(self.bilibili_status, text="bilibili failure")
+            if self.bilibili_bad_json:
+                return httpx.Response(200, text="<html>not json</html>")
+            if self.bilibili_code_once and not self._bilibili_denied:
+                self._bilibili_denied = True
+                return httpx.Response(
+                    200,
+                    json={"code": self.bilibili_code_once, "message": "风控", "data": None},
+                )
+            if self.bilibili_code != 0:
+                return httpx.Response(
+                    200,
+                    json={"code": self.bilibili_code, "message": "风控", "data": None},
+                )
+            params = request.url.params
+            key = f"{params.get('keyword', '')}|{params.get('page', '1')}"
+            return httpx.Response(
+                200, json=self.bilibili_search_pages.get(key, self.bilibili_search)
+            )
+        if path == "/x/polymer/web-dynamic/v1/opus/detail":
+            payload = self.bilibili_opus_details.get(request.url.params.get("id", ""))
+            if payload is None:
+                return httpx.Response(
+                    200, json={"code": -404, "message": "啥都木有", "data": None}
+                )
+            return httpx.Response(200, json=payload)
+        if path == "/x/article/viewinfo":
+            payload = self.bilibili_viewinfo.get(request.url.params.get("id", ""))
+            if payload is None:
+                return httpx.Response(
+                    200, json={"code": 62002, "message": "稿件不可见", "data": None}
+                )
+            return httpx.Response(200, json=payload)
+        return httpx.Response(404, text="not found")
+
+    async def _bilibili_web(self, request: httpx.Request) -> httpx.Response:
+        """www.bilibili.com：专栏详情页 /read/cv<id>/（200 HTML 或 302 到 /opus/<opus_id>）。"""
+
+        self.bilibili_web_requests.append(request)
+        if self.feed_delay:
+            await asyncio.sleep(self.feed_delay)
+        path = request.url.path
+        match = re.fullmatch(r"/read/cv([0-9]+)/?", path)
+        if match is not None:
+            cv_id = match.group(1)
+            opus_id = self.bilibili_redirects.get(cv_id)
+            if opus_id:
+                return httpx.Response(
+                    302,
+                    headers={
+                        "location": f"https://{BILIBILI_WEB_HOST}/opus/{opus_id}?from=search"
+                    },
+                )
+            page = self.bilibili_pages.get(cv_id)
+            if page is None:
+                return httpx.Response(404, text="not found")
+            return httpx.Response(
+                200, text=page, headers={"content-type": "text/html; charset=utf-8"}
+            )
+        match = re.fullmatch(r"/opus/([0-9]+)", path)
+        if match is not None:
+            page = self.bilibili_opus_pages.get(match.group(1))
+            if page is None:
+                return httpx.Response(404, text="not found")
+            return httpx.Response(
+                200, text=page, headers={"content-type": "text/html; charset=utf-8"}
+            )
+        return httpx.Response(404, text="not found")
+
 
     async def _image(self, request: httpx.Request) -> httpx.Response:
         self.image_requests.append(request)

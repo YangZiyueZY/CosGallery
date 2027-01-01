@@ -521,8 +521,8 @@ docker compose up --build
 ## 9. 部署核对清单
 
 - [ ] 后端 `/api/health` 200，`X-API-Version: 1`
-- [ ] `/api/meta` 含五家 provider 与各游戏 sources
-- [ ] 五家 feed 各拉一次（米游社/森空岛/库街区/HoYoLAB/X）都有图（HoYoLAB 需 `COS_HOYOLAB_PROXY`，X 需 X-Proxy 与 `COS_X_PROXY_BASE` / `X_PROXY_BASE`）
+- [ ] `/api/meta` 含八家 provider 与各游戏 sources
+- [ ] 八家 feed 各拉一次（米游社/森空岛/库街区/QQ 频道/微博/Bilibili/HoYoLAB/X）都有图（HoYoLAB 需 `COS_HOYOLAB_PROXY`，X 需 X-Proxy 与 `COS_X_PROXY_BASE` / `X_PROXY_BASE`；Bilibili 需要能访问 api.bilibili.com 与 www.bilibili.com）
 - [ ] `X-Cache` 二次请求变 `HIT`
 - [ ] 429 有 `Retry-After` 与 `X-RateLimit-*`
 - [ ] `/api/image` 白名单外 URL 返回 400

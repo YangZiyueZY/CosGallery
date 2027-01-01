@@ -30,6 +30,7 @@ def test_factory_builds_standalone_app(tmp_path):
         "kuro",
         "qq",
         "weibo",
+        "bilibili",
         "hoyolab",
         "x",
     }

@@ -34,7 +34,7 @@ graph LR
     Assets["Workers Assets<br/>托管 frontend/dist 静态前端"]
     Hono["Hono 路由 app.ts<br/>health / meta / feed / posts / media / docs"]
     MW["中间件与上下文<br/>请求上下文(X-Request-ID) · CORS · 限流(/api/health 豁免)<br/>参数归一化 · Header Envelope 安全头/Cache-Control"]
-    ProvW["Providers 适配层<br/>miyoushe · skland · kuro · qq · weibo · hoyolab · x"]
+    ProvW["Providers 适配层<br/>miyoushe · skland · kuro · qq · weibo · bilibili · hoyolab · x"]
     CacheW["分层缓存 LayeredCache + CacheService<br/>L0 Memory → L1 Cache API → L2 D1(api_cache)<br/>TTL / SWR / 单飞 inflight / 后台刷新 waitUntil"]
     MediaW["Media 代理 routes/media.ts<br/>/api/image · /api/download · /api/video"]
     Hono --> MW
@@ -56,7 +56,7 @@ graph LR
     PyCtx --> MediaPy
   end
 
-  Upstream["上游社区与代理<br/>米游社 · 森空岛 · 库街区 · QQ gotrpc · HoYoLAB(bbs-api-os) · X-Proxy<br/>图片/视频 CDN"]
+  Upstream["上游社区与代理<br/>米游社 · 森空岛 · 库街区 · QQ gotrpc · 微博 · Bilibili 专栏 · HoYoLAB(bbs-api-os) · X-Proxy<br/>图片/视频 CDN"]
 
   Web -- "同源访问 /api/* 或 VITE_API_BASE" --> Domain
   Blog -- "跨源 fetch /api/*" --> Cors
@@ -76,8 +76,8 @@ graph LR
 
 ### 1.1 前端数据源可见性与 API 全量能力的关系
 
-- **API 层固定注册 7 个 provider**，顺序严格为：`miyoushe`（米游社）、`skland`（森空岛）、`kuro`（库街区）、`qq`（QQ 频道）、`weibo`（微博）、`hoyolab`（HoYoLAB）、`x`（X (Twitter)）。两端 `createProviders()` / `PROVIDER_ORDER` 一致，`/api/meta` 返回全部 7 个。
-- **网页前端只展示 6 个数据源**：Vue 前端在 `frontend/src/stores/gallery.ts` 中通过 `HIDDEN_PROVIDER_IDS = new Set(['x'])` 过滤掉 `x`，不渲染 X 数据源入口。**这只是 UI 隐藏**：X 的 provider 代码、上游 X-Proxy 接入与 `provider=x` API 调用全部保留且可用。
+- **API 层固定注册 8 个 provider**，顺序严格为：`miyoushe`（米游社）、`skland`（森空岛）、`kuro`（库街区）、`qq`（QQ 频道）、`weibo`（微博）、`bilibili`（Bilibili）、`hoyolab`（HoYoLAB）、`x`（X (Twitter)）。两端 `createProviders()` / `PROVIDER_ORDER` 一致，`/api/meta` 返回全部 8 个。
+- **网页前端只展示 7 个数据源**：Vue 前端在 `frontend/src/stores/gallery.ts` 中通过 `HIDDEN_PROVIDER_IDS = new Set(['x'])` 过滤掉 `x`，不渲染 X 数据源入口。**这只是 UI 隐藏**：X 的 provider 代码、上游 X-Proxy 接入与 `provider=x` API 调用全部保留且可用。
 - 前端筛选行（游戏、source 列表）严格由 `/api/meta` 返回的 `providers[].games[].sources` 驱动，不硬编码各源能力。
 
 ### 1.2 9 个 API 路径总览（与两端 OpenAPI `paths` 一致）
@@ -85,7 +85,7 @@ graph LR
 | # | 方法与路径 | 用途 | 服务端缓存 / HTTP Cache-Control |
 |---|---|---|---|
 | 1 | `GET /api/health` | 进程健康探针（不打上游） | 不缓存；豁免限流；`no-store` |
-| 2 | `GET /api/meta` | 元信息（7 provider 的游戏、别名、sources、limits） | 600s；`no-store` |
+| 2 | `GET /api/meta` | 元信息（8 provider 的游戏、别名、sources、limits） | 600s；`no-store` |
 | 3 | `GET /api/feed` | 按 provider + game + source 拉取列表并展开扁平 `images[]` | 600s（SWR）；`no-store` |
 | 4 | `GET /api/posts/{post_id}` | 单帖详情（正文块、原图、标签、视频直链） | 1800s（404 空结果 90s）；`no-store` |
 | 5 | `GET /api/image` | 默认 302 到白名单源站 CDN；`stream=1` 时流式透传（拒 SVG） | 不写服务端 JSON 缓存；成功 `public, max-age=86400` |
@@ -133,7 +133,7 @@ graph LR
    - cursor：trim；空串或 "null"/"none"/"undefined"（忽略大小写）视为未传；最长 2048；
              再按 provider/source 校验游标语法（如米游社数字 last_id、库街区正整数页码、QQ 可见 ASCII 的 feedAttchInfo 等）
    - refresh：仅接受省略 / "" / "0" / "1"；"true"、"2" 等一律 400
-   - post_id（详情接口，不做 trim）：miyoushe/kuro/hoyolab/weibo/x 须匹配 ^[0-9]+$；skland/qq 须匹配 ^[A-Za-z0-9_-]{1,64}$
+   - post_id（详情接口，不做 trim）：miyoushe/kuro/hoyolab/weibo/bilibili/x 须匹配 ^[0-9]+$；skland/qq 须匹配 ^[A-Za-z0-9_-]{1,64}$
   ▼
 ④ 源健康检查（ProviderHealth / ProviderHealthRegistry）：
    - 窗口内连续失败达到阈值（默认 60s 内 5 次）判定为 degraded → 后续回源失败返回 503 upstream_unavailable；
@@ -215,7 +215,7 @@ graph LR
 |---|---|---|---|
 | **定位** | 图片**显示兜底**：默认 302 到源站 CDN（浏览器直连，省流量）；`stream=1` 时服务端流式透传（供 `fetch→blob` / 收藏缓存等需 CORS 的场景） | 图片**保存到本地**下载中转：解决无 CORS 源无法 `fetch → blob` 的问题 | **QQ 视频跨源播放**中转：绕过 QQ 视频 CDN 对第三方 Referer 的 404 防盗链 |
 | **典型调用方** | 前端 `imageMode=proxy` 时的画廊卡片与灯箱图片；微博与森空岛图片强制走本接口流式 | 前端下载按钮（森空岛/HoYoLAB/微博直接调用；其它源直连 blob 失败时回退） | Vue 前端灯箱 `LightboxPane.vue` 中 `provider === "qq"` 或 `provider === "weibo"` 的视频播放源 |
-| **域名白名单** | 按 provider 分组匹配图片域名：`miyoushe`（`*.miyoushe.com`/`*.mihoyo.com` 等）、`skland`（`bbs.hycdn.cn`/`*.hycdn.cn`/`assets.skland.com`）、`kuro`（`*.kurobbs.com`）、`hoyolab`（`upload-os-bbs.hoyolab.com`/`*.hoyolab.com`）、`qq`（`channel.qpic.cn`/`channelr.photo.store.qq.com`/`*.qpic.cn`）、`weibo`（`wx1~wx4.sinaimg.cn`/`*.sinaimg.cn`）。可选参数 `provider` 限定分组，省略取并集（**不含 `x`**） | 与 `/api/image` 完全相同的图片白名单与可选 `provider` 参数 | `qchannelvideo.photo.qq.com`（QQ，不带 Referer）与 `f.video.weibocdn.com`（微博，带 `Referer: https://weibo.com/`）（精确主机匹配） |
+| **域名白名单** | 按 provider 分组匹配图片域名：`miyoushe`（`*.miyoushe.com`/`*.mihoyo.com` 等）、`skland`（`bbs.hycdn.cn`/`*.hycdn.cn`/`assets.skland.com`）、`kuro`（`*.kurobbs.com`）、`hoyolab`（`upload-os-bbs.hoyolab.com`/`*.hoyolab.com`）、`qq`（`channel.qpic.cn`/`channelr.photo.store.qq.com`/`*.qpic.cn`）、`weibo`（`wx1~wx4.sinaimg.cn`/`*.sinaimg.cn`）、`bilibili`（`i0~i3.hdslb.com`/`*.hdslb.com`）。可选参数 `provider` 限定分组，省略取并集（**不含 `x`**） | 与 `/api/image` 完全相同的图片白名单与可选 `provider` 参数 | `qchannelvideo.photo.qq.com`（QQ，不带 Referer）与 `f.video.weibocdn.com`（微博，带 `Referer: https://weibo.com/`）（精确主机匹配） |
 | **URL 基础校验（不过 → 400 `bad_request`）** | 仅 `https:`；端口仅 443（或省略）；禁止 userinfo；长度 ≤2048；拒绝反斜杠 `\` 与控制字符；hostname 转小写并剥离末尾单个 `.` 后匹配白名单 | 同 `/api/image` | 同左基础校验（https / 443 / 无 userinfo / ≤2048 / 无反斜杠控制符），hostname 须在视频白名单内 |
 | **上游请求与重定向** | 默认 302：**不请求上游**，仅白名单校验后 `Location` 指向源站，响应带 `Referrer-Policy: no-referrer`；`stream=1` 时 `redirect: manual`，遇 301/302/303/307/308 逐跳校验 `Location`（新地址必须同样过白名单与分组校验，Worker 先 `cancel()` 上一跳 body），**最多 3 跳**，超跳返回 502 | 与 `/api/image` 完全相同（manual 逐跳校验 ≤3 跳） | `redirect: manual` 逐跳校验（同样最多 3 跳且每跳过视频白名单）；**上游请求头不携带 `Referer`**（并带 `Accept-Encoding: identity`） |
 | **Range / 流控制** | 默认 302（空 body，不搬运字节）；`stream=1` 时全量流式返回（200），不缓冲全图 | `Content-Disposition: attachment; filename="..."; filename*=UTF-8''...`；**20MB 上限强制流式字节计数截断**（有无 `Content-Length` 都校验；不透传上游 `Content-Length`），超限中止流并返回 502 | **透传客户端单一 Range**：仅当匹配 `bytes=\d+-\d*`（长度 ≤64）时转发给上游；透传上游 `200`/`206` 状态码、`Content-Range`、`Content-Length`，并返回 `Accept-Ranges: bytes` |
@@ -225,12 +225,13 @@ graph LR
 
 ### 4.1 前端 `direct` / `proxy` 模式如何选择
 
-- **`direct`（默认）**：图片 `<img src="上游直链" referrerpolicy="no-referrer">` 直连上游 CDN。优点是不消耗 Worker/后端出口带宽、无服务端限流压力；适合大多数网络环境。米游社、库街区、HoYoLAB、QQ 图片均按此直连展示（QQ 图片靠 `no-referrer` 过防盗链）；森空岛因 CDN 缺少缓存响应头固定走流式（见下）。
+- **`direct`（默认）**：图片 `<img src="上游直链" referrerpolicy="no-referrer">` 直连上游 CDN。优点是不消耗 Worker/后端出口带宽、无服务端限流压力；适合大多数网络环境。米游社、库街区、HoYoLAB、QQ、Bilibili 图片均按此直连展示（QQ 图片靠 `no-referrer` 过防盗链；Bilibili 有 `ACAO:*` + 长缓存，网格缩略图追加 `@640w.webp`）；森空岛因 CDN 缺少缓存响应头固定走流式（见下）。
 - **`proxy`**：用户在设置页把「图片来源」切到 `proxy`（`settings.imageMode = 'proxy'`）后，`frontend/src/api/client.ts` 的 `imageUrl()` 会把图片地址改写为 `/api/image?url=<encoded>`。服务端默认返回 **302** 到校验通过的源站 CDN，浏览器直连图片，**不消耗 Worker 带宽**；只有收藏页缓存缩略图等 `fetch → blob` 场景才用 `thumbStreamUrl()` 加 `stream=1` 由 Worker 返回字节流。
 - **HoYoLAB 特殊情况**：其 API（`bbs-api-os.hoyolab.com`）国内被墙，数据由 Worker 代理回源；但图片 CDN（`upload-os-bbs.hoyolab.com`）国内可直连，因此图片显示默认直连，`proxy` 模式下也是 302 到源站，不经过 Worker 搬运；下载因 CDN 无 CORS 仍走 `/api/download` 流式 attachment。
 - **两种模式下的强制例外**：
   - **微博强制流式**：`*.sinaimg.cn` 无 Referer 返回 403 且无 ACAO，前端对 `weibo` 图片始终走 `/api/image?url=...&stream=1`（不直连、不 302），网格缩略图换 `mw2000`；视频走 `/api/video`；下载走 `/api/download`。服务端对命中 `*.sinaimg.cn` 的 URL 也强制流式并带 `Referer: https://weibo.com/`。
   - **森空岛强制流式**：`bbs.hycdn.cn` 响应缺少 `Cache-Control`（只有 ETag / `Vary: Origin`），回看时浏览器可能重新请求；前端对 `skland` 图片也始终走 `/api/image?url=...&stream=1`，由服务端返回 `Cache-Control: public, max-age=86400`，使 Service Worker Cache Storage 与局域网 HTTP 下的浏览器 HTTP 缓存都能命中。
+  - **Bilibili 缩略图**：`i0~i3.hdslb.com` 支持 URL 后缀缩放 `@640w.webp`（实测 1080×1920/348KB → 640×1138/45KB，WebP）；`frontend/src/lib/thumb.ts` 对 `*.hdslb.com` 网格图追加/替换该后缀（已有 `@...` 时覆盖），灯箱与下载仍取原图。
   - **`x` 强制直连**：X 的图片/视频地址本身就是 X-Proxy 的 `/media/*` 公开地址（自带 `ACAO: *` 与无 Referer 限制），`frontend/src/lib/thumb.ts` 对 `provider === 'x'` 强制返回 `direct`，即使设置 `proxy` 也不会走 `/api/image`。
   - **下载策略独立于显示策略**（`frontend/src/lib/download.ts`）：`skland` / `hoyolab` / `weibo` 因 CDN 无 `Access-Control-Allow-Origin` 直接走 `/api/download`；其它 provider 先尝试 `fetch(url, { mode: "cors", referrerPolicy: "no-referrer" })` 拿 blob，一旦失败（如 QQ 图床防盗链或 CORS 拦截）**自动回退 `/api/download`**。
   - **视频播放策略**：库街区/米游社视频直链带 `ACAO: *` 直接播放；QQ 视频直链（`qchannelvideo.photo.qq.com`）对第三方 Referer 返回 404（Chromium 对 `<video>` 即使带 `referrerpolicy="no-referrer"` 仍会发送 Referer），因此灯箱自动包装为 `/api/video?url=...` 播放（不依赖 `imageMode` 开关）。
@@ -263,8 +264,9 @@ graph LR
 | 3 | `kuro`（库街区） | `鸣潮`：`hot, latest, search`（3 个） |
 | 4 | `qq`（QQ 频道） | 按代码顺序：`原神`、`绝区零`、`蔚蓝档案`、`鸣潮`：`hot, latest`（2 个，**均无 `search`**） |
 | 5 | `weibo`（微博） | 9 个游戏分区（`原神`、`绝区零`、`星穹铁道`、`鸣潮`、`终末地`、`白银之城`、`异环`、`蔚蓝档案`、`明日方舟`）+ `cosplay`（`Cosplay 综合`）= **10 个分区**，均为 `hot, latest, search`（3 个） |
-| 6 | `hoyolab`（HoYoLAB） | `原神`：`topic, cos, search`（3 个）<br/>`绝区零`：`cos, search`（2 个）<br/>`星穹铁道`：`topic, cos, search`（3 个） |
-| 7 | `x`（X (Twitter)） | 9 个游戏分区（`原神`、`绝区零`、`星穹铁道`、`鸣潮`、`终末地`、`白银之城`、`异环`、`蔚蓝档案`、`明日方舟`）+ `cosplay`（`Cosplay 综合`）= **10 个分区**，均为 `hot, latest, search`（3 个）。**API 开放（`provider=x` 可调），网页前端通过 `HIDDEN_PROVIDER_IDS` 暂时隐藏。** |
+| 6 | `bilibili`（Bilibili） | 9 个游戏分区（`原神`、`绝区零`、`星穹铁道`、`鸣潮`、`终末地`、`白银之城`、`异环`、`蔚蓝档案`、`明日方舟`）+ `cosplay`（`Cosplay 综合`）= **10 个分区**，均为 `hot, latest, search`（3 个） |
+| 7 | `hoyolab`（HoYoLAB） | `原神`：`topic, cos, search`（3 个）<br/>`绝区零`：`cos, search`（2 个）<br/>`星穹铁道`：`topic, cos, search`（3 个） |
+| 8 | `x`（X (Twitter)） | 9 个游戏分区（`原神`、`绝区零`、`星穹铁道`、`鸣潮`、`终末地`、`白银之城`、`异环`、`蔚蓝档案`、`明日方舟`）+ `cosplay`（`Cosplay 综合`）= **10 个分区**，均为 `hot, latest, search`（3 个）。**API 开放（`provider=x` 可调），网页前端通过 `HIDDEN_PROVIDER_IDS` 暂时隐藏。** |
 
 ### 5.3 上游鉴权、接口与特殊机制差异
 
@@ -275,6 +277,7 @@ graph LR
 | **库街区 `kuro`** | **devCode 设备码**：生成 32 位随机字母数字串作为 `devCode` 与 `distinct_id` 请求头，无需登录；设备码缓存在 StringCache 中复用。**失效换码重试**：当上游返回设备码失效/风控错误码时，`resetDeviceCode()` 清除缓存并生成新设备码重试一次 | 鸣潮固定 `gameId=3, forumId=17`；`search` 走 `/forum/search/v2/post`（`pageIndex` 页码翻页，清理标题高亮标签）；游标为正整数页码字符串 | 图片 `*.kurobbs.com` 带 `ACAO: *`；视频用上游 `playAuth`（含 STS 临时凭证）向阿里云 VOD 换取带签名 MP4（含 HMAC-SHA1 RPC 签名逻辑） |
 | **QQ 频道 `qq`** | **公开 gotrpc POST + 固定游客 Cookie**：<br/>• 列表 `POST GetChannelTimelineFeeds`（`x-oidb` JSON 头：`uint32_service_type=11`、`uint32_command="0x10f2"`）<br/>• 详情 `GetFeedDetail`（`uint32_service_type=14`、`uint32_command="0x10f4"`）<br/>• 固定 Cookie：`p_uin=o09000002`（代码同时带 `uin=o09000002; uuid=o09000002`），免登录、无需 EdgeOne JS 挑战<br/>• 子频道映射（`slug / channelId`）：原神 `yuanshen / 639769143`、绝区零 `juequling / 659682811`、蔚蓝档案 `bluearchive / 652757409`、鸣潮 `175g18elhs / 41475461`（频道内版块名「Cos专区」） | • 仅 `hot`（`sortOption=0`）与 `latest`（`sortOption=1`）。**无 `search`**：QQ 频道内搜索需登录态，调用返回 `retcode=4000`，故 meta 不声明 `search`。<br/>• **二步筛选 `keywords`**：不拼进上游搜索词，只在当前时间线本页结果上按标题/正文/标签/作者 AND 过滤。<br/>• 游标 `feedAttchInfo` **原样透传**（含 `&`、`=`，校验为 `^[\x21-\x7e]+$` 可见 ASCII，客户端须 URL 编码回传） | • 图片 `picUrl` 把 **`!/b=` 改写为 `!/o=`** 获取高清原图，域名 `channel.qpic.cn` 有防盗链：`<img>` 必须 `referrerpolicy="no-referrer"`。<br/>• 视频 `playUrl`（`qchannelvideo.photo.qq.com`）拒绝第三方 Referer（返回 404），前端播放自动改走 `/api/video` 中转（§4） |
 | **微博 `weibo`** | **匿名游客 Cookie + 公开 PC Ajax 接口**：<br/>1. `POST https://visitor.passport.weibo.cn/visitor/genvisitor2`（固定表单）铸造游客 `SUB` / `SUBP`，缓存 6h（Worker StringCache / FastAPI 内存 + asyncio.Lock 单飞）；<br/>2. 请求头带桌面 UA、`Referer: https://weibo.com/`、`Cookie: SUB=...; SUBP=...`；遇 `ok=-100` 清缓存重铸并重试一次 | • 搜索 `/ajax/statuses/search?q=&page=[&xsort=hot]`（每页约 44~49 条），`hot` 传 `xsort=hot`，`latest`/`search` 默认按时间；查询池与 X 源一致，`search` 自动补 `cosplay` 与分区游戏名；过滤规则同 X（hasCos + 游戏别名，跳过广告/无媒体/重复）；标签取 `topic_struct[].topic_title` 与正文 `#话题#`<br/>• 游标：`hot/latest` 为 `{queryIndex}|{page}`，`search` 为页码；一次 feed 最多 3 次上游请求，过滤后 <8 条继续翻页 | 图片 `*.sinaimg.cn` 必须带 `Referer: https://weibo.com/` 才 200（无 Referer 403），无 ACAO → 强制 `/api/image?stream=1`（不 302），网格缩略图 `mw2000`；视频 `f.video.weibocdn.com` 走 `/api/video`（带 Referer）；下载走 `/api/download` |
+| **Bilibili `bilibili`** | **匿名游客 Cookie + B 站专栏搜索**：<br/>1. `GET https://api.bilibili.com/x/frontend/finger/spi` 取 `b_3/b_4` → Cookie `buvid3/buvid4`（缓存 6h，Worker StringCache / FastAPI 内存 + 锁）；<br/>2. 搜索 `GET https://api.bilibili.com/x/web-interface/search/type?search_type=article&keyword=&page=&order=`（`hot=click`、`latest/search=pubdate`，每页 20 条、最多 50 页） | • 查询池/过滤与 X 一致（10 分区、hasCos + 游戏别名、标签取 `#话题#`）；<br/>• 详情 `GET https://www.bilibili.com/read/cv<id>/?from=search`（跳转 `/opus/<id>`，解析 `window.__INITIAL_STATE__.detail`，解析失败用 opus/detail API 兜底，再失败用搜索封面 + desc）；正文图片取 `MODULE_TYPE_CONTENT` 的 `pic.pics`；<br/>• 游标：`hot/latest` 为 `{queryIndex}|{page}|{offset}`、`search` 为 `{page}|{offset}`；每次 feed 最多 3 个搜索页，凑够 8 条即停（剩余同页用 offset 续读） | 图片 `i0~i3.hdslb.com` 有 `ACAO: *` 与 `Cache-Control: max-age=31536000`，无需 Referer，默认直连/302；网格缩略图用 `@640w.webp`（1080×1920/348KB → 640×1138/45KB），灯箱/下载原图；`/api/image?stream=1` 用于收藏缩略图与下载兜底 |
 | **HoYoLAB `hoyolab`** | 公共社区接口（当前无需 DS 签名），宿主 **`https://bbs-api-os.hoyolab.com`**。真实路径：<br/>• 话题：`/community/painter/wapi/topic/post/new`（旧 `/topic/post/list` 实测恒空，不用）<br/>• 搜索：`/community/search/wapi/search/post`（`page_num` 1 起，`order_type=2`）<br/>• 详情：`/community/post/wapi/getPostFull`<br/>**地区封锁与代理**：该 API 域名在中国大陆被封锁，无法直连，自托管/本地需配置 `COS_HOYOLAB_PROXY`（Worker 部署在境外边缘网络可直接访问）。图片 CDN `upload-os-bbs.hoyolab.com` 国内可直连但无 CORS | • `topic`：服务端聚合预设 Cos 话题 ID（原神 `[358, 942]`，星穹铁道 `[418333]`），游标为 `话题序号:内部游标`；绝区零无 `topic`<br/>• `cos`：固定关键词 `cosplay` 搜索（无需 `keyword`）<br/>• `search`：使用 `keyword` 搜索<br/>• 跳过无图的 YouTube embed 视频帖 | 图片 `upload-os-bbs.hoyolab.com` 可直连显示但无 `ACAO`，下载走 `/api/download` |
 | **X `x`** | 统一经自建 **X-Proxy** 只读代理（`COS_X_PROXY_BASE` / Worker `X_PROXY_BASE`），Worker/后端**不直连 `x.com`、不保存 X Cookie**（搜索所需的 Cookie 托管在 X-Proxy 侧） | • `hot` = X-Proxy 上游 `Top` 搜索，`latest` = `Latest` 搜索，`search` 走 X-Proxy `/api/search`（`f=latest`）。<br/>• 按 10 个分区的查询词池（`X_QUERY_POOLS`）轮询补 `cosplay` 与游戏词，游标 `"{queryPoolIndex}|{上游cursor}"`（最长 2048 字符） | 不直连 `pbs.twimg.com`；`images[].url` 与视频 `url` 指向 X-Proxy 的 `/media/*`（带 `ACAO:*`、支持 Range）。前端对 `x` 强制媒体直连，不走 `/api/image` 白名单 |
 

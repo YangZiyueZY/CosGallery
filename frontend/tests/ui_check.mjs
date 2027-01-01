@@ -45,8 +45,15 @@ const VIEWPORTS = [
   { width: 390, height: 844 }
 ];
 const BASE_HOST = new URL(BASE).host;
-const IMAGE_HOST_SUFFIXES = ['miyoushe.com', 'mihoyo.com', 'hycdn.cn', 'kurobbs.com'];
+const IMAGE_HOST_SUFFIXES = ['miyoushe.com', 'mihoyo.com', 'hycdn.cn', 'kurobbs.com', 'hdslb.com'];
 const STORAGE_KEY = 'cosgallery:settings';
+/** 各数据源图片直链的特征主机片段：用来确认「点 tab 后真的切到了该源」（米游社与 Bilibili 首款分区同为原神，只比 eyebrow 会误判） */
+const PROVIDER_IMAGE_HINTS = {
+  miyoushe: 'miyoushe.com',
+  skland: 'hycdn.cn',
+  kuro: 'kurobbs.com',
+  bilibili: 'hdslb.com'
+};
 
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -563,6 +570,7 @@ const IMAGE_URL_PATTERNS = [
   '*upload-bbs.mihoyo.com*',
   '*hycdn.cn*',
   '*kurobbs.com*',
+  '*hdslb.com*',
   '*/api/image?*'
 ];
 
@@ -944,7 +952,70 @@ async function downloadChecks(cdp) {
   } else {
     check('森空岛单图下载（/api/download 中转）', false, '#providerTabs 没有 skland');
   }
+
+  /* ---- Bilibili：网格 @640w.webp 缩略图 / 灯箱原图 / fetch→blob 下载（hdslb 带 ACAO）---- */
+  if (providers.includes('bilibili')) {
+    await evaluate(cdp, function pickBilibili() {
+      const btn = document.querySelector('#providerTabs .tab[data-provider="bilibili"]');
+      if (btn) btn.click();
+      return !!btn;
+    });
+    let state = null;
+    const biliDeadline = Date.now() + 30000;
+    while (Date.now() < biliDeadline) {
+      state = await evaluate(cdp, pageMetrics);
+      const srcs = (state.images || []).map((img) => String(img.src || ''));
+      // 切源生效：卡片里出现 hdslb 直链，且网格缩略图带 @640w.webp 后缀
+      if (state.cards > 0 && srcs.some((s) => s.indexOf('hdslb.com') >= 0 && s.indexOf('@640w.webp') >= 0)) break;
+      await sleep(400);
+    }
+    const gridSrcs = ((state && state.images) || []).map((img) => String(img.src || ''));
+    const biliThumb = gridSrcs.find((s) => /hdslb\.com\/.+@640w\.webp$/.test(s)) || '';
+    check(
+      'Bilibili 网格缩略图走 hdslb @640w.webp 后缀',
+      !!biliThumb,
+      biliThumb || gridSrcs.slice(0, 2).join(' | ')
+    );
+    // 灯箱取原图：hdslb 直链且不带 @ 缩放后缀
+    const openBili = await evaluate(cdp, function openBiliCard() {
+      const card = document.querySelector('.photo-card');
+      if (card) card.click();
+      return !!card;
+    });
+    await sleep(1500);
+    const biliLb = (await evaluate(cdp, pageMetrics)).lightbox || {};
+    const biliLbSrc = String((biliLb.img && biliLb.img.src) || '');
+    check(
+      'Bilibili 灯箱取原图（hdslb 直链，不带 @ 缩放后缀）',
+      openBili && biliLb.open === true && biliLbSrc.indexOf('hdslb.com') >= 0 && biliLbSrc.indexOf('@') < 0,
+      'lightbox=' + biliLbSrc.slice(0, 100)
+    );
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await sleep(700);
+    before = new Set(fs.readdirSync(dir));
+    const clickedBiliDl = await evaluate(cdp, function clickDownload() {
+      const btn = document.querySelector('.photo-card__actions button[aria-label="下载"]');
+      if (btn) btn.click();
+      return !!btn;
+    });
+    const biliFile = await waitDownloadFile(dir, before, 30000);
+    check(
+      'Bilibili 单图下载（fetch→blob，hdslb 带 ACAO）产出图片文件',
+      clickedBiliDl && !!biliFile && biliFile.size > 10240 && /\.(jpe?g|png|webp)$/i.test(biliFile.name),
+      biliFile ? biliFile.name + ' · ' + biliFile.size + ' B' : '(没有落盘文件)'
+    );
+    // 切回第一个数据源
+    await evaluate(cdp, function back() {
+      const btn = document.querySelector('#providerTabs .tab');
+      if (btn) btn.click();
+    });
+    await waitForReady(cdp, 'gallery');
+  } else {
+    check('Bilibili 网格缩略图走 hdslb @640w.webp 后缀', false, '#providerTabs 没有 bilibili');
+  }
 }
+
 
 async function interactionChecks(cdp) {
   /* ---- 1) 数量「全部」：请求不带 count，张数与 feed 一致 ---- */
@@ -1356,7 +1427,7 @@ async function interactionChecks(cdp) {
   );
   await screenshot(cdp, 'favorites-empty-1440x900');
 
-  /* ---- 8) 三源切换：每个 provider 都要能出图（截图需要真实图片）---- */
+  /* ---- 8) 多源切换（含 Bilibili）：每个 provider 都要能出图（截图需要真实图片）---- */
   setStage('providers');
   await setImagesBlocked(cdp, false);
   await setViewport(cdp, 1440, 900);
@@ -1394,9 +1465,13 @@ async function interactionChecks(cdp) {
     );
     let state = null;
     const deadline = Date.now() + 30000;
+    const hint = PROVIDER_IMAGE_HINTS[provider.id] || '';
     while (Date.now() < deadline) {
       state = await evaluate(cdp, pageMetrics);
-      const switched = state.eyebrow.indexOf(provider.game) >= 0;
+      // 切源生效 = eyebrow 显示该源首款分区 + 卡片里出现该源图床直链
+      const switched =
+        state.eyebrow.indexOf(provider.game) >= 0 &&
+        (!hint || (state.images || []).some((img) => String(img.src || '').indexOf(hint) >= 0));
       const bodyReady = state.cards > 0 || state.emptyStates > 0;
       // 切源已生效 + 首屏图片解码完成，截图才是完整画面
       if (!state.boot && state.skeletons === 0 && switched && bodyReady) {

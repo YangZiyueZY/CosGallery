@@ -10,6 +10,10 @@
  *   - HoYoLAB（upload-os-bbs.hoyolab.com）：757 KB -> 47 KB
  * 森空岛 bbs.hycdn.cn 的 OSS 只允许**样式**（x-oss-process=style/...），image/resize
  * 会返回 403；官方前端用 style/thumbnail：实测 4590x4590 / 511 KB -> 492x492 / 29 KB。
+ *
+ * Bilibili 图床（*.hdslb.com，i0~i3）走阿里云 OSS 风格的 URL **后缀**缩放：
+ * 实测 https://i0.hdslb.com/bfs/static/jinkela/long/images/512.png 40 KB PNG
+ *   -> 追加 `@640w.webp` 后 11 KB WebP；已有 `@...` 后缀时覆盖，不叠加。
  */
 
 /** 允许追加 OSS 图片处理参数的主机（精确匹配，避免误伤） */
@@ -50,8 +54,13 @@ const WEIBO_IMAGE_HOST_RE = /(?:^|\.)sinaimg\.cn$/i
 /** 森空岛图床：bbs.hycdn.cn（阿里云 OSS，只允许 style 样式处理） */
 const SKLAND_IMAGE_HOST_RE = /(?:^|\.)hycdn\.cn$/i
 
+/** Bilibili 图床：*.hdslb.com（i0~i3），OSS 风格 URL 后缀缩放（@640w.webp） */
+const BILIBILI_IMAGE_HOST_RE = /(?:^|\.)hdslb\.com$/i
+
 /** 必须强制流式中转（/api/image?stream=1）的 provider */
 // weibo：图床有 Referer 防盗链且无 CORS；skland：hycdn 无 Cache-Control（易被浏览器反复重新请求），统一流式以拿到可缓存的响应头
+// bilibili 不在其中：i*.hdslb.com 响应自带 Access-Control-Allow-Origin: * 与 Cache-Control: max-age=31536000，
+// 浏览器可直接加载并强缓存，无需中转。
 export const PROVIDER_STREAM_IMAGE: ReadonlySet<string> = new Set(['weibo', 'skland'])
 
 /** 某个 provider 的图片是否必须走 /api/image?stream=1（不能直连、不能 302） */
@@ -99,6 +108,16 @@ export function withThumb(url: string, width: number = GRID_THUMB_WIDTH): string
   if (SKLAND_IMAGE_HOST_RE.test(parsed.hostname)) {
     const base = url.split('?x-oss-process')[0]
     return base ? `${base}?x-oss-process=style/thumbnail` : url
+  }
+  // Bilibili 图床：OSS 风格 URL 后缀缩放。后缀挂在**路径末尾**（@ 后面是处理参数），
+  // 已有 @... 时替换而不是叠加；query 原样保留（避免 URLSearchParams 重编码）。
+  // 灯箱 / 下载不走本函数，仍拿不带后缀的原图 URL。
+  if (BILIBILI_IMAGE_HOST_RE.test(parsed.hostname)) {
+    const path = parsed.pathname
+    const slash = path.lastIndexOf('/')
+    const at = path.lastIndexOf('@')
+    const base = at > slash ? path.slice(0, at) : path
+    return `${parsed.origin}${base}@${width}w.webp${parsed.search}`
   }
   if (!RESIZABLE_HOSTS.some((pattern) => pattern.test(parsed.hostname))) return url
   // 已带 x-oss-process 的地址（库街区部分直链自带）会被整体覆盖为新参数

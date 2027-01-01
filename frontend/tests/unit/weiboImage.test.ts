@@ -42,14 +42,16 @@ describe('weibo 图床缩略图（sinaimg /large/ → /mw2000/）', () => {
 })
 
 describe('weibo / skland 强制流式（不能直连 / 不能 302）', () => {
-  it('providerNeedsStream 对 weibo 与 skland 为真，其它源为假', () => {
+  it('providerNeedsStream 对 weibo 与 skland 为真，其它源（含 bilibili）为假', () => {
     expect(providerNeedsStream('weibo')).toBe(true)
     expect(providerNeedsStream('skland')).toBe(true)
-    for (const provider of ['x', 'miyoushe', 'kuro', 'hoyolab', 'qq', '']) {
+    for (const provider of ['x', 'miyoushe', 'kuro', 'hoyolab', 'qq', 'bilibili', '']) {
       expect(providerNeedsStream(provider)).toBe(false)
     }
     expect(PROVIDER_STREAM_IMAGE.has('weibo')).toBe(true)
     expect(PROVIDER_STREAM_IMAGE.has('skland')).toBe(true)
+    // bilibili 图床自带 ACAO: * 与 1 年强缓存，不能强制流式
+    expect(PROVIDER_STREAM_IMAGE.has('bilibili')).toBe(false)
   })
 
   it('imageUrlFor / thumbUrlFor：skland 也走 stream=1（hycdn 无 Cache-Control）', () => {

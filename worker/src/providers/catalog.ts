@@ -8,6 +8,7 @@ import { MiyousheProvider } from "./miyoushe";
 import { QqProvider } from "./qq";
 import { SklandProvider } from "./skland";
 import { WeiboProvider } from "./weibo";
+import { BilibiliProvider } from "./bilibili";
 import { XProvider } from "./x";
 
 export const MAX_COUNT = 500;
@@ -32,6 +33,9 @@ export function createProviders(options: ProviderOptions = {}): Provider[] {
     new QqProvider(),
     // 微博：复用共享字符串缓存存游客 SUB/SUBP（key 'weibo:guest'，TTL 6h）。
     new WeiboProvider({ store: cache }),
+    // Bilibili 专栏：复用共享字符串缓存存游客 buvid（key 'bilibili:guest'）与详情 JSON
+    // （key 'bilibili:detail:<cv>'），TTL 均为 6h。
+    new BilibiliProvider({ store: cache }),
     new HoyolabProvider(),
     new XProvider({ base: options.xProxyBase ?? "", mediaBase: options.xMediaBase ?? "" })
   ];

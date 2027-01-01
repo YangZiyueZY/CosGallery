@@ -1,6 +1,6 @@
 # Cos 画廊 · CosGallery
 
-> 一个**公开、只读、无账号**的 Cos 作品浏览站：聚合 **米游社 / 森空岛 / 库街区 / HoYoLAB / X (Twitter)** 五家社区，覆盖 **9 款游戏 + Cosplay 综合**，浏览器打开就能看、能收藏、能单图下载。
+> 一个**公开、只读、无账号**的 Cos 作品浏览站：聚合 **米游社 / 森空岛 / 库街区 / QQ 频道 / 微博 / Bilibili / HoYoLAB / X (Twitter)** 八家社区（网页前端当前展示前 7 家），覆盖 **9 款游戏 + Cosplay 综合**，浏览器打开就能看、能收藏、能单图下载。
 
 [![API](https://img.shields.io/badge/API-v1-2f6f5e?style=flat-square)](docs/API-CONTRACT.md)
 [![License](https://img.shields.io/badge/license-MIT-2f6f5e?style=flat-square)](LICENSE)
@@ -47,9 +47,10 @@
 
 ### 浏览
 
-- **多源**：米游社（原神 / 崩坏3 / 星穹铁道 / 大别野 / 绝区零）、森空岛（明日方舟 / 终末地）、库街区（鸣潮）、QQ 频道（原神 / 绝区零 / 蔚蓝档案 / 鸣潮）、**微博**（与 X 相同的 9 个游戏分区 + Cosplay 综合）、HoYoLAB（原神 / 绝区零 / 星穹铁道）、X（API 保留、网页前端暂时隐藏）。
+- **多源**：米游社（原神 / 崩坏3 / 星穹铁道 / 大别野 / 绝区零）、森空岛（明日方舟 / 终末地）、库街区（鸣潮）、QQ 频道（原神 / 绝区零 / 蔚蓝档案 / 鸣潮）、**微博**（与 X 相同的 9 个游戏分区 + Cosplay 综合）、**Bilibili**（与 X 相同的 9 个游戏分区 + Cosplay 综合，专栏图文）、HoYoLAB（原神 / 绝区零 / 星穹铁道）、X（API 保留、网页前端暂时隐藏）。
 - **来源按游戏自适应**：热门 / 最新 / 日榜 / 周榜 / 月榜 / 搜索 / Cos 话题 / Cos 搜索。每款游戏只显示它真正支持的来源，由 `/api/meta` 决定，前端不硬编码。**除 QQ 频道外，其余数据源均支持 `search` 关键词搜索。**
 - **微博数据源**：走微博 PC Ajax 搜索（`weibo.com/ajax/statuses/search`）与详情（`/ajax/statuses/show`），使用公开匿名游客 Cookie（`genvisitor2` 铸造，不消耗个人账号）；搜索逻辑与 X 源一致（10 分区、固定查询词池 `hot/latest`、`search` 用关键词并自动补 `cosplay`/游戏名、hasCos + 游戏别名过滤）；识别并返回帖子 `#话题#` 标签（`topic_struct` + 正文正则）；图片/视频 CDN 有严格 Referer 防盗链，服务端强制流式中转。
+- **Bilibili 数据源**：只搜 B 站**专栏**（`search_type=article`，`hot` 用 `order=click`、`latest`/`search` 用 `order=pubdate`），匿名游客 Cookie 来自 `/x/frontend/finger/spi`（`buvid3/buvid4`，缓存 6h，不消耗个人账号）；查询池/过滤与 X 源一致（10 分区、hasCos + 游戏别名、标签取 `#话题#`）；详情抓 `/read/cv<id>/?from=search` 跳转后的 `/opus/<id>` 页面并解析 `window.__INITIAL_STATE__.detail`，正文图片取 `MODULE_TYPE_CONTENT` 的 `pic.pics`；图片 CDN `i*.hdslb.com` 有 `ACAO:*` 和长缓存，网格缩略图用 `@640w.webp`。
 - **二步筛选（服务端）**：先按「数据源 + 游戏 + 来源」选分类，再添加自定义关键词（全部需出现，AND；可多个、可点标签）。关键词随 `GET /api/feed?keywords=` 传给后端，被拼进上游搜索关键词（如 `cosplay` + `kigurumi` → `cosplay kigurumi`），返回前再校验标题/正文/标签/作者；不预取全部分区，每页仍按原有分页拉取。
 - **米游社视频与标签**：米游社视频帖（`view_type=5`）用 `vod_list` 1080P mp4 播放；帖子标签（`topics`）随 feed/detail 返回。
 - **行优先网格**：相邻帖子左右并排；≥1200px 三列、≥640px 两列、手机上仍保持两列。
@@ -57,7 +58,7 @@
 
 ### 性能
 
-- **CDN 缩略图**：网格按 640px 取 webp 缩略图（原图 1.0~1.6 MB → 30~38 KB），**一页下载量从约 50 MB 降到约 1.3 MB**；森空岛使用官方 OSS 样式 `?x-oss-process=style/thumbnail`（4590×4590 / 511 KB → 492×492 / 29 KB）；灯箱与下载仍取原图。
+- **CDN 缩略图**：网格按 640px 取 webp 缩略图（原图 1.0~1.6 MB → 30~38 KB），**一页下载量从约 50 MB 降到约 1.3 MB**；森空岛使用官方 OSS 样式 `?x-oss-process=style/thumbnail`（4590×4590 / 511 KB → 492×492 / 29 KB）；Bilibili 使用 `@640w.webp`（1080×1920 / 348 KB → 640×1138 / 45 KB）；灯箱与下载仍取原图。
 - **服务端只搬 JSON**：图片字节不经过后端、不落盘、不缓存，全部由浏览器直连 CDN。
 - **浏览器图片缓存**：`index.html` 头部尽早注册 Service Worker（`frontend/public/sw.js`），对 `/api/image` 与图片 CDN 的 GET 请求做 Cache Storage cache-first（最多 600 条），滚动回看/刷新直接命中本地缓存；森空岛图床（`bbs.hycdn.cn`）缺少 `Cache-Control`，其图片与微博一样统一走 `/api/image?stream=1`（响应带 `Cache-Control: public, max-age=86400`），因此 Service Worker 不可用的环境（局域网 HTTP）也能命中浏览器 HTTP 缓存。
 - **两级缓存**：Worker 用 Cache API（L1）+ D1（L2），后端用 SQLite；SWR（先返回旧值、后台刷新）+ 上游故障降级（`STALE-ERROR`）。
@@ -77,12 +78,15 @@
 | `miyoushe` | 米游社 | 原神、崩坏3、星穹铁道、大别野、绝区零 | 公开接口 | `*` | 前端直下 |
 | `skland` | 森空岛 | 明日方舟、终末地 | 游客 token + HMAC 签名 | **无** | `/api/download` 中转 |
 | `kuro` | 库街区 | 鸣潮 | 随机 `devCode` | `*` | 前端直下 |
+| `qq` | QQ 频道 | 原神、绝区零、蔚蓝档案、鸣潮 | 固定公开游客 Cookie | 防盗链（需 no-referrer） | 直下/失败回退 `/api/download` |
+| `weibo` | 微博 | 与 X 相同的 10 个分区 | 匿名游客 Cookie（genvisitor2） | **无** | `/api/download` 中转 |
+| `bilibili` | Bilibili | 与 X 相同的 10 个分区 | 匿名 buvid Cookie（finger/spi） | `*` | 前端直下（失败回退 `/api/download`） |
 | `hoyolab` | HoYoLAB | 原神、绝区零、星穹铁道 | 公开接口（API 国内需代理） | **无** | `/api/download` 中转 |
 | `x` | X (Twitter) | 原神、绝区零、星穹铁道、鸣潮、终末地、白银之城、异环、蔚蓝档案、明日方舟、Cosplay 综合 | 经 X-Proxy（服务端 X Cookie，cosgallery 不保存） | `*`（X-Proxy 媒体） | 前端直下 |
 
-来源统一 id：`hot` / `latest` / `daily` / `weekly` / `monthly` / `curated` / `search` / `topic` / `cos`。**实际支持哪些以 `/api/meta` 为准。** X 的 `hot` = 上游 `Top`、`latest` = 上游 `Latest`；`search` 五家全部支持。
+来源统一 id：`hot` / `latest` / `daily` / `weekly` / `monthly` / `curated` / `search` / `topic` / `cos`。**实际支持哪些以 `/api/meta` 为准。** X 的 `hot` = 上游 `Top`、`latest` = 上游 `Latest`；Bilibili 的 `hot` = `order=click`、`latest`/`search` = `order=pubdate`；`search` 除 QQ 频道外全部支持（7 家）。
 
-> 五家都**不需要用户登录**：森空岛走匿名 token 接口拿签名密钥，库街区的 `devCode` 由客户端随机生成即可，HoYoLAB 走公开社区接口；X 的搜索由独立的 X-Proxy 用服务端 Cookie 代理，cosgallery 不保存任何 X 账号信息。
+> 所有数据源都**不需要用户登录**：森空岛走匿名 token 接口拿签名密钥，库街区的 `devCode` 由客户端随机生成即可，HoYoLAB 走公开社区接口，微博 / Bilibili 用公开匿名游客 Cookie；X 的搜索由独立的 X-Proxy 用服务端 Cookie 代理，cosgallery 不保存任何 X 账号信息。
 
 > HoYoLAB 的 API（`bbs-api-os.hoyolab.com`）在国内无法直连，后端需配置代理：`COS_HOYOLAB_PROXY=http://127.0.0.1:7897`（未设置时回退 `COS_PROXY`）。图片 CDN `upload-os-bbs.hoyolab.com` 国内可直连。Cloudflare Worker 跑在境外边缘，不需要代理。
 
@@ -100,7 +104,7 @@
    │  ├─ 缓存：Cache API + D1          └─ 缓存：SQLite
    │  └─ 限流：per-IP 令牌桶
    ▼
-上游社区接口（米游社 / 森空岛 / 库街区 / HoYoLAB / X-Proxy）
+上游社区接口（米游社 / 森空岛 / 库街区 / QQ 频道 / 微博 / Bilibili 专栏 / HoYoLAB / X-Proxy）
    │
    └── 图片：浏览器直连 CDN（不经过任何后端）
 ```
@@ -121,7 +125,7 @@ cosgallery/
 
 三端共用一份冻结契约：[docs/API-CONTRACT.md](docs/API-CONTRACT.md)。
 
-> **当前前端数据源显示说明**：API 固定返回 7 个 provider（miyoushe / skland / kuro / qq / weibo / hoyolab / x）；页面暂时隐藏 X (Twitter) 源（在前端 store 层过滤 `id === 'x'`），网页展示 6 个数据源。后端与 Worker 的 X provider 代码完整保留；如需恢复展示，删除 `frontend/src/stores/gallery.ts` 中 `HIDDEN_PROVIDER_IDS` 的 `'x'` 并还原两处文案即可。
+> **当前前端数据源显示说明**：API 固定返回 8 个 provider（miyoushe / skland / kuro / qq / weibo / bilibili / hoyolab / x）；页面暂时隐藏 X (Twitter) 源（在前端 store 层过滤 `id === 'x'`），网页展示 7 个数据源。后端与 Worker 的 X provider 代码完整保留；如需恢复展示，删除 `frontend/src/stores/gallery.ts` 中 `HIDDEN_PROVIDER_IDS` 的 `'x'` 并还原两处文案即可。
 >
 > **界面主题**：前端采用「Cos 写真展廊」亮/暗双主题（白日写真奶油纸白 / 夜间展廊暗房墨 + 胭脂绯红），顶栏可一键切换。
 >

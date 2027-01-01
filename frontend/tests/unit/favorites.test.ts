@@ -99,6 +99,34 @@ describe('favorites store 校验与并发安全', () => {
     expect(shown).toContain('stream=1')
   })
 
+  it('bilibili 收藏缓存与展示走直连缩略图 @640w.webp（hdslb 有 ACAO，不强制 stream=1）', async () => {
+    const fetchMock = vi.fn(async () => ({ ok: false, blob: async () => new Blob() }))
+    vi.stubGlobal('fetch', fetchMock)
+    const { useFavoritesStore } = await import('../../src/stores/favorites')
+    const store = useFavoritesStore()
+    const biliUrl = 'https://i0.hdslb.com/bfs/new_dyn/abc.jpg'
+    const biliThumb = biliUrl + '@640w.webp'
+    await store.add({
+      url: biliUrl,
+      provider: 'bilibili',
+      post_id: '345678901',
+      post_url: 'https://www.bilibili.com/read/cv345678901',
+      title: 't',
+      author: 'a',
+      game: '原神',
+      source: 'hot'
+    })
+    const cached = String(fetchMock.mock.calls[0]?.[0] ?? '')
+    expect(cached).toBe(biliThumb)
+    expect(cached).not.toContain('/api/image')
+    expect(store.displayUrl(biliUrl, 'bilibili', 'direct')).toBe(biliThumb)
+    // proxy 模式下也只是 /api/image 默认 302，不加 stream=1
+    const proxied = store.displayUrl(biliUrl, 'bilibili', 'proxy')
+    expect(proxied).toContain('/api/image')
+    expect(proxied).not.toContain('stream=1')
+    expect(proxied).toContain(encodeURIComponent(biliThumb))
+  })
+
   it('并发 load / importJson 串行执行不互相覆盖或丢记录', async () => {
     const { useFavoritesStore } = await import('../../src/stores/favorites')
     const store = useFavoritesStore()
