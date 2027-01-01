@@ -8,8 +8,8 @@
  *   - 米游社：1011 KB -> 30 KB
  *   - 库街区：1639 KB -> 38 KB
  *   - HoYoLAB（upload-os-bbs.hoyolab.com）：757 KB -> 47 KB
- * 森空岛 bbs.hycdn.cn 对 x-oss-process 返回 403，其余参数被忽略，故保持原图
- * （其图片本身已是 webp，平均 ~300 KB，可接受）。
+ * 森空岛 bbs.hycdn.cn 的 OSS 只允许**样式**（x-oss-process=style/...），image/resize
+ * 会返回 403；官方前端用 style/thumbnail：实测 4590x4590 / 511 KB -> 492x492 / 29 KB。
  */
 
 /** 允许追加 OSS 图片处理参数的主机（精确匹配，避免误伤） */
@@ -46,6 +46,9 @@ export function imageModeFor(
  * 因此微博图片既不能直连，也不能走 /api/image 默认的 302，只能 stream=1 由服务端透传。
  */
 const WEIBO_IMAGE_HOST_RE = /(?:^|\.)sinaimg\.cn$/i
+
+/** 森空岛图床：bbs.hycdn.cn（阿里云 OSS，只允许 style 样式处理） */
+const SKLAND_IMAGE_HOST_RE = /(?:^|\.)hycdn\.cn$/i
 
 /** 必须强制流式中转（/api/image?stream=1）的 provider */
 // weibo：图床有 Referer 防盗链且无 CORS；skland：hycdn 无 Cache-Control（易被浏览器反复重新请求），统一流式以拿到可缓存的响应头
@@ -90,6 +93,12 @@ export function withThumb(url: string, width: number = GRID_THUMB_WIDTH): string
     const rest = url.startsWith(origin) ? url.slice(origin.length) : parsed.pathname + parsed.search
     const next = rest.replace(/^\/(?:large|orj\d+)\//, '/mw2000/')
     return next === rest ? url : `${origin}${next}`
+  }
+  // 森空岛图床：只支持 OSS 样式（官方前端同样用 style/thumbnail），
+  // 原图常为 4000px+ 的大 webp，网格直接加载会解码出上百 MB，必须换成缩略图样式。
+  if (SKLAND_IMAGE_HOST_RE.test(parsed.hostname)) {
+    const base = url.split('?x-oss-process')[0]
+    return base ? `${base}?x-oss-process=style/thumbnail` : url
   }
   if (!RESIZABLE_HOSTS.some((pattern) => pattern.test(parsed.hostname))) return url
   // 已带 x-oss-process 的地址（库街区部分直链自带）会被整体覆盖为新参数

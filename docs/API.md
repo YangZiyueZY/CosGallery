@@ -942,7 +942,7 @@ export async function downloadImage(provider: string, url: string, filename: str
 - `proxy`：图片加载地址改走 `/api/image?url=...`（图片显示兜底代理，支持白名单内的米游社/森空岛/库街区/HoYoLAB/QQ），适合跨域受限或企业网络环境。
 - 特例：`provider=x` 的媒体地址指向 X-Proxy `/media/*`（自带 ACAO 与 Referer 策略），前端强制按 `direct` 处理，即使设置了 `proxy` 也不走 `/api/image`。
 - 特例：`provider=weibo` 的图片 CDN（`*.sinaimg.cn`）必须带 `Referer: https://weibo.com/` 且无 ACAO，前端对其**始终**走 `/api/image?url=...&stream=1` 服务端流式透传（不直连、不 302），视频始终走 `/api/video`，下载走 `/api/download`。
-- 特例：`provider=skland` 的图片 CDN（`bbs.hycdn.cn`）响应缺少 `Cache-Control`（仅 ETag / `Vary: Origin`），浏览器回看时可能反复重新校验/下载；前端对其图片同样**始终**走 `/api/image?url=...&stream=1` 流式透传，拿到 `Cache-Control: public, max-age=86400`，既能被 Service Worker 缓存，也能在局域网 HTTP（无 Service Worker）下命中浏览器 HTTP 缓存。下载仍走 `/api/download`。
+- 特例：`provider=skland` 的图片 CDN（`bbs.hycdn.cn`）响应缺少 `Cache-Control`（仅 ETag / `Vary: Origin`），浏览器回看时可能反复重新校验/下载；前端对其图片同样**始终**走 `/api/image?url=...&stream=1` 流式透传，拿到 `Cache-Control: public, max-age=86400`，既能被 Service Worker 缓存，也能在局域网 HTTP（无 Service Worker）下命中浏览器 HTTP 缓存。网格缩略图追加官方 OSS 样式 `?x-oss-process=style/thumbnail`（4590×4590 / 511 KB → 492×492 / 29 KB，避免大图解码卡顿）；下载仍走 `/api/download`。
 - 下载（`frontend/src/lib/download.ts`）：森空岛/HoYoLAB 无 CORS，直接走 `/api/download`；其余源优先 `fetch(no-referrer)` → blob，失败自动回落 `/api/download`。QQ 视频在灯箱（`LightboxPane.vue`）中自动把 `video.url` 包成 `/api/video?url=...`。
 
 ---
