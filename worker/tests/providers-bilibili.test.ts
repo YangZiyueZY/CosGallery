@@ -809,6 +809,23 @@ describe("Bilibili fetchPost", () => {
     expect(spiCalls(calls)).toHaveLength(0);
   });
 
+  it("页面与 API 都失败时用搜索 cv<id> 反查专栏", async () => {
+    const { calls, ctx } = fixtureContext({
+      results: [article(0)],
+      page: () => new Response("not found", { status: 404 })
+    });
+    const detail = await newProvider().fetchPost(ctx, cv(0));
+    expect(detail?.post_id).toBe(cv(0));
+    expect(detail?.images).toEqual([
+      { url: "https://i0.hdslb.com/bfs/new_dyn/cover0.jpg", width: null, height: null }
+    ]);
+    const searches = searchCalls(calls);
+    expect(searches).toHaveLength(1);
+    const last = new URL(searches[0]!.url);
+    expect(last.searchParams.get("keyword")).toBe("cv" + cv(0));
+    expect(last.searchParams.get("order")).toBe("totalrank");
+  });
+
   it("非数字 ID 抛 UpstreamError 且不发请求", async () => {
     const { calls, ctx } = fixtureContext();
     const error = await newProvider().fetchPost(ctx, "cv123").catch((err: unknown) => err);

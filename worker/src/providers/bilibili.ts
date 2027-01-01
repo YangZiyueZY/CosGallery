@@ -294,9 +294,36 @@ export class BilibiliProvider implements Provider {
     if (!/^[0-9]+$/.test(id)) {
       throw new UpstreamError("Bilibili 专栏 ID 应为数字", this.id);
     }
-    const article = await this.resolveArticle(context, id, false);
-    if (!article) return null;
+    let failure: unknown = null;
+    let article: BilibiliArticle | null = null;
+    try {
+      article = await this.resolveArticle(context, id, false);
+    } catch (error) {
+      failure = error;
+    }
+    if (!article) {
+      // 专栏页/opus/viewinfo 都被风控时，用搜索接口按 cv<id> 反查（实测能精确命中该专栏）
+      article = await this.fetchArticleFromSearch(context, id);
+    }
+    if (!article) {
+      if (failure) throw failure;
+      return null;
+    }
     return articleToDetail(article, this.id);
+  }
+
+  /** 详情兜底：search_type=article&keyword=cv<id>（B 站搜索能精确返回该专栏）→ 搜索级详情。 */
+  private async fetchArticleFromSearch(context: ProviderContext, cvId: string): Promise<BilibiliArticle | null> {
+    try {
+      const result = await this.search(context, `cv${cvId}`, 1, "totalrank");
+      const item = result.items.find((entry) => isRecord(entry) && digitsOf(entry.id) === cvId);
+      if (!item || !isRecord(item)) return null;
+      const article = articleFromSearchItem(item, cvId);
+      if (article) await this.writeDetail(cvId, article, BILIBILI_FALLBACK_TTL_SECONDS);
+      return article;
+    } catch {
+      return null;
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -592,7 +619,7 @@ export class BilibiliProvider implements Provider {
     context: ProviderContext,
     rawQuery: string,
     page: number,
-    order: "click" | "pubdate"
+    order: "click" | "pubdate" | "totalrank"
   ): Promise<SearchResult> {
     const url = new URL(SEARCH_URL);
     url.searchParams.set("search_type", "article");
@@ -1163,6 +1190,32 @@ export function parseViewInfo(data: Record<string, unknown>, cvId: string): Bili
       views: statCount(stats?.view)
     },
     tags: []
+  };
+}
+
+/** 搜索结果条目 -> 搜索级 BilibiliArticle（详情页/opus 都不可用时的兜底）。 */
+export function articleFromSearchItem(item: Record<string, unknown>, cvId: string): BilibiliArticle | null {
+  const images = normalizeImageList(item.image_urls);
+  if (images.length === 0) return null;
+  const title = cleanBilibiliTitle(asString(item.title));
+  const desc = cleanBilibiliText(asString(item.desc));
+  const topics = extractBilibiliTopics(`${title} ${desc}`);
+  return {
+    cv_id: cvId,
+    opus_id: "",
+    title,
+    author: searchAuthor(item),
+    mid: digitsOf(item.mid),
+    created_at: searchCreatedAt(item),
+    text: desc,
+    images,
+    cover: images[0] ?? null,
+    stats: {
+      likes: statCount(item.like),
+      comments: statCount(item.reply),
+      views: statCount(item.view)
+    },
+    tags: topics
   };
 }
 
