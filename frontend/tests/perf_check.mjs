@@ -96,10 +96,11 @@ const BUDGETS = {
     thumbBytesMax640: 80 * 1024,
     thumbBytesMax400: 45 * 1024,
     // 微博图床（*.sinaimg.cn）没有 OSS 的质量 / 格式参数，只有固定档位，出不了 webp：
-    // 网格 /mw720/ 实测（36 张真实图）p50 110 KB / max 223 KB，够不着 80 KB 的 640w 预算。
-    // 单张上限按实测最大值留 ~15% 余量取 256 KB；要是退回旧档 /mw2000/（p50 555 KB / max 1467 KB）
-    // 或 /mw1024/（p50 292 KB）会立刻判红——这条仍是回归门禁，不是放宽。
-    thumbBytesMaxWeibo: 256 * 1024,
+    // 网格档按「清晰度优先」定为 /mw1024/（36 张真实图实测 71 KB ~ 642 KB、p50 292 KB / max 642 KB），
+    // 够不着 80 KB 的 640w 预算。单张上限按实测最大值留 ~20% 余量取 768 KB：/mw1024/ 全部 36 张
+    // 都过；再往上放大到 /mw2000/（p50 555 KB / max 1467 KB）会立刻判红——这条是「别偷偷放大档位」
+    // 的回归门禁，不是放宽（更小的 /mw720/ max 223 KB 当然也过）。
+    thumbBytesMaxWeibo: 768 * 1024,
     lightboxImageBytesMax: 2.5 * 1024 * 1024,
     // B12 泄漏：连开连关 20 次，ghost = 0、动画数 = 0、清理探针计数不增长
     leakCycles: 20,
@@ -127,7 +128,8 @@ const BUDGETS = {
     firstScreenImageBytesMax: 2 * 1024 * 1024,
     thumbBytesMax640: 160 * 1024,
     thumbBytesMax400: 90 * 1024,
-    thumbBytesMaxWeibo: 512 * 1024,
+    // loose：mw1024 实测 max 642 KB ± 留余量到 1.2 MB（strict 的 768 KB 在抖动大的 CDN 上过紧）
+    thumbBytesMaxWeibo: 1200 * 1024,
     lightboxImageBytesMax: 4 * 1024 * 1024,
     leakCycles: 20,
     ghostMax: 0,
@@ -1531,7 +1533,7 @@ function classifyImageUrl(src) {
     };
   }
   if (host.endsWith('.sinaimg.cn') || host === 'sinaimg.cn') {
-    // 与 src/lib/thumb.ts 的 WEIBO_GRID_SIZE 一致：网格目录是 /mw720/，≤320 宽的小用途落 /small/。
+    // 与 src/lib/thumb.ts 的 WEIBO_GRID_SIZE 一致：网格目录是 /mw1024/，≤320 宽的小用途落 /small/。
     // 目录名就是规格（/large/、/orj1080/、/mw2000/ …），先解出目录再判：/large/、/original/
     // 与没有规格目录的一律算「没走缩略策略」；其余已知档位（small / bmiddle / mw600 / mw690 /
     // mw720 / mw1024 / orj… ）算命中，并带上该档的宽度供单张字节预算参考。

@@ -315,7 +315,7 @@ if (provider === "skland") {
 | 路由 | **hash 模式**（`#/gallery`、`#/favorites`、`#/settings`）：静态托管零配置，刷新子路径不会 404 |
 | 收藏存储 | IndexedDB `cosgallery`：表 `favorites`（主键=图片 URL）+ `images`（图片 blob 尽力缓存） |
 | 样式 | 见「设计令牌」；设置页分组用原生 `<details>/<summary>` 折叠 |
-| 图片 | **三档**：网格缩略（`lib/thumb.ts` 的 `withThumb`）→ 微博 `/mw720/`、森空岛 `style/thumbnail`、B 站 `@640w.webp`、OSS 四家 `image/resize,w_640,h_960/format,webp/quality,q_60`、X `name=small`、QQ `!/b=`；灯箱舞台预览档（`api/client.ts` 的 `stageUrlFor()`）→ 微博 `/orj1080/`、森空岛 `style/item_style`、其余 6 源即原图；原图（下载、`#lbOpen` 新窗口、ZoomLayer「原图」）。默认 `direct`，企业网/跨域受限时切 `proxy` 走 `/api/image`（微博 / 森空岛始终 `stream=1`）。详见 §附「图片体积优化」 |
+| 图片 | **三档**：网格缩略（`lib/thumb.ts` 的 `withThumb`）→ 微博 `/mw1024/`、森空岛 `style/thumbnail`、B 站 `@640w.webp`、OSS 四家 `image/resize,w_640,h_960/format,webp/quality,q_60`、X `name=small`、QQ `!/b=`；灯箱舞台预览档（`api/client.ts` 的 `stageUrlFor()`）→ 微博 `/orj1080/`、森空岛 `style/thumbnail`、其余 6 源即原图；原图（下载、`#lbOpen` 新窗口、ZoomLayer「原图」）。默认 `direct`，企业网/跨域受限时切 `proxy` 走 `/api/image`（微博 / 森空岛始终 `stream=1`）。详见 §附「图片体积优化」 |
 | 移动端 | ≤960px：详情右栏变底部抽屉（`.lb__drawer` z-index 6 压过舞台、`.lb__info-scrim` z-index 5 遮罩，点遮罩 / 下滑 220px 收起，`detailDrawer` 开关为 false 时不提供抽屉入口）；舞台 674px、工具栏按钮 44×44 同一行；≤720px：页头精简（行高 48 / 品牌 26）、`.filter-panel` 折叠成摘要条 + 44px 筛选按钮（390 首屏首卡 y 515 → 262）、频道 / tab 单行横滚 + 溢出才挂 mask、卡片间距 16 → 10（`GalleryView` 的 `compactGap`，不动 `lib/masonry.ts`）；`env(safe-area-inset-*)` 覆盖 App / DrawerNav / Toast / FAB；360 / 390 全页无横向滚动 |
 | 下载 | 单图；米游社/库街区 blob，森空岛走中转（见 §6）；**版权门禁**：`republish_authorization === 1` → 仅浏览、禁用保存，字段缺失按「未知」允许保存 |
 | 分页 | 游标：滚动到底 → 带 `next_cursor` 拉下一页；`has_more=false` 停止；治理过滤不推进游标 |
@@ -337,7 +337,7 @@ if (provider === "skland") {
 | 滚动锚点 | 重排前后 `anchor()` / `restore()`，`scrollTop` 用 `instant` 复位 | 切源 / 排序 / 加载更多后视觉位置不跑偏 |
 | 一镜到底 | WAAPI 两层 transform（外层 `translate3d + scale`、内层 `<img>` 校正比例），正向 320ms / 回飞 210ms，`fill: both`，完成后 cancel 并移除 ghost | 不触发 layout，图片不变形；ghost 可被泄漏断言清点 |
 | 模糊层 | 卡片角标 / 序号改不透明实底（`--badge-bg`），滚动区 `backdrop-filter` 归零；仅桌面页头、灯箱（≥961px）、模态遮罩保留 | 基线实测：滚动掉帧主因是滚动区里几十个 `backdrop-filter` 层 |
-| 图片三档 | **网格**走 `lib/thumb.ts` 缩略（主机白名单 + `x-oss-process`（`w_640,h_960` + `quality,q_60`）/ `@640w.webp` / 微博 `/mw720/` / 森空岛 `style/thumbnail`）；**灯箱舞台**走预览档（微博 `/orj1080/`、森空岛 `style/item_style`，其余 6 源原图）；**原图**只用于下载 / `#lbOpen` / ZoomLayer；morph 用已解码的缩略图；卡片 `aspectRatio` 内联占位 + `is-loaded` 淡入 | 首屏字节降两个数量级（移动首屏 12 张 731,778 → 417,662 B）；灯箱主图可见 11.96 s → 0.84 s、字节 9.74 MB → 0.55 MB；固定比例避免布局抖动（首屏 CLS 0.0458 < 0.1） |
+| 图片三档 | **网格**走 `lib/thumb.ts` 缩略（主机白名单 + `x-oss-process`（`w_640,h_960` + `quality,q_60`）/ `@640w.webp` / 微博 `/mw1024/` / 森空岛 `style/thumbnail`）；**灯箱舞台**走预览档（微博 `/orj1080/`、森空岛 `style/thumbnail`，其余 6 源原图）；**原图**只用于下载 / `#lbOpen` / ZoomLayer；morph 用已解码的缩略图；卡片 `aspectRatio` 内联占位 + `is-loaded` 淡入 | 首屏字节降两个数量级（移动首屏 12 张 731,778 → 417,662 B）；灯箱主图可见 11.96 s → 0.84 s、字节 9.74 MB → 0.55 MB；固定比例避免布局抖动（首屏 CLS 0.0458 < 0.1） |
 | 网络缓存 | `client.ts`：TTL 90s / LRU 120 / in-flight 去重 / 12s 超时；SW：图片 cache-first（`cosgallery-images-v2`，≤600 条，无预缓存）；服务端 JSON 两级缓存见 §5 | 切源回看和刷新不再重复请求；图片字节仍不进服务端 |
 | 验收 | `frontend/tests/perf_check.mjs`：B1 帧率、B2 长任务、B4 CLS、B5 LCP、B6 DOM / 单屏 PostCard、B7 图片字节、B12 ghost / 动画 / 清理探针（`getAnimations()` 按「轮询等待归零、最多 2000ms，超时才算残留」判定，`--anim-settle` 可调）、B13 reduced-motion；`ui_check.mjs` 默认只跑基础断言组（51 + ΔN_base 5 = 56 条，`totals.matchesBaseline` 守卫），带 `--perf` 时子进程调用 `perf_check.mjs` 并按 P1–P8 归组计入（总 64 条） | 性能预算可回归，且不依赖手工 Lighthouse |
 
@@ -429,7 +429,7 @@ if (provider === "skland") {
 | HoYoLAB | `upload-os-bbs.hoyolab.com` | `x-oss-process` ✅ | 757 KB → **47 KB** |
 | 森空岛 | `bbs.hycdn.cn` | 只认**样式**（`style/thumbnail` / `style/item_style` / `style/small`；`image/resize,*` 403） | `style/thumbnail`：4590×4590 / 511 KB → 492×492 / **29 KB** |
 | Bilibili | `i*.hdslb.com` | URL 后缀 `@<w>w.webp`（已有 `@…` 则替换，不叠加） | 1080×1920 / 348 KB → 640×1138 / **45 KB** |
-| 微博 | `*.sinaimg.cn` | 只有**规格目录**（`/large/`、`/mw720/`、`/orj1080/` …），无格式 / 质量参数 | `/large/` → `/mw720/`（p50 555 KB → **110 KB**、max 223 KB） |
+| 微博 | `*.sinaimg.cn` | 只有**规格目录**（`/large/`、`/mw1024/`、`/orj1080/` …），无格式 / 质量参数 | `/large/` → `/mw1024/`（36 张实测 p50 555 KB → **292 KB**、max 642 KB；清晰度优先，不取更小的 `/mw720/` p50 110 KB） |
 | X | X-Proxy 的 `/media/pbs.twimg.com/...` | 查询串 `name=large / small / medium` | `large` → `small`（320 KB → **50 KB**） |
 | QQ 频道 | `channel.qpic.cn` | 规格串 `!/o=`、`!/b=` | `!/o=` → `!/b=` |
 
@@ -437,20 +437,20 @@ if (provider === "skland") {
 
 | 档位 | 入口 | 微博 | 森空岛 | 其余源 |
 |---|---|---|---|---|
-| 网格缩略 | `withThumb(url, width)` / `thumbUrlFor(..., width)` | `/mw720/`（`width ≤ 320` 的用途落 `/small/`） | `style/thumbnail` | 见上表 |
-| 灯箱舞台 | `withStagePreview(url)` / `stageUrlFor()` | `/orj1080/`（23–419 KB、p50 219 KB） | `style/item_style`（86–1397 KB、p50 690 KB，**与裸原图同尺寸再编码**、稳定小 13–22%） | 原图 |
+| 网格缩略 | `withThumb(url, width)` / `thumbUrlFor(..., width)` | `/mw1024/`（`width ≤ 320` 的用途落 `/small/`） | `style/thumbnail` | 见上表 |
+| 灯箱舞台 | `withStagePreview(url)` / `stageUrlFor()` | `/orj1080/`（23–419 KB、p50 219 KB） | `style/thumbnail`（15–72 KB、p50 35 KB，短边 492；用户口径**省流量优先**，上一轮 `style/item_style` 为 86–1397 KB、p50 690 KB） | 原图 |
 | 原图 | `imageUrlFor()`（下载 / `#lbOpen` 新窗口 / ZoomLayer「原图」） | 裸原图 | 裸原图 | 裸原图 |
 
 实现要点：
 
 - 缩略图 URL 由前端 `lib/thumb.ts` 按主机白名单改写（不支持的源与 `blob:` / `data:` 原样返回）；动图 / 视频（`.gif` / `.mp4` / `.m4v` / `.mov` / `.webm`）**不降档**（压缩会丢动画或换格式）；
 - 网格卡 / 收藏卡 / 卡片头像走 `thumbUrlFor(url, provider, mode, width)`（头像 width 96，`@error` / 缺 avatar → 首字圆牌）；**灯箱舞台走预览档**（微博 / 森空岛原图 3–7 MB，直接上原图点开一帧要等 1 s 以上）；**下载 / `#lbOpen` 新窗口 / ZoomLayer「原图」仍走原图**，保证最终清晰度与下载质量；
-- **森空岛舞台为什么不用 `style/thumbnail`**：它短边只有 492，而桌面舞台图片框实测 682×640，要放大 1.0–1.39× → 偏软；hycdn 没有中间档（只有 `thumbnail` / `item_style` / `small`，后两者逐字节相同），所以舞台用全分辨率再编码的 `style/item_style`；代价是 4/18 张 > 1 MB，这是上限；
+- **森空岛舞台为什么回到 `style/thumbnail`**：用户拍板「**省流量优先**」——`thumbnail` 15–72 KB（p50 35 KB），而全分辨率再编码的 `style/item_style` 是 86–1397 KB（p50 690 KB，中位约 20 倍，最贵一张 1.40 MB，4/18 张 > 1 MB）；hycdn 只有 `thumbnail` / `item_style` / `small` 三档（后两者逐字节相同），没有短边 492 与全分辨率之间的中间档。代价是短边 492 在桌面舞台图片框实测 682×640 上要放大 1.0–1.39×（方图最差 1.30×@1440 / 1.39×@1920）、略软，用户接受；要抠细节走缩放层 / 「原图」新窗口 / 下载（裸原图）；
 - 收藏的 IndexedDB 缓存只存**缩略图 blob**（约 30 KB），IDB 占用降两个数量级，原图仍可随时下载；
 - 屏外卡片的 `content-visibility: auto` 只当辅助（Safari 不支持，不能当唯一手段），占位按卡型分开处理：**帖内图卡**（`.post-card__media > .photo-card`）不再用 `contain-intrinsic-size` 固定像素（首图 518 / 宫格 99 / 奇数张尾图 203 相差 5 倍，任何固定值都有一档是错的：旧 420px、过渡版 100px 在尾图上都差约 103px），改为写 `aspect-ratio`（首图 4/5、≤639 3/4、其余宫格 1/1；带真实宽高的首图由 `PhotoCard` 内联 `aspect-ratio` 覆盖），`content-visibility` 跳过渲染时高度由「宽度 / 比例」自动算对；**收藏页网格卡**（`.masonry > .photo-card`）仍用 `contain-intrinsic-size` 按列数分档：4 列 480px / ≤1199 460px / ≤639 300px（实测 477 / 456 / 298）；主力仍是 `lib/masonry.ts` 的按组挂载与估算高度占位（见下一节）；
-- `perf_check.mjs` 的 B7 给**微博单独一档预算**（`thumbBytesMaxWeibo`：strict 256 KB / loose 512 KB）：sinaimg 没有 webp / 质量参数，够不着 640w 的 80 KB 预算；退回 `/mw2000/` 或 `/mw1024/` 会判红。
+- `perf_check.mjs` 的 B7 给**微博单独一档预算**（`thumbBytesMaxWeibo`：strict **768 KB** / loose **1.2 MB**）：sinaimg 没有 webp / 质量参数，够不着 640w 的 80 KB 预算；按 `/mw1024/` 实测 max 642 KB 留约 20% 余量取 strict 768 KB，loose 1.2 MB 吸收 CDN 抖动；`/mw2000/`（p50 555 KB / max 1467 KB）会被判红。
 
-实测结果：米游社一页 **1.30 MB**、库街区 **1.27 MB**（优化前同量级约 50 MB / 60 MB）；灯箱舞台主图：微博 `/orj1080/` 23–419 KB（原图 136 KB–7.17 MB）、森空岛 `style/item_style` 86–1397 KB（原图 99–1774 KB）；应用内点开详情 `#lbImg` 可见 **11.96 s → 0.84 s**、同窗口图片字节 **9.74 MB → 0.55 MB**。
+实测结果：米游社一页 **1.30 MB**、库街区 **1.27 MB**（优化前同量级约 50 MB / 60 MB）；灯箱舞台主图：微博 `/orj1080/` 23–419 KB（原图 136 KB–7.17 MB）、森空岛 `style/thumbnail` 15–72 KB（原图 99–1774 KB、p50 853 KB）；应用内点开详情 `#lbImg` 可见 **11.96 s → 0.84 s**、同窗口图片字节 **9.74 MB → 0.55 MB**。
 
 ## 附：画廊排版（列分片瀑布流 + 窗口化）
 

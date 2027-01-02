@@ -93,8 +93,8 @@ describe('favorites store 校验与并发安全', () => {
     const cached = String(fetchMock.mock.calls[0]?.[0] ?? '')
     expect(cached).toContain('/api/image')
     expect(cached).toContain('stream=1')
-    // 收藏缩略图缓存与网格同档：/mw720/（见 lib/thumb.ts 的 WEIBO_GRID_SIZE）
-    expect(cached).toContain(encodeURIComponent('https://wx1.sinaimg.cn/mw720/006APoFYly1g.jpg'))
+    // 收藏缩略图缓存与网格同档：/mw1024/（见 lib/thumb.ts 的 WEIBO_GRID_SIZE）
+    expect(cached).toContain(encodeURIComponent('https://wx1.sinaimg.cn/mw1024/006APoFYly1g.jpg'))
     const shown = store.displayUrl(weiboUrl, 'weibo', 'direct')
     expect(shown).toContain('/api/image')
     expect(shown).toContain('stream=1')

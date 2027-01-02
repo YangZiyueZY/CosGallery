@@ -15,7 +15,7 @@
  * quality,q_60 后 74 KB；横图 / 方图不受 h 上限影响（仍只按宽度缩）。
  * 森空岛 bbs.hycdn.cn 的 OSS 只允许**样式**（x-oss-process=style/...），image/resize
  * 会返回 403；官方前端用 style/thumbnail：实测 4590x4590 / 511 KB -> 492x492 / 29 KB。
- * （网格仍用它；舞台改用 style/item_style，理由见 STAGE_PREVIEW_SKLAND_STYLE。）
+ * （网格与舞台都用它；用户口径「省流量优先」，理由与实测见 STAGE_PREVIEW_SKLAND_STYLE。）
  *
 * Bilibili 图床（*.hdslb.com，i0~i3）走阿里云 OSS 风格的 URL **后缀**缩放：
 * 实测 https://i0.hdslb.com/bfs/static/jinkela/long/images/512.png 40 KB PNG
@@ -23,8 +23,8 @@
 */
 
 /**
- * 微博图片规格目录（/large/、/orj1080/、/mw720/ …）在路径首段，只替换这一段。
- * 网格与舞台共用这一条：认识的目录一律归一成各自的档位（网格 mw720 / 舞台 orj1080），
+ * 微博图片规格目录（/large/、/orj1080/、/mw1024/ …）在路径首段，只替换这一段。
+ * 网格与舞台共用这一条：认识的目录一律归一成各自的档位（网格 mw1024 / 舞台 orj1080），
  * 所以「已经是 mw2000 的地址」也会被降档，首屏不会夹带 1 MB 级的图。
  * 只认真实存在的目录名：thumbnail / square / small / bmiddle / mw600 / mw690 / mw720 /
  * mw1024 / mw2000 / mw2048 / orj360 / orj480 / orj960 / orj1080 / large / original /
@@ -37,23 +37,34 @@ const WEIBO_SMALL_MAX_WIDTH = 320
 /** 微博小尺寸档：/small/ 实测 200×133 / 14.5 KB（/thumbnail/ 只有 120×80 / 6 KB，太糊） */
 const WEIBO_SMALL_SIZE = 'small'
 /**
- * 微博**网格**档：/mw720/。
+ * 微博**网格**档：/mw1024/（用户口径：**清晰度优先**）。
  *
  * 2027-01 实测（36 张真实微博图；网格目标宽 GRID_THUMB_WIDTH=640）：
  *   large   原图       136 KB ~ 7.17 MB
- *   mw2000  旧网格档   340 KB ~ 1.75 MB（36 张 p50 555 KB / max 1467 KB）← 太大
- *   mw1024             71 KB ~  642 KB（p50 292 KB）
+ *   mw2000             340 KB ~ 1.75 MB（36 张 p50 555 KB / max 1467 KB）
+ *   mw1024             71 KB ~  642 KB（p50 292 KB / max 642 KB）← 网格用这一档
+ *   mw720  上一轮档位   12 KB ~  223 KB（p50 110 KB / max 223 KB）
  *   mw690              31 KB ~  353 KB（p50 147 KB）
- *   mw720              12 KB ~  223 KB（p50 110 KB）← 网格用这一档
  *   bmiddle            7 KB ~  160 KB（p50  61 KB，宽只有 440）
  *   small              2 KB ~   18 KB（p50   8 KB，宽 150~200）
- * mw720 的宽（720）比 mw690（690）大、字节反而更小（p50 110 vs 147 KB）：是两个独立缓存的
- * 编码对象，缩到同一尺寸后 PSNR 29.8~37.4 dB，与 mw1024 同档，质量不吃亏。
- * 可用性：36 张量测 + 200 张随机抽样（Range 探测）mw720 全部 206 命中，没有一张落到占位 gif。
- * 已知代价：640 CSS 网格在 DPR 2 屏上是 1280 物理像素，mw720 只能 0.56× 上采样（DPR 1 屏 1:1
- * 清晰）；换 mw1024 单张中位 292 KB（2.6×）、mw2000 中位 555 KB（5×）——按首屏字节预算取 mw720。
+ *
+ * 取舍（两次口径相反，以最新一次为准）：
+ *   · 上一轮按首屏字节预算取 /mw720/（p50 110 KB / max 223 KB），代价是 640 CSS 网格在 DPR 2
+ *     屏（1280 物理像素）上只能 0.56× 上采样，偏软；
+ *   · **本轮口径是「清晰度优先」：改回 /mw1024/**。宽度 1024 让 640 CSS 网格在 DPR 1 / 1.5 下
+ *     正好 1:1，DPR 2 屏也只放大 1.25×（mw720 是 1.78×）。代价是字节回到 mw720 的约 2.6 倍
+ *     （p50 110 KB → 292 KB、max 223 KB → 642 KB），所以 perf_check 的 B7 微博档阈值同步上调
+ *     （strict 768 KB / loose 1.2 MB）。
+ *   · 没有取 /mw2000/（p50 555 KB / max 1467 KB）：宽度比 mw1024 多 95%，字节却近 2 倍，
+ *     而 640 CSS 宽的网格在 DPR 2 屏下用不到 2000 宽。
+ * 可用性：mw720 / mw1024 均为微博规格目录里的常规档位，36 张实测全部可用（mw1024 71 KB~642 KB）；
+ * 200 张随机抽样（Range 探测）mw720 206/206 命中，从未落到 360×360 占位 gif；不存在的档名
+ * （mw640 / mw800 / mw1080 / mw1440 / worig …）才会 302 到占位图。mw720 与 mw1024 同质量档
+ * （PSNR 29.8~37.4 dB）。
+ * 不动的两处：width ≤ 320 的用途（灯箱氛围底 / 胶片条）仍落 /small/（见 withThumb）；
+ * 舞台（灯箱 / 详情主图）仍是 /orj1080/（见 STAGE_PREVIEW_WEIBO_SIZE）。
  */
-const WEIBO_GRID_SIZE = 'mw720'
+const WEIBO_GRID_SIZE = 'mw1024'
 /**
  * 舞台（灯箱主图）预览档：微博换成 orj1080 —— 与网格同一套「目录即规格」机制，
  * 但保原图编码、只把**短边**压到 1080（竖图 1080×1440、横图 1620×1080）。
@@ -66,7 +77,7 @@ const WEIBO_GRID_SIZE = 'mw720'
  */
 export const STAGE_PREVIEW_WEIBO_SIZE = 'orj1080'
 /**
- * 森空岛**舞台**（灯箱 / 详情主图）档：style/item_style —— 全分辨率，只让服务端再编码换体积。
+ * 森空岛**舞台**（灯箱 / 详情主图）档：style/thumbnail —— 短边 492（用户口径：**省流量优先**）。
  *
  * 2027-01 实测（18 张真实森空岛图 + 1 张全样式名探测）：
  *   · hycdn 只认三个样式：thumbnail / item_style / small；image/resize,* / format,* / quality,*
@@ -77,15 +88,19 @@ export const STAGE_PREVIEW_WEIBO_SIZE = 'orj1080'
  *   · style/small       与 item_style 逐字节相同（同一输出的别名）
  *   · 原图（不带参数）   同尺寸                                      99–1774 KB，p50 853 KB，12/18 ≤ 1 MB
  *
- * 为什么舞台不再用 style/thumbnail：桌面舞台图片框实测 CSS 口径 682×640（1440×900：shell
- * 1240×792、媒体列 810 减舞台左右 padding 64×2；1920×1080 时 682×708），thumbnail 的短边
- * 492 只能 1.0–1.39× 覆盖（方图最差 1.30×@1440 / 1.39×@1920，DPR 2 屏上更明显）→ 偏软。
- * 全分辨率两家里取 item_style：与裸原图尺寸完全一致、18 张稳定小 13–22%（PSNR 49.6–54.6 dB，
- * 肉眼无差），所以「回原图」不如「回 item_style」。代价：4/18 张 > 1 MB（最贵 4333×6500 的
- * item_style 1.40 MB、裸原图 1.77 MB）——hycdn 没有 492 与全分辨率之间的中间档，这是上限。
- * 网格（withThumb）仍用 style/thumbnail（15–72 KB）；下载 / 「原图」新窗口 / ZoomLayer 仍拿裸原图。
+ * 取舍（两次口径相反，以最新一次为准）：
+ *   · 上一轮按清晰度取 style/item_style（全分辨率再编码，18 张 86–1397 KB、p50 690 KB；与裸原图
+ *     尺寸完全一致、稳定小 13–22%，PSNR 49.6–54.6 dB 肉眼无差），原因是桌面舞台图片框实测 CSS
+ *     口径 682×640（1440×900：shell 1240×792、媒体列 810 减舞台左右 padding 64×2；1920×1080 时
+ *     682×708），thumbnail 短边 492 要放大 1.0–1.39×（方图最差 1.30×@1440 / 1.39×@1920）→ 偏软；
+ *   · **本轮口径是「省流量优先」：舞台回到 style/thumbnail**（15–72 KB，p50 35 KB），item_style
+ *     中位字节是它的约 20 倍（690 KB vs 35 KB），最贵一张 1.40 MB。用户接受 682×640 桌面舞台框上
+ *     放大 1.0–1.39× 略软，换更小字节（hycdn 只有 thumbnail / item_style / small 三个样式，
+ *     没有 492 与全分辨率之间的中间档）。
+ *   · 网格（withThumb）同样是 style/thumbnail，森空岛这一源的网格与舞台同档；要抠细节仍走缩放层 /
+ *     「原图」新窗口 / 下载（都拿裸原图）。
  */
-export const STAGE_PREVIEW_SKLAND_STYLE = 'style/item_style'
+export const STAGE_PREVIEW_SKLAND_STYLE = 'style/thumbnail'
 
 /**
  * 需要舞台预览档的 provider：原图 3–7 MB 的源。
@@ -120,7 +135,7 @@ function sklandWithStyle(url: string, style: string): string {
 /**
  * 舞台（灯箱 / 详情主图）地址：只对 weibo / skland 归一档位，其它源与 blob:/data: 原样返回。
  *  - weibo：目录换成 orj1080（实测 1080 宽，23–419 KB，p50 219 KB；覆盖 682px 桌面舞台）；
- *  - skland：?x-oss-process=style/item_style（全分辨率再编码，86–1397 KB，p50 690 KB；
+ *  - skland：?x-oss-process=style/thumbnail（短边 492，15–72 KB，p50 35 KB；用户口径「省流量优先」，
  *    原因与实测见 STAGE_PREVIEW_SKLAND_STYLE）。
  * 原图（下载 / 「原图」新窗口 / ZoomLayer 看原图）不走本函数，仍用原 URL。
  */
@@ -160,7 +175,7 @@ export const GRID_THUMB_WIDTH = 640
  * 只限宽度时，9:16 长竖图在 w_640 下仍可达 135 KB（首屏单图预算 80 KB）。
  * h = width × 1.5：2:3 以内的竖图与所有横图保持原缩放，超长竖图被压到 1.5:1；
  * quality,q_60 是网格缩略图档的常识取值（640 宽 → 540×960 时 108 KB → 74 KB）。
- * 注意：hdslb（B 站 @640w.webp）/ hycdn（style/thumbnail）/ weibo（/mw720/）
+ * 注意：hdslb（B 站 @640w.webp）/ hycdn（style/thumbnail）/ weibo（/mw1024/）
  * 的规格由各自图床决定，且被验收脚本按现有形态识别，不改。
  */
 const OSS_THUMB_HEIGHT_RATIO = 1.5
@@ -239,12 +254,12 @@ export function withThumb(url: string, width: number = GRID_THUMB_WIDTH): string
   if (parsed.hostname === 'channel.qpic.cn' || parsed.hostname.endsWith('.qpic.cn')) {
     return url.replace(/!(?:%2F|\/)(o|m|c)=/i, '!/b=')
   }
-  // 微博图床：规格目录统一归一 —— 网格 /mw720/（见 WEIBO_GRID_SIZE），
+  // 微博图床：规格目录统一归一 —— 网格 /mw1024/（见 WEIBO_GRID_SIZE），
   // ≤320 宽的小用途 /small/（路径字符串替换，其它 query 原样保留，避免 URLSearchParams 重编码）
   if (WEIBO_IMAGE_HOST_RE.test(parsed.hostname)) {
     // ≤320 宽的用途（灯箱氛围底 160 / 胶片条 160）落 /small/：旧行为无视 width 一律大图，
     // 实测进一次微博详情会额外拉 5 张 mw2000 = 10.6 MB（1.36/1.39/2.29/3.32/2.23 MB），
-    // 把舞台预览档刚省下的字节又吃回去了。网格及其它宽度走 mw720。
+    // 把舞台预览档刚省下的字节又吃回去了。网格及其它宽度走 mw1024。
     const size = width <= WEIBO_SMALL_MAX_WIDTH ? WEIBO_SMALL_SIZE : WEIBO_GRID_SIZE
     return weiboWithSize(url, parsed, WEIBO_SIZE_DIR_RE, size)
   }

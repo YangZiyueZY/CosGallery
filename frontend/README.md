@@ -131,18 +131,18 @@ http://127.0.0.1:4173/?perf=1
 
 | 档位 | 入口 | 微博 `*.sinaimg.cn` | 森空岛 `*.hycdn.cn` | Bilibili `*.hdslb.com` | OSS 四家（米游社 / 库街区 / HoYoLAB） | X（X-Proxy 的 pbs 媒体） | QQ 频道 `*.qpic.cn` |
 |---|---|---|---|---|---|---|---|
-| **网格缩略**（`GRID_THUMB_WIDTH = 640`；头像 / 氛围底 / 胶片条按各自 `width`） | `withThumb(url, width)` / `thumbUrlFor(url, provider, mode, width)` | `/mw720/`（`width ≤ 320` 的用途落 `/small/`） | `?x-oss-process=style/thumbnail` | 路径后缀 `@640w.webp`（已有 `@…` 则替换，不叠加） | `?x-oss-process=image/resize,w_640,h_960/format,webp/quality,q_60`（`h = width × 1.5`） | `name=large` → `name=small` | `!/o=`、`!/m=`、`!/c=` → `!/b=` |
-| **灯箱舞台**（预览档） | `withStagePreview(url)` / `stageUrlFor(url, provider, mode)` | `/orj1080/` | `?x-oss-process=style/item_style` | 原图 | 原图 | 原图（仍是 `name=large`） | 原图 |
+| **网格缩略**（`GRID_THUMB_WIDTH = 640`；头像 / 氛围底 / 胶片条按各自 `width`） | `withThumb(url, width)` / `thumbUrlFor(url, provider, mode, width)` | `/mw1024/`（`width ≤ 320` 的用途落 `/small/`） | `?x-oss-process=style/thumbnail` | 路径后缀 `@640w.webp`（已有 `@…` 则替换，不叠加） | `?x-oss-process=image/resize,w_640,h_960/format,webp/quality,q_60`（`h = width × 1.5`） | `name=large` → `name=small` | `!/o=`、`!/m=`、`!/c=` → `!/b=` |
+| **灯箱舞台**（预览档） | `withStagePreview(url)` / `stageUrlFor(url, provider, mode)` | `/orj1080/` | `?x-oss-process=style/thumbnail` | 原图 | 原图 | 原图（仍是 `name=large`） | 原图 |
 | **原图**（下载 / `#lbOpen` 新窗口 / ZoomLayer「原图」） | `imageUrlFor(url, provider, mode)` | 裸原图 `/large/` | 裸原图 | 裸原图（不带 `@…`） | 裸原图 | 裸原图 | 裸原图 |
 
 实测（2027-01，真实图：微博 36 张 / 森空岛 18 张）：
 
-- **微博网格**：`/mw2000/` p50 555 KB / max 1467 KB → **`/mw720/` p50 110 KB / max 223 KB**（`/large/` 原图 136 KB ~ 7.17 MB；`/mw1024/` p50 292 KB、`/mw690/` p50 147 KB、`/bmiddle/` p50 61 KB / 宽 440、`/small/` p50 8 KB / 宽 150–200）。
+- **微博网格**：`/mw2000/` p50 555 KB / max 1467 KB → **`/mw1024/` p50 292 KB / max 642 KB**（用户口径「**清晰度优先**」；`/large/` 原图 136 KB ~ 7.17 MB；同批 `/mw720/` p50 110 KB / max 223 KB、`/mw690/` p50 147 KB、`/bmiddle/` p50 61 KB / 宽 440、`/small/` p50 8 KB / 宽 150–200）。取 1024 的理由：640 CSS 网格在 DPR 1 / 1.5 下正好 1:1、DPR 2 屏只放大 1.25×（`/mw720/` 要放大 1.78×）；不取 `/mw2000/` 是因为宽度只多 95%、字节却近 2 倍。
 - **微博舞台**：`/orj1080/` 23–419 KB（p50 219 KB），覆盖 682px 的桌面舞台框；`/mw2000/` 341 KB–1.75 MB、`/large/` 最高 7.17 MB。
-- **森空岛舞台**：`style/item_style` 86–1397 KB（p50 690 KB），**与裸原图同尺寸再编码**、稳定小 13–22%（裸原图 99–1774 KB，p50 853 KB）；`style/thumbnail` 短边只有 492，在 682×640 的桌面舞台框上要放大 1.0–1.39×，偏软，所以只留给网格。
+- **森空岛舞台**：`style/thumbnail` 15–72 KB（p50 35 KB）—— 用户口径「**省流量优先**」，与网格同档；代价是短边 492 在 682×640 的桌面舞台框上要放大 1.0–1.39×、略软（用户接受）。上一轮用的 `style/item_style` 是与裸原图同尺寸再编码（86–1397 KB、p50 690 KB，中位约 20 倍；裸原图 99–1774 KB / p50 853 KB），hycdn 没有 492 与全分辨率之间的中间档。要抠细节走缩放层 / 「原图」新窗口 / 下载（裸原图）。
 - **森空岛网格**：`style/thumbnail` 15–72 KB（p50 35 KB）；hycdn 只认 `thumbnail` / `item_style` / `small` 三个样式名，`image/resize,*` 一律 403。
 - **动图 / 视频**（`.gif` / `.mp4` / `.m4v` / `.mov` / `.webm`）**不降档**：压缩会丢动画或换格式。
-- **B7 预算**：`perf_check.mjs` 的 B7 给微博单独一档 `thumbBytesMaxWeibo`（strict 256 KB / loose 512 KB）——sinaimg 没有 OSS 的质量 / 格式参数、出不了 webp，够不着 640w 的 80 KB 预算；退回 `/mw2000/` 或 `/mw1024/` 会立刻判红。
+- **B7 预算**：`perf_check.mjs` 的 B7 给微博单独一档 `thumbBytesMaxWeibo`（strict **768 KB** / loose **1.2 MB**）——sinaimg 没有 OSS 的质量 / 格式参数、出不了 webp，够不着 640w 的 80 KB 预算；按 `/mw1024/` 实测 max 642 KB 留约 20% 余量取 strict 768 KB，loose 放到 1.2 MB 吸收 CDN 抖动。它同时是「别偷偷换档」的回归门禁：退回 `/mw720/`（max 223 KB）不受罚，但升级到 `/mw2000/`（p50 555 KB / max 1467 KB）会判红。
 
 ## 验收
 
