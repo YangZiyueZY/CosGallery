@@ -186,16 +186,43 @@
 |---|---|---|---|
 | `/api/meta` 根级 | `channels` | `[{ id, label, name, provider, game }]` | 全量分区枚举（静态表，当前仅米游社 5 项） |
 | `/api/meta` 的 `games[]` | `channels` | `[{ id, label, name }]` | 该游戏分区枚举；无分区的游戏不输出该键 |
-| feed `posts[]` / 详情 | `author_info` | `{ uid, nickname, avatar, introduce, certification, level }` | 作者档案摘要；只有拿到昵称之外的档案字段（uid / avatar / introduce / certification / level 任一）时才出现；既有 `author` 昵称字符串保持不变 |
+| feed `posts[]` / 详情 | `author_info` | `{ uid, nickname, avatar, introduce, certification, level }` | 作者档案摘要；只有拿到昵称之外的档案字段（uid / avatar / introduce / certification / level 任一）时才出现（**v1.8 起 8 个源都透出**，逐源字段可用性见 §4.9）；既有 `author` 昵称字符串保持不变 |
 | feed `posts[]` / 详情 | `copyright` | `{ is_original: bool, republish_authorization: int }` | `is_original` 由上游 0/1 归一化为布尔；`republish_authorization = 1` = 禁止转载（FORBIDDEN）；缺失 = 授权未知 |
 | feed `posts[]` / 详情 | `is_ai` | bool | 米游社 `ai_content_type`：缺失/空串 → 不返回（未知）；`AI_CONTENT_TYPE_NONE` → `false`；其它非空值 → `true`。只有 `true` 才判定为 AI |
 | feed `posts[]` | `stats` | `{ likes, bookmarks, comments, views }` | feed 互动统计；只给拿到的项，缺项不当 0 |
 | 详情 `stats` | `bookmarks` | int? | 收藏数；拿不到时不出现（既有 `likes/comments/views` 仍恒为数字） |
 | feed `posts[]` / 详情 | `forum` | `{ id, name }` | 所属分区；缺失时不展示 |
 
-- **当前覆盖**：仅米游社透出（字段均可从上游响应直接映射）；其余 7 源不返回这些键（未知）。后续逐源接入仍属兼容加字段，不改契约。
+- **当前覆盖**：`copyright` / `is_ai` / `forum` / `stats` 仍**只有米游社**透出（其余 7 源上游没有对应字段，不返回这些键 = 未知）；`author_info` 自 **v1.8** 起覆盖全部 8 个数据源（逐源字段可用性见 §4.9）。后续逐源接入仍属兼容加字段，不改契约。
 - **不变项**：path 仍为 9 个、全部 GET；`/api/feed` 与 `/api/posts/{post_id}` 的查询参数不增不减；游标语义不变；扁平 `images[]` 13 键不变；缓存键与 TTL 不变。
 - **双端一致**：FastAPI 后端与 Cloudflare Worker 的字段名、构造规则（缺失不写键、`is_original` 布尔化、`bookmarks` 缺失不补 0）必须一致，由两端测试各自覆盖。
+
+### 4.9 v1.8 作者档案逐源覆盖（`author_info`；仍是兼容加字段）
+
+> 契约不变：仍 9 个 path、全部 GET、参数不增不减。本节只扩 `author_info` 的**数据来源**，字段形状不变。
+
+| provider | uid | nickname | avatar | introduce | certification | level | 不提供的字段及原因 |
+|---|---|---|---|---|---|---|---|
+| `miyoushe` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | —（v1.7 已有） |
+| `weibo` | ✅ `user.idstr` | ✅ | ✅ `avatar_hd` → `avatar_large` → `profile_image_url` | ❌ | ❌ | ❌ | 微博 PC 接口的 `user` 没有简介 / 认证文案 / 等级数值（`verified` 只是布尔，不猜成文案） |
+| `skland` | ✅ `user.id` | ✅ | ✅ `user.avatar` | ✅ `user.profile` | ❌ | ❌ | `scoreInfoList[].level` 是分游戏等级、语义未确认，暂不输出 |
+| `kuro` | ✅ `userId`（详情 `postUserId`） | ✅ | ✅ `userHeadUrl`（详情 `headCodeUrl`） | ❌ | ❌ | ✅ `userLevel`（`0` = 未评级，不输出） | `identifyNames` 是身份枚举（如 `coser`），不是认证文案 |
+| `qq` | ✅ `poster.id` | ✅ | ✅ `poster.icon.iconUrl` → `iconUrl640` → `iconUrl140` | ❌ | ❌ | ❌ | 频道时间线的 `poster` 只有这三项 |
+| `hoyolab` | ✅ `user.uid` | ✅ | ✅ `user.avatar_url` | ✅ `user.introduce` | ✅ `user.certification.desc` | ✅ `user.level_exp.level`（`0` 不输出） | `user.avatar` 线上是 `"-1"` 哨兵值，不是地址，故只认 `avatar_url` |
+| `bilibili` | ✅ `mid` | ✅ | ✅ opus `module_author.face`，或名片接口 `data.card.face` | ❌ | ❌ | ❌ | 专栏搜索与 `article/viewinfo` 都不带作者头像 → 按 mid 补一次名片（见下） |
+| `x` | ❌ | ✅ `author.name`（空则 `@screenName`） | ✅ `author.avatar`（X-Proxy `/media/*`，拼绝对地址） | ❌ | ❌ | ❌ | X-Proxy 的 `tweet.author` 只有 name / screenName / avatar / verified，**没有数字 uid**，不编造 |
+
+**B 站头像补全（唯一的额外上游请求）**
+
+| 项目 | 规则 |
+|---|---|
+| 触发 | opus 详情的 `module_author.face` 拿不到（`/read/cv` 返回 JS 壳、退到 `article/viewinfo`，或 feed 用搜索封面降级） |
+| 请求 | `GET https://api.bilibili.com/x/web-interface/card?mid=<mid>`（与搜索同一游客 Cookie / relay 通道），取 `data.card.face` |
+| 缓存 | `bilibili:avatar:<mid>`（Worker StringCache 6h；拿不到时缓存 `"-"` 10min；后端进程内 6h / 失败 5min），同一作者只补一次 |
+| 限制 | 后端一次 feed 最多补 8 个不同作者；Worker 一次 feed 至多 8 条帖子（`MIN_PAGE_POSTS`） |
+| 降级 | 名片接口失败 / 风控一律视作「没有头像」：不输出 `avatar`，帖子照常返回，不 502 |
+
+**前端**：详情右栏读 `author_info.avatar` → `imageUrlFor(avatar, provider, imageMode)`（`weibo` / `skland` 强制 `/api/image?stream=1`，`x` 强制直连，其余按 imageMode；`qq` 头像域 `thirdqq.qlogo.cn` 已进白名单）；无头像或加载失败保持「首字圆牌」兜底。
 
 ## 5. 缓存契约（服务端）
 - **防碰撞编码（v1.3）**：键段使用字节长度前缀编码后再 sha256（hex）：`cg2:` 前缀 + 对有序字段数组 `parts` 逐项拼接 `"<utf8字节长度(part)>:<part>"`（无额外分隔符，天然可唯一解码）。
@@ -217,7 +244,7 @@
 | skland | `bbs.hycdn.cn` `*.hycdn.cn` `assets.skland.com`（注意：不含 `*.skland.com` 通配后缀） |
 | kuro | `prod-alicdn-community.kurobbs.com` `*.kurobbs.com` |
 | hoyolab | `upload-os-bbs.hoyolab.com` `*.hoyolab.com` |
-| qq | `channel.qpic.cn` `channelr.photo.store.qq.com` `*.qpic.cn` |
+| qq | `channel.qpic.cn` `channelr.photo.store.qq.com` `thirdqq.qlogo.cn` `qqchannel-profile-1251316161.file.myqcloud.com` `*.qpic.cn` |
 | weibo | `wx1.sinaimg.cn` `wx2.sinaimg.cn` `wx3.sinaimg.cn` `wx4.sinaimg.cn` `*.sinaimg.cn` |
 | bilibili | `i0.hdslb.com` `i1.hdslb.com` `i2.hdslb.com` `i3.hdslb.com` `*.hdslb.com` |
 

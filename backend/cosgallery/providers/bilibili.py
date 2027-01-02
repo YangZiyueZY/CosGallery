@@ -53,6 +53,7 @@ from .base import (
     GameSpec,
     ProviderMeta,
     SourceSpec,
+    make_author_info,
     make_content,
     make_detail,
     make_image,
@@ -75,6 +76,8 @@ FINGER_URL: Final[str] = f"{API_BASE}/x/frontend/finger/spi"
 SEARCH_URL: Final[str] = f"{API_BASE}/x/web-interface/search/type"
 OPUS_DETAIL_URL: Final[str] = f"{API_BASE}/x/polymer/web-dynamic/v1/opus/detail"
 VIEWINFO_URL: Final[str] = f"{API_BASE}/x/article/viewinfo"
+#: 作者名片接口（专栏搜索 / viewinfo 都不带作者头像，只能按 mid 补一次名片）
+CARD_URL: Final[str] = f"{API_BASE}/x/web-interface/card"
 READ_URL: Final[str] = "https://www.bilibili.com/read/cv{cv_id}/?from=search"
 
 #: 搜索接口要求带搜索页 Referer（缺 Referer 容易触发风控）
@@ -101,6 +104,11 @@ SEARCH_ORDER: Final[str] = "pubdate"
 GUEST_TTL_SECONDS: Final[float] = 6 * 60 * 60
 DETAIL_TTL_SECONDS: Final[float] = 6 * 60 * 60
 DETAIL_FAILURE_TTL_SECONDS: Final[float] = 5 * 60
+#: 作者头像缓存 TTL（6 小时）；拿不到只短缓存 5 分钟
+AVATAR_TTL_SECONDS: Final[float] = 6 * 60 * 60
+AVATAR_FAILURE_TTL_SECONDS: Final[float] = 5 * 60
+#: 一次 feed 最多按 mid 补几次头像（作者多于该数时其余帖子只留 uid/昵称，不拖慢列表）
+MAX_FEED_AVATAR_LOOKUPS: Final[int] = 8
 
 #: 标题最大长度（与微博一致，按码点截断）
 TITLE_MAX_LENGTH: Final[int] = 80
@@ -157,6 +165,10 @@ _guest_lock: asyncio.Lock | None = None
 _detail_cache: dict[str, tuple[dict[str, Any] | None, float]] = {}
 _detail_locks: dict[str, asyncio.Lock] = {}
 
+#: 作者头像缓存（mid -> (头像地址或空串, 过期时间)）+ 逐 mid 单飞锁
+_avatar_cache: dict[str, tuple[str, float]] = {}
+_avatar_locks: dict[str, asyncio.Lock] = {}
+
 
 def reset_guest_cache() -> None:
     """清空游客 Cookie 缓存（测试用）。"""
@@ -169,6 +181,23 @@ def reset_detail_cache() -> None:
 
     _detail_cache.clear()
     _detail_locks.clear()
+
+
+def reset_avatar_cache() -> None:
+    """清空作者头像缓存与单飞锁（测试用）。"""
+
+    _avatar_cache.clear()
+    _avatar_locks.clear()
+
+
+def _avatar_lock(key: str) -> asyncio.Lock:
+    """每个 mid 一个单飞锁（同一作者的多个帖子只补一次名片）。"""
+
+    lock = _avatar_locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _avatar_locks[key] = lock
+    return lock
 
 
 def _get_guest_lock() -> asyncio.Lock:
@@ -526,12 +555,16 @@ def _parse_opus_detail(detail: Any, fallback_id: str) -> dict[str, Any] | None:
             title = _clean_title(module_title.get("text"))
 
     author = ""
+    author_mid = ""
+    author_face = ""
     created_at = 0
     author_module = _module(modules, "MODULE_TYPE_AUTHOR")
     if author_module is not None:
         module_author = author_module.get("module_author")
         if isinstance(module_author, dict):
             author = _text(module_author.get("name"))
+            author_mid = _digits(module_author.get("mid"))
+            author_face = _text(module_author.get("face"))
             created_at = _to_int(module_author.get("pub_ts")) or 0
 
     cover_images: list[dict[str, Any]] = []
@@ -563,6 +596,10 @@ def _parse_opus_detail(detail: Any, fallback_id: str) -> dict[str, Any] | None:
         "post_id": post_id,
         "title": title,
         "author": author,
+        "mid": author_mid,
+        # opus 详情的 MODULE_TYPE_AUTHOR.module_author.face 就是作者头像；
+        # 拿不到（页面壳 / viewinfo 降级）时由调用方按 mid 补一次名片接口
+        "avatar": author_face,
         "created_at": created_at,
         "text": text,
         "images": images,
@@ -606,6 +643,9 @@ def _normalize_feed_post(
     detail_title = _clean_title(info.get("title"))
     text = detail_text or desc
     author = _text(info.get("author")) or _text(item.get("author"))
+    # 作者档案：专栏搜索只给 author/mid，头像在详情（opus.module_author.face）或名片接口里
+    author_mid = _digits(info.get("mid")) or _digits(item.get("mid"))
+    author_avatar = _text(info.get("avatar"))
     created_at = _to_int(info.get("created_at")) or _to_int(item.get("pubdate")) or 0
     topic_tags = _topic_tags(search_title, desc, detail_text, detail_title)
     detail_tags = [tag for tag in (info.get("tags") or []) if isinstance(tag, str)]
@@ -641,6 +681,9 @@ def _normalize_feed_post(
         video=None,
         tags=tags,
         text=text,
+        author_info=make_author_info(
+            uid=author_mid, nickname=author, avatar=author_avatar
+        ),
     )
 
 
@@ -682,6 +725,11 @@ def _normalize_detail(info: dict[str, Any]) -> dict[str, Any]:
         stats=info.get("stats"),
         video=None,
         tags=tags,
+        author_info=make_author_info(
+            uid=_digits(info.get("mid")),
+            nickname=author,
+            avatar=_text(info.get("avatar")),
+        ),
     )
 
 
@@ -806,7 +854,9 @@ class BilibiliProvider:
             break
         result = FeedPage(posts=posts, next_cursor=next_cursor, has_more=bool(next_cursor))
         # 返回前校验：只保留命中全部用户关键词的帖子；分页 / 游标沿用上面原有逻辑
-        return _filter_page_with_desc(result, terms, descs)
+        page_result = _filter_page_with_desc(result, terms, descs)
+        await self._fill_feed_avatars(page_result.posts)
+        return page_result
 
     async def _search_feed(
         self,
@@ -849,7 +899,9 @@ class BilibiliProvider:
             next_cursor = None
             break
         result = FeedPage(posts=posts, next_cursor=next_cursor, has_more=bool(next_cursor))
-        return _filter_page_with_desc(result, terms, descs)
+        page_result = _filter_page_with_desc(result, terms, descs)
+        await self._fill_feed_avatars(page_result.posts)
+        return page_result
 
     async def post_detail(self, post_id: str) -> dict[str, Any] | None:
         pid = _digits(post_id)
@@ -858,6 +910,11 @@ class BilibiliProvider:
         info = await self._detail_for(pid)
         if info is None:
             return None
+        if not _text(info.get("avatar")):
+            # 详情拿不到头像（页面壳 / viewinfo 降级）时，按 mid 补一次名片接口
+            avatar = await self._avatar_for_mid(_digits(info.get("mid")))
+            if avatar:
+                info = {**info, "avatar": avatar}
         return _normalize_detail(info)
 
     async def aclose(self) -> None:
@@ -927,6 +984,60 @@ class BilibiliProvider:
         return index, len(posts) >= MIN_PAGE_POSTS
 
     # ---- 内部：详情 -----------------------------------------------------
+    async def _avatar_for_mid(self, mid: str) -> str:
+        """按作者 mid 取头像（名片接口 x/web-interface/card）；缓存 6 小时，拿不到返回空串。
+
+        专栏搜索与 viewinfo 都不返回作者头像，只能补这一次请求；失败不影响列表/详情返回。
+        """
+
+        key = _digits(mid)
+        if not key:
+            return ""
+        cached = _avatar_cache.get(key)
+        if cached is not None and cached[1] > time.monotonic():
+            return cached[0]
+        async with _avatar_lock(key):
+            cached = _avatar_cache.get(key)
+            if cached is not None and cached[1] > time.monotonic():
+                return cached[0]
+            avatar = ""
+            payload = await self._try_json(
+                CARD_URL, {"mid": key}, await self._optional_cookie()
+            )
+            if isinstance(payload, dict) and payload.get("code") in (0, None):
+                data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+                card = data.get("card") if isinstance(data.get("card"), dict) else {}
+                avatar = _text(card.get("face"))
+            ttl = AVATAR_TTL_SECONDS if avatar else AVATAR_FAILURE_TTL_SECONDS
+            _avatar_cache[key] = (avatar, time.monotonic() + ttl)
+            return avatar
+
+    async def _fill_feed_avatars(self, posts: list[dict[str, Any]]) -> None:
+        """给 feed 里缺头像的帖子按 mid 补头像（同一作者只补一次，最多 MAX_FEED_AVATAR_LOOKUPS 人）。"""
+
+        mids: list[str] = []
+        for post in posts:
+            info = post.get("author_info")
+            if not isinstance(info, dict) or _text(info.get("avatar")):
+                continue
+            mid = _digits(info.get("uid"))
+            if not mid or mid in mids:
+                continue
+            mids.append(mid)
+            if len(mids) >= MAX_FEED_AVATAR_LOOKUPS:
+                break
+        if not mids:
+            return
+        avatars = await asyncio.gather(*(self._avatar_for_mid(mid) for mid in mids))
+        by_mid = dict(zip(mids, avatars, strict=False))
+        for post in posts:
+            info = post.get("author_info")
+            if not isinstance(info, dict) or _text(info.get("avatar")):
+                continue
+            avatar = by_mid.get(_digits(info.get("uid")), "")
+            if avatar:
+                info["avatar"] = avatar
+
     async def _detail_for(self, cv_id: str) -> dict[str, Any] | None:
         """带 TTL 缓存 + 单飞锁的专栏详情（失败缓存时间更短，避免持续打上游）。"""
 
@@ -1014,6 +1125,9 @@ class BilibiliProvider:
             "post_id": cv_id,
             "title": title,
             "author": _text(data.get("author_name")),
+            "mid": _digits(data.get("mid")),
+            # viewinfo 不带作者头像（只有封面级信息），头像由调用方按 mid 补名片
+            "avatar": "",
             "created_at": _to_int(data.get("ctime"))
             or _to_int(data.get("publish_time"))
             or 0,

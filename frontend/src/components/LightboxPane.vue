@@ -62,6 +62,15 @@ const imgSrc = computed(() =>
 const ambientSrc = computed(() =>
   item.value ? thumbUrlFor(item.value.url, item.value.provider, settings.imageMode, 160) : ''
 )
+/**
+ * 当前主图是否「已经能显示」（load 成功或 error 失败都算）。
+ * B1：自动连播必须等它，不能按固定 2s 盲目换帧 —— 微博 / 森空岛的原图走
+ * /api/image?stream=1 透传（3–7 MB），2s 内读不完时 @load 永不触发，
+ * 主图就一直停在 opacity:0（只剩模糊氛围底）。
+ * 记「哪一张 src 已就绪」而不是布尔位：换帧 / 换帖时 imgSrc 一变就自动失效。
+ */
+const readySrc = ref('')
+const frameReady = computed(() => imgSrc.value !== '' && readySrc.value === imgSrc.value)
 const faved = computed(() => (item.value ? favorites.has(item.value.url) : false))
 const postLink = computed(() => safeHttpUrl(item.value?.post_url))
 const openImageLink = computed(() => safeHttpUrl(item.value?.url))
@@ -189,8 +198,16 @@ const downloadBlocked = computed(() => blockedReason.value !== '')
 /* 自动连播：图片 2000ms 推进；视频播完（ended）进下一帧                  */
 /* ------------------------------------------------------------------ */
 const AUTOPLAY_MS = 2000
+/** 主图久不就绪（极慢网 / 请求挂起）时的兜底上限：等超过它照旧推进，避免连播被卡死 */
+const AUTOPLAY_READY_TIMEOUT_MS = 20_000
 let autoplayTimer = 0
 let lastFrameNotified = -1
+
+/** 主图这一帧有结论了（PhotoStage 的 settled）：记下 src 并重新排程连播 */
+function onFrameSettled(): void {
+  readySrc.value = imgSrc.value
+  scheduleAutoplay()
+}
 
 /** reduced-motion 下不自动轮播（用户手动开启也不推进，避免低配机动画抖动） */
 function reduceMotion(): boolean {
@@ -231,11 +248,23 @@ function scheduleAutoplay(): void {
     return
   }
   lastFrameNotified = -1
-  autoplayTimer = cleanup.timeout(() => {
-    autoplayTimer = 0
-    preloadNext()
-    viewer.step(1)
-  }, AUTOPLAY_MS)
+  // B1：图片帧先等主图真的能显示（@load / @error → onFrameSettled），再从 0 起 2000ms；
+  // 没就绪时只挂一个 20s 兜底定时器，等 settles 后由 onFrameSettled 重新排程覆盖它。
+  if (!frameReady.value) {
+    autoplayTimer = cleanup.timeout(() => {
+      autoplayTimer = 0
+      advanceAutoplay()
+    }, AUTOPLAY_READY_TIMEOUT_MS)
+    return
+  }
+  autoplayTimer = cleanup.timeout(advanceAutoplay, AUTOPLAY_MS)
+}
+
+/** 推进一帧：先预取下一帧（已就绪时提前预热），再 step */
+function advanceAutoplay(): void {
+  autoplayTimer = 0
+  preloadNext()
+  viewer.step(1)
 }
 
 watch(
@@ -925,6 +954,7 @@ cleanup.on(window, 'keydown', onShellKeydown as EventListener, true)
             @next="viewer.step(1)"
             @zoom="zoomed = true"
             @close="closeAll"
+            @settled="onFrameSettled"
           />
 
           <ThumbStrip

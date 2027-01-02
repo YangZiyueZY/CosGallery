@@ -324,7 +324,12 @@ def skland_feed_payload(
                     "publishedAtTs": str(1796000000 + i),
                     "cover": {"url": url},
                 },
-                "user": {"nickname": f"森空岛作者{i}"},
+                "user": {
+                    "id": str(4390000000000 + i),
+                    "nickname": f"森空岛作者{i}",
+                    "avatar": f"https://bbs.hycdn.cn/asset/avatar/sk{i}.webp",
+                    "profile": f"森空岛简介 {i}",
+                },
                 "tags": skland_tags(),
             }
         )
@@ -352,7 +357,12 @@ def skland_item_payload(post_id: str = "6540000") -> dict[str, Any]:
                 "caption": skland_caption(9),
                 "publishedAtTs": "1796500000",
             },
-            "user": {"nickname": "森空岛详情作者"},
+            "user": {
+                "id": "4390000000099",
+                "nickname": "森空岛详情作者",
+                "avatar": "https://bbs.hycdn.cn/asset/avatar/sk-detail.webp",
+                "profile": "森空岛详情简介",
+            },
             "tags": skland_tags(),
             "itemRts": {"liked": "949", "commented": "8"},
         },
@@ -409,6 +419,9 @@ def kuro_search_payload(*, has_next: bool = True, page: int = 1) -> dict[str, An
             "topicList": [{"topicId": 90, "topicName": "Cosplay"}],
             "createTimestamp": "1796000000000",
             "userName": "库街区搜索作者",
+            "userId": "27100001",
+            "userHeadUrl": "https://prod-alicdn-community.kurobbs.com/newHead/k-search.png",
+            "userLevel": 0,
         },
         {
             "postId": str(1574960234655563800 + page * 10),
@@ -420,6 +433,8 @@ def kuro_search_payload(*, has_next: bool = True, page: int = 1) -> dict[str, An
             "topicList": [{"topicId": 130, "topicName": "清宵"}],
             "createTimestamp": "1796000000001",
             "userName": "库街区搜索视频作者",
+            "userId": "27100002",
+            "userHeadUrl": "https://prod-alicdn-community.kurobbs.com/newHead/k-search-video.png",
         },
         {
             "postId": str(1574960234655563900 + page * 10),
@@ -450,6 +465,9 @@ def kuro_list_payload(count: int = 2, *, has_next: bool = True) -> dict[str, Any
                 "topicList": [{"topicId": 90, "topicName": "Cosplay"}],
                 "createTimestamp": str(1796000000000 + i),
                 "userName": f"库街区作者{i}",
+                "userId": str(27100000 + i),
+                "userHeadUrl": f"https://prod-alicdn-community.kurobbs.com/newHead/k{i}.png",
+                "userLevel": 6,
                 "likeCount": 19054,
                 "commentCount": 325,
                 "browseCount": "38388",
@@ -481,6 +499,9 @@ def kuro_detail_payload(post_id: str = "1570000000000000000") -> dict[str, Any]:
                 ],
                 "createTimestamp": "1796000000000",
                 "userName": "库街区详情作者",
+                "postUserId": "27100099",
+                "headCodeUrl": "https://prod-alicdn-community.kurobbs.com/newHead/k-detail.png",
+                "userLevel": 0,
                 "likeCount": 19054,
                 "commentCount": 325,
                 "browseCount": "38388",
@@ -636,6 +657,14 @@ def vod_play_payload_hls_only() -> dict[str, Any]:
 HOYOLAB_POST_ID = "47065045"
 HOYOLAB_VIDEO_POST_ID = "47065100"
 HOYOLAB_TOPIC_ID = 358
+#: HoYoLAB 作者档案（列表项 / 详情 wrapper 的 user 同构）
+HOYOLAB_AUTHOR: dict[str, Any] = {
+    "uid": "346757878",
+    "avatar_url": "https://upload-os-bbs.hoyolab.com/avatar/hoyolab-author.jpg",
+    "introduce": "HoYoLAB 作者简介",
+    "certification": {"type": 0, "icon_url": "", "desc": "Coser"},
+    "level_exp": {"level": 0, "exp": 0},
+}
 HOYOLAB_TOPIC_ID_2 = 942
 HOYOLAB_TOPIC_ID_HSR = 418333
 
@@ -671,7 +700,7 @@ def hoyolab_item(
         post["images"] = image_urls
     item: dict[str, Any] = {
         "post": post,
-        "user": {"nickname": nickname},
+        "user": {**HOYOLAB_AUTHOR, "nickname": nickname},
         "stat": stat or {"like_num": 12, "reply_num": 3, "view_num": 456},
         "topics": [{"id": HOYOLAB_TOPIC_ID, "name": "Cosplay"}],
     }
@@ -856,7 +885,7 @@ def hoyolab_detail_payload(post_id: str = HOYOLAB_POST_ID) -> dict[str, Any]:
                         }
                     ),
                 },
-                "user": {"nickname": "Kaguya"},
+                "user": {**HOYOLAB_AUTHOR, "nickname": "Kaguya"},
                 "stat": {"like_num": 12, "reply_num": 3, "view_num": 456},
                 "image_list": images,
                 "game": {"game_id": 2, "game_name": "Genshin Impact"},
@@ -885,7 +914,7 @@ def hoyolab_video_detail_payload(
                     "created_at": 1791849283,
                     "content": json.dumps({"describe": "视频帖正文", "imgs": []}),
                 },
-                "user": {"nickname": "Kaguya"},
+                "user": {**HOYOLAB_AUTHOR, "nickname": "Kaguya"},
                 "stat": {"like_num": 1, "reply_num": 0, "view_num": 2},
                 "image_list": [],
                 "game": {"game_id": 2, "game_name": "Genshin Impact"},
@@ -1191,7 +1220,14 @@ def weibo_status(
         "created_at": created_at,
         "text_raw": text_raw,
         "text": text,
-        "user": {"id": int(uid), "idstr": uid, "screen_name": screen_name},
+        "user": {
+            "id": int(uid),
+            "idstr": uid,
+            "screen_name": screen_name,
+            "avatar_hd": f"https://tvax4.sinaimg.cn/avatar/{uid}_hd.jpg",
+            "avatar_large": f"https://tvax4.sinaimg.cn/avatar/{uid}_large.jpg",
+            "profile_image_url": f"https://tvax4.sinaimg.cn/avatar/{uid}_50.jpg",
+        },
         "pic_ids": list(pic_ids or []),
         "pic_infos": dict(pic_infos or {}),
         "topic_struct": list(topic_struct or []),
@@ -1740,6 +1776,8 @@ class FakeUpstream:
     #: opus id -> opus/detail API 响应
     bilibili_opus_details: dict[str, dict[str, Any]] = field(default_factory=dict)
     bilibili_viewinfo: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: 作者名片（mid -> x/web-interface/card 的完整响应）；空 = 上游没配这张名片
+    bilibili_cards: dict[str, dict[str, Any]] = field(default_factory=dict)
     bilibili_status: int = 200
     bilibili_bad_json: bool = False
     #: 搜索响应的 code（-352 / -509 / -412 是风控）
@@ -1773,6 +1811,7 @@ class FakeUpstream:
     bilibili_requests: list[httpx.Request] = field(default_factory=list)
     bilibili_web_requests: list[httpx.Request] = field(default_factory=list)
     bilibili_finger_requests: list[httpx.Request] = field(default_factory=list)
+    bilibili_card_requests: list[httpx.Request] = field(default_factory=list)
     _skland_denied: bool = False
     _kuro_denied: bool = False
     _weibo_denied: bool = False
@@ -2085,6 +2124,14 @@ class FakeUpstream:
             if payload is None:
                 return httpx.Response(
                     200, json={"code": 62002, "message": "稿件不可见", "data": None}
+                )
+            return httpx.Response(200, json=payload)
+        if path == "/x/web-interface/card":
+            self.bilibili_card_requests.append(request)
+            payload = self.bilibili_cards.get(request.url.params.get("mid", ""))
+            if payload is None:
+                return httpx.Response(
+                    200, json={"code": -404, "message": "啥都木有", "data": None}
                 )
             return httpx.Response(200, json=payload)
         return httpx.Response(404, text="not found")

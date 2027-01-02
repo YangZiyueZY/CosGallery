@@ -216,6 +216,8 @@ describe("QqProvider", () => {
   it("图片白名单支持 provider=qq 的 qpic.cn 与 channelr.photo.store.qq.com", () => {
     expect(validateImageUrl("https://channel.qpic.cn/psc?/channel/a!/o=", "qq").provider).toBe("qq");
     expect(validateImageUrl("https://channelr.photo.store.qq.com/psc?/channel/b", "qq").provider).toBe("qq");
+    // 发帖人头像（poster.icon.iconUrl）在 thirdqq.qlogo.cn
+    expect(validateImageUrl("https://thirdqq.qlogo.cn/g?b=oidb&k=x&s=100", "qq").provider).toBe("qq");
     expect(validateImageUrl("https://sub.qpic.cn/foo.jpg", "qq").provider).toBe("qq");
     expect(() => validateImageUrl("https://evil.example.com/a.jpg", "qq")).toThrow();
   });

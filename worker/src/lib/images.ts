@@ -36,7 +36,14 @@ export const IMAGE_HOST_POLICY: readonly ImageHostRule[] = [
   },
   {
     provider: "qq",
-    exact: ["channel.qpic.cn", "channelr.photo.store.qq.com"],
+    // 发帖人头像（poster.icon.iconUrl —— author_info.avatar）两个线上主机都放行：
+    // thirdqq.qlogo.cn 与 qqchannel-profile-*.file.myqcloud.com
+    exact: [
+      "channel.qpic.cn",
+      "channelr.photo.store.qq.com",
+      "thirdqq.qlogo.cn",
+      "qqchannel-profile-1251316161.file.myqcloud.com"
+    ],
     suffixes: [".qpic.cn"]
   },
   {

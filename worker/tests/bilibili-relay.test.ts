@@ -22,6 +22,8 @@ const SPI_PATH = "/x/frontend/finger/spi";
 const SEARCH_PATH = "/x/web-interface/search/type";
 const OPUS_DETAIL_PATH = "/x/polymer/web-dynamic/v1/opus/detail";
 const VIEWINFO_PATH = "/x/article/viewinfo";
+/** 作者名片：专栏搜索 / viewinfo 都不带作者头像，provider 会按 mid 补一次。 */
+const CARD_PATH = "/x/web-interface/card";
 
 interface Call {
   url: string;
@@ -189,6 +191,15 @@ function articleHtml(item: Record<string, unknown>): string {
     JSON.stringify({ detail: item }) +
     ";window.__playinfo__={}</script></body></html>"
   );
+}
+
+/** 作者名片（x/web-interface/card）响应：作者头像在这里。 */
+function cardBody(mid = "1234567890"): Record<string, unknown> {
+  return {
+    code: 0,
+    message: "OK",
+    data: { card: { mid, name: "Cos 玩家", face: "https://i0.hdslb.com/bfs/face/relay.jpg" } }
+  };
 }
 
 function cvIndexFromPath(pathname: string): number {
@@ -433,12 +444,13 @@ describe("BilibiliProvider 经 EdgeOne relay 访问上游", () => {
     const { calls, ctx } = makeRelayContext((target) => {
       if (target.pathname === SPI_PATH) return relayedJson(spiBody(1));
       if (target.pathname === SEARCH_PATH) return relayedJson(searchBody(results));
+      if (target.pathname === CARD_PATH) return relayedJson(cardBody());
       throw new Error("未预期的目标：" + target.toString());
     });
     const page = await relayProvider().fetchFeed(ctx, query(game("原神")));
     expect(page.posts).toHaveLength(8);
-    // 搜索结果 image_urls 已是 2 张 → 不额外抓详情页
-    expect(calls).toHaveLength(2);
+    // 搜索结果 image_urls 已是 2 张 → 不额外抓详情页；8 条帖子同一作者（mid 相同）只补一次名片
+    expect(calls).toHaveLength(3);
     expect(calls.every((call) => new URL(call.url).hostname === RELAY_HOST)).toBe(true);
 
     const spi = calls[0]!;
@@ -481,6 +493,7 @@ describe("BilibiliProvider 经 EdgeOne relay 访问上游", () => {
         const id = target.searchParams.get("id") ?? "";
         return relayedJson({ code: 0, data: { item: opusItem(Number(id.slice(-1))) } });
       }
+      if (target.pathname === CARD_PATH) return relayedJson(cardBody());
       throw new Error("未预期的目标：" + target.toString());
     });
     const page = await relayProvider().fetchFeed(ctx, query(game("原神")));
@@ -510,6 +523,7 @@ describe("BilibiliProvider 经 EdgeOne relay 访问上游", () => {
         const index = cvIndexFromPath(target.pathname);
         return relayedHtml(articleHtml(opusItem(index)), `https://www.bilibili.com/opus/${opusId(index)}?from=search`);
       }
+      if (target.pathname === CARD_PATH) return relayedJson(cardBody());
       throw new Error("未预期的目标：" + target.toString());
     });
     const page = await relayProvider().fetchFeed(ctx, query(game("原神")));
@@ -539,6 +553,7 @@ describe("BilibiliProvider 经 EdgeOne relay 访问上游", () => {
         });
       }
       if (target.pathname === SEARCH_PATH) return relayedJson(searchBody([article(0)]));
+      if (target.pathname === CARD_PATH) return relayedJson(cardBody());
       throw new Error("未预期的目标：" + target.toString());
     });
     const page = await relayProvider().fetchFeed(ctx, query(game("原神")));
@@ -556,9 +571,11 @@ describe("BilibiliProvider 经 EdgeOne relay 访问上游", () => {
         const target = new URL(headers["x-bili-target"]!);
         if (target.pathname === SPI_PATH) return jsonResponse({ error: "upstream fetch failed" }, 502);
         if (target.pathname === SEARCH_PATH) return relayedJson(searchBody([article(0)]));
+        if (target.pathname === CARD_PATH) return relayedJson(cardBody());
         throw new Error("未预期的 relay 目标：" + target.toString());
       }
       if (url.hostname === "api.bilibili.com" && url.pathname === SPI_PATH) return jsonResponse(spiBody(1));
+      if (url.hostname === "api.bilibili.com" && url.pathname === CARD_PATH) return jsonResponse(cardBody());
       throw new Error("未预期的直连请求：" + url.toString());
     });
     const page = await relayProvider().fetchFeed(ctx, query(game("原神")));
@@ -609,6 +626,7 @@ describe("relay 配置注入（env → ProviderOptions → BilibiliProvider）",
     const { calls, ctx } = makeRelayContext((target) => {
       if (target.pathname === SPI_PATH) return relayedJson(spiBody(1));
       if (target.pathname === SEARCH_PATH) return relayedJson(searchBody([article(0)]));
+      if (target.pathname === CARD_PATH) return relayedJson(cardBody());
       throw new Error("未预期的目标：" + target.toString());
     });
     const page = await bili.fetchFeed(ctx, query(game("原神")));
@@ -631,6 +649,7 @@ describe("relay 配置注入（env → ProviderOptions → BilibiliProvider）",
     const relayed = makeRelayContext((target) => {
       if (target.pathname === SPI_PATH) return relayedJson(spiBody(1));
       if (target.pathname === SEARCH_PATH) return relayedJson(searchBody([article(0)]));
+      if (target.pathname === CARD_PATH) return relayedJson(cardBody());
       throw new Error("未预期的目标：" + target.toString());
     });
     const page = await bili.fetchFeed(relayed.ctx, query(game("原神")));
@@ -653,6 +672,7 @@ describe("relay 配置注入（env → ProviderOptions → BilibiliProvider）",
       if (url.hostname === "api.bilibili.com" && url.pathname === SEARCH_PATH) {
         return jsonResponse(searchBody([article(0)]));
       }
+      if (url.hostname === "api.bilibili.com" && url.pathname === CARD_PATH) return jsonResponse(cardBody());
       throw new Error("未预期的上游请求：" + url.toString());
     });
     const directPage = await directBili.fetchFeed(plain.ctx, query(game("原神")));

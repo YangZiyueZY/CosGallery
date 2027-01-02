@@ -52,7 +52,9 @@ import {
   asString,
   gameSupportsSource,
   isRecord,
+  toAuthorInfo,
   toDimension,
+  type AuthorInfo,
   type ContentBlock,
   type FeedPage,
   type FeedPost,
@@ -73,6 +75,16 @@ const SEARCH_URL = "https://api.bilibili.com/x/web-interface/search/type";
 const ARTICLE_PAGE_BASE = "https://www.bilibili.com/read/cv";
 const OPUS_DETAIL_URL = "https://api.bilibili.com/x/polymer/web-dynamic/v1/opus/detail";
 const VIEWINFO_URL = "https://api.bilibili.com/x/article/viewinfo";
+/** 作者名片接口：专栏搜索 / viewinfo 都不带作者头像，只能按 mid 补一次。 */
+const CARD_URL = "https://api.bilibili.com/x/web-interface/card";
+
+/** 作者头像缓存 TTL（6 小时）与「上游没给头像」短 TTL（10 分钟）。 */
+export const BILIBILI_AVATAR_TTL_SECONDS = 21600;
+export const BILIBILI_AVATAR_MISS_TTL_SECONDS = 600;
+/** 头像缓存键：bilibili:avatar:<mid>。值 "-" 表示「已知拿不到」（避免反复打名片接口）。 */
+export function bilibiliAvatarCacheKey(mid: string): string {
+  return `bilibili:avatar:${mid}`;
+}
 
 /** 游客 Cookie 缓存键与 TTL（6 小时）。 */
 export const BILIBILI_GUEST_CACHE_KEY = "bilibili:guest";
@@ -167,6 +179,8 @@ export interface BilibiliArticle {
   title: string;
   author: string;
   mid: string;
+  /** 作者头像（v1.8）：opus.module_author.face 或名片接口补的 face；空串 = 未知。 */
+  avatar: string;
   created_at: number;
   text: string;
   images: ImageRef[];
@@ -342,6 +356,11 @@ export class BilibiliProvider implements Provider {
       if (failure) throw failure;
       return null;
     }
+    // 详情拿不到作者头像（页面壳 / viewinfo / 搜索兜底）时，按 mid 补一次名片接口
+    if (!article.avatar && article.mid) {
+      const avatar = await this.avatarForMid(context, article.mid);
+      if (avatar) article = { ...article, avatar };
+    }
     return articleToDetail(article, this.id);
   }
 
@@ -430,6 +449,7 @@ export class BilibiliProvider implements Provider {
         title: candidate.title,
         author: searchAuthor(item),
         mid: digitsOf(item.mid),
+        avatar: "",
         created_at: searchCreatedAt(item),
         text: candidate.desc,
         images: searchImages,
@@ -458,7 +478,18 @@ export class BilibiliProvider implements Provider {
     );
     // keywords 二步校验用「title + desc + 正文 + tags」合并文本：desc 不放进 text 字段，
     // 单独记在 descs 里，由 filterPostsByKeywords 合并（与后端口径一致）。
+    // keywords 二步校验用「title + desc + 正文 + tags」合并文本：desc 不放进 text 字段，
+    // 单独记在 descs 里，由 filterPostsByKeywords 合并（与后端口径一致）。
     descs.set(candidate.cvId, candidate.desc);
+    // 作者档案（v1.8）：uid = mid（搜索项 / 详情都有）；头像优先用详情里的 face，
+    // 拿不到再按 mid 补一次名片接口（有缓存，同一作者只打一次）。
+    const authorMid = (effective?.mid || digitsOf(item.mid)).trim();
+    const authorAvatar = effective?.avatar || (authorMid ? await this.avatarForMid(context, authorMid) : "");
+    const authorInfo = toAuthorInfo({
+      uid: authorMid,
+      nickname: author,
+      avatar: authorAvatar
+    });
     return {
       post_id: candidate.cvId,
       provider: this.id,
@@ -472,7 +503,8 @@ export class BilibiliProvider implements Provider {
       post_type: 0,
       video: null,
       tags,
-      text
+      text,
+      ...(authorInfo ? { author_info: authorInfo } : {})
     };
   }
 
@@ -841,6 +873,59 @@ export class BilibiliProvider implements Provider {
     }
   }
 
+  /**
+   * 按作者 mid 取头像（名片接口 x/web-interface/card）。
+   * 专栏搜索与 viewinfo 都不带作者头像，只能补这一次请求；结果进 StringCache（6 小时），
+   * 上游明确没有头像时缓存 "-" 10 分钟，避免同一作者反复打名片。
+   */
+  private async avatarForMid(context: ProviderContext, mid: string): Promise<string> {
+    const key = digitsOf(mid);
+    if (!key) return "";
+    if (this.store) {
+      try {
+        const cached = await this.store.get(bilibiliAvatarCacheKey(key));
+        if (cached !== null) return cached === "-" ? "" : cached;
+      } catch {
+        // 忽略缓存读取失败（现取）
+      }
+    }
+    let avatar = "";
+    try {
+      const url = new URL(CARD_URL);
+      url.searchParams.set("mid", key);
+      const cookie = await this.readGuest();
+      const headers: Record<string, string> = { ...API_HEADERS };
+      if (cookie) headers.Cookie = cookie;
+      const response = await this.fetchUpstream(context, url.toString(), {
+        headers,
+        signal: timeoutSignal(context.timeoutMs)
+      });
+      if (response.ok) {
+        const parsed = await readJsonSafe(response);
+        const payload = isRecord(parsed) ? parsed : null;
+        if (payload && codeOf(payload) === 0) {
+          const data = isRecord(payload.data) ? payload.data : null;
+          const card = data && isRecord(data.card) ? data.card : null;
+          avatar = asString(card?.face).trim();
+        }
+      }
+    } catch {
+      avatar = "";
+    }
+    if (this.store) {
+      try {
+        await this.store.set(
+          bilibiliAvatarCacheKey(key),
+          avatar || "-",
+          avatar ? BILIBILI_AVATAR_TTL_SECONDS : BILIBILI_AVATAR_MISS_TTL_SECONDS
+        );
+      } catch {
+        // 忽略缓存写入失败（下次现取）
+      }
+    }
+    return avatar;
+  }
+
   private async readDetail(cvId: string): Promise<BilibiliArticle | null> {
     if (!this.store) return null;
     try {
@@ -1134,6 +1219,7 @@ export function parseOpusArticle(item: Record<string, unknown>, fallbackCvId: st
   let title = "";
   let author = "";
   let mid = "";
+  let avatar = "";
   let createdAt = 0;
   let cover: ImageRef | null = null;
   let stats: PostStats = { likes: 0, comments: 0, views: 0 };
@@ -1154,6 +1240,8 @@ export function parseOpusArticle(item: Record<string, unknown>, fallbackCvId: st
         const name = asString(module.name).trim();
         if (name) author = name;
         mid = digitsOf(module.mid) || mid;
+        // module_author.face 就是作者头像（拿不到时由调用方按 mid 补名片接口）
+        avatar = asString(module.face).trim() || avatar;
         createdAt = secondsOf(module.pub_ts) || createdAt;
       }
     } else if (type === "MODULE_TYPE_TOP") {
@@ -1209,6 +1297,7 @@ export function parseOpusArticle(item: Record<string, unknown>, fallbackCvId: st
     title: title || fallbackTitle,
     author,
     mid,
+    avatar,
     created_at: createdAt,
     text,
     images,
@@ -1231,6 +1320,8 @@ export function parseViewInfo(data: Record<string, unknown>, cvId: string): Bili
     title,
     author: asString(data.author_name).trim(),
     mid: digitsOf(data.mid),
+    // viewinfo 不带作者头像（只有封面级信息），头像由调用方按 mid 补名片
+    avatar: "",
     created_at: secondsOf(data.ctime) || secondsOf(data.publish_time),
     text: "",
     images,
@@ -1257,6 +1348,8 @@ export function articleFromSearchItem(item: Record<string, unknown>, cvId: strin
     title,
     author: searchAuthor(item),
     mid: digitsOf(item.mid),
+    // 专栏搜索结果只给 author / mid，没有头像
+    avatar: "",
     created_at: searchCreatedAt(item),
     text: desc,
     images,
@@ -1283,6 +1376,7 @@ export function parseCachedArticle(raw: unknown, cvId: string): BilibiliArticle 
     title: cleanBilibiliTitle(asString(raw.title)),
     author: asString(raw.author).trim(),
     mid: digitsOf(raw.mid),
+    avatar: asString(raw.avatar).trim(),
     created_at: Math.max(0, Math.trunc(asNumber(raw.created_at, 0))),
     text: asString(raw.text),
     images,
@@ -1302,6 +1396,7 @@ export function articleToDetail(article: BilibiliArticle, providerId: string): P
   for (const image of article.images) {
     content.push({ type: "image", url: image.url, width: image.width, height: image.height });
   }
+  const authorInfo = bilibiliAuthorInfo(article);
   return {
     post_id: article.cv_id,
     provider: providerId,
@@ -1313,8 +1408,18 @@ export function articleToDetail(article: BilibiliArticle, providerId: string): P
     images: article.images,
     stats: article.stats,
     video: null,
-    tags: article.tags
+    tags: article.tags,
+    ...(authorInfo ? { author_info: authorInfo } : {})
   };
+}
+
+/** 作者档案（v1.8）：uid = mid、昵称、头像；缺字段就不写那一项。 */
+export function bilibiliAuthorInfo(article: BilibiliArticle): AuthorInfo | null {
+  return toAuthorInfo({
+    uid: article.mid,
+    nickname: article.author,
+    avatar: article.avatar
+  });
 }
 
 // ---------------------------------------------------------------------------

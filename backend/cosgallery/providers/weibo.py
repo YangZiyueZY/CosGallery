@@ -52,6 +52,7 @@ from .base import (
     ProviderMeta,
     SourceSpec,
     filter_page,
+    make_author_info,
     make_content,
     make_detail,
     make_image,
@@ -243,6 +244,38 @@ def _plain_text(status: dict[str, Any]) -> str:
 def _screen_name(status: dict[str, Any]) -> str:
     user = status.get("user")
     return _text(user.get("screen_name")) if isinstance(user, dict) else ""
+
+
+def _avatar_url(status: dict[str, Any]) -> str:
+    """作者头像：avatar_hd > avatar_large > profile_image_url（统一成 https，非 https 丢弃）。
+
+    线上这三个字段都带 Expires/ssig 签名参数，原样透传即可（图片仍走 /api/image 流式中转）。
+    """
+
+    user = status.get("user")
+    if not isinstance(user, dict):
+        return ""
+    for key in ("avatar_hd", "avatar_large", "profile_image_url"):
+        url = _text(user.get(key))
+        if not url:
+            continue
+        if url.startswith("//"):
+            url = "https:" + url
+        elif url.startswith("http://"):
+            url = "https://" + url[len("http://") :]
+        if url.startswith("https://"):
+            return url
+    return ""
+
+
+def _author_info(status: dict[str, Any]) -> dict[str, Any] | None:
+    """作者档案：uid（idstr）/ 昵称 / 头像（微博没有简介、认证标签与等级数值）。"""
+
+    return make_author_info(
+        uid=_user_id(status),
+        nickname=_screen_name(status),
+        avatar=_avatar_url(status),
+    )
 
 
 def _user_id(status: dict[str, Any]) -> str:
@@ -494,6 +527,7 @@ def _normalize_feed_post(status: Any, partition: str) -> dict[str, Any] | None:
         "created_at": _created_at(status),
         "tags": tags,
         "text": text,
+        "author_info": _author_info(status),
     }
     if video is not None:
         # 视频帖（含「图片 + 视频」混合帖）：images 只放封面，post_type=2
@@ -572,6 +606,7 @@ def _normalize_detail(status: dict[str, Any], fallback_id: str) -> dict[str, Any
         },
         video=video_detail,
         tags=tags,
+        author_info=_author_info(status),
     )
 
 
@@ -892,4 +927,3 @@ def _collect(
             continue
         seen.add(post_id)
         posts.append(post)
-

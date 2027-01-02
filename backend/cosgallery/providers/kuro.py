@@ -48,6 +48,7 @@ from .base import (
     SourceSpec,
     clean_images,
     filter_page,
+    make_author_info,
     make_detail,
     make_image,
     make_post,
@@ -460,6 +461,7 @@ class KuroProvider:
             video=video,
             tags=_topic_names(item.get("topicList")),
             text=_clean_text(item.get("postContent")),
+            author_info=_author_info(item),
         )
 
     async def _normalize_detail(
@@ -516,6 +518,7 @@ class KuroProvider:
             },
             video=video,
             tags=_topic_names(detail.get("topicList")),
+            author_info=_author_info(detail),
         )
 
     async def _detail_video(self, detail: dict[str, Any]) -> dict[str, Any] | None:
@@ -712,3 +715,30 @@ def _pick_play_info(listing: Any, formats: str = "mp4") -> dict[str, Any] | None
             }
             best_area = area
     return best
+
+
+def _author_info(source: dict[str, Any]) -> dict[str, Any] | None:
+    """作者档案：userName / userId / userHeadUrl / userLevel。
+
+    列表项用 userHeadUrl + userId；详情里同义字段是 headCodeUrl + postUserId
+    （详情没有 userHeadUrl，两个都查一遍即可）。level 为 0 表示未评级，不输出。
+    """
+
+    level: int | None = None
+    raw_level = source.get("userLevel")
+    if isinstance(raw_level, bool):
+        level = None
+    elif isinstance(raw_level, (int, float)):
+        level = int(raw_level)
+    elif isinstance(raw_level, str) and raw_level.strip().isdigit():
+        level = int(raw_level.strip())
+    if level is not None and level <= 0:
+        level = None
+    avatar = source.get("userHeadUrl") or source.get("headCodeUrl")
+    uid = source.get("userId") or source.get("postUserId")
+    return make_author_info(
+        uid=uid,
+        nickname=source.get("userName"),
+        avatar=avatar,
+        level=level,
+    )

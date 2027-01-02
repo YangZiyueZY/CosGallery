@@ -45,6 +45,7 @@ from .base import (
     ProviderMeta,
     SourceSpec,
     filter_page,
+    make_author_info,
     make_content,
     make_detail,
     make_image,
@@ -696,6 +697,23 @@ def _author(tweet: dict[str, Any]) -> str:
     return f"@{screen_name}" if screen_name else ""
 
 
+def _author_info(base: str, tweet: dict[str, Any]) -> dict[str, Any] | None:
+    """作者档案：author.{name, screenName, avatar}。
+
+    X-Proxy 的 tweet.author 只有 name / screenName / avatar / verified 四项：
+    没有数字 uid（不编造），也没有简介与认证文案；avatar 是 X-Proxy 的 /media/* 相对路径，
+    用 media_url 拼成绝对地址（与图片/视频同源，浏览器直连 X-Proxy）。
+    """
+
+    author = tweet.get("author")
+    if not isinstance(author, dict):
+        return None
+    return make_author_info(
+        nickname=_author(tweet),
+        avatar=media_url(base, author.get("avatar")),
+    )
+
+
 def _tweet_url(tweet: dict[str, Any], post_id: str) -> str:
     url = _text(tweet.get("url"))
     if url:
@@ -810,6 +828,7 @@ def _normalize_feed_post(
             ),
             tags=tags,
             text=text,
+            author_info=_author_info(base, tweet),
         )
 
     images = _dedupe(
@@ -838,6 +857,7 @@ def _normalize_feed_post(
         video=None,
         tags=tags,
         text=text,
+        author_info=_author_info(base, tweet),
     )
 
 
@@ -874,6 +894,7 @@ def _normalize_detail(
         },
         video=video,
         tags=_hashtags(text),
+        author_info=_author_info(base, tweet),
     )
 
 

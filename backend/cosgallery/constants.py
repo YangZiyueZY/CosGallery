@@ -54,7 +54,16 @@ IMAGE_WHITELIST: Final[dict[str, tuple[frozenset[str], tuple[str, ...]]]] = {
         (".kurobbs.com",),
     ),
     "qq": (
-        frozenset({"channel.qpic.cn", "channelr.photo.store.qq.com"}),
+        # 发帖人头像（poster.icon.iconUrl —— author_info.avatar）两个线上主机都放行：
+        # thirdqq.qlogo.cn 与 qqchannel-profile-*.file.myqcloud.com
+        frozenset(
+            {
+                "channel.qpic.cn",
+                "channelr.photo.store.qq.com",
+                "thirdqq.qlogo.cn",
+                "qqchannel-profile-1251316161.file.myqcloud.com",
+            }
+        ),
         (".qpic.cn",),
     ),
     # 微博图片 CDN（wx1~wx4）：必须带 Referer: https://weibo.com/ 才 200 且不回 ACAO，

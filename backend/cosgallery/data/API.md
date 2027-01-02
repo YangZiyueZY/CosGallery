@@ -268,7 +268,7 @@ Content-Type: application/json; charset=utf-8
 
 > 视频帖（库街区 / 米游社）：上游没有普通图片列表，服务端会用封面放进 `images`（单张），并给出 `post_type=2` + `video` 元信息，所以画廊照常出现，不会整帖丢失。
 >
-> **灰度期（v1.7）说明**：缓存键不含字段版本（feed 600s / post 1800s / SWR 宽限 3600s），所以旧缓存条目里**没有**上面这些可选键；且目前只有米游社接入（其余 7 源上游没有对应字段）。调用方一律按「可能缺失 = 未知」处理，需要立刻拿到时只能带 `refresh=1`。
+> **灰度期（v1.7 / v1.8）说明**：缓存键不含字段版本（feed 600s / post 1800s / SWR 宽限 3600s），所以旧缓存条目里**没有**上面这些可选键。`author_info` 自 **v1.8** 起 8 个源都透出（逐源可用字段见文末「各源字段可用性」）；`copyright` / `is_ai` / `forum` / `stats` 仍只有米游社接入（其余 7 源上游没有对应字段）。调用方一律按「可能缺失 = 未知」处理，需要立刻拿到时只能带 `refresh=1`。
 
 ### 4.5 ImageItem（一张图）
 
@@ -336,7 +336,7 @@ Content-Type: application/json; charset=utf-8
 
 > 视频直链：库街区用 playAuth（含 STS 临时凭证）向阿里云 VOD 换取；米游社取 `vod_list[].resolutions` 里的 mp4（优先 1080P，不选 2K）；QQ 频道取上游 `playUrl`（`qchannelvideo.photo.qq.com`）。库街区与米游社直链带 `ACAO:*` 且支持 Range，浏览器可直接播放；QQ 视频 CDN 对第三方 Referer 返回 404，前端对 `provider=qq` 自动改用 `/api/video`（见 §5.8）中转播放。取不到时详情照常返回（`video.url` 为空串），不会 502。
 >
-> **灰度期（v1.7）**：`author_info` / `copyright` / `is_ai` / `forum` 与 `stats.bookmarks` 均为可选兼容字段，当前只有米游社透出。上方 §4.4 的示例取自米游社（含这些新字段）；本节示例仍是森空岛，实际不返回这些键（缺失 = 未知）。
+> **灰度期（v1.7 / v1.8）**：`author_info` / `copyright` / `is_ai` / `forum` 与 `stats.bookmarks` 均为可选兼容字段。`author_info`（作者档案，含头像）自 v1.8 起 8 个源都会透出；`copyright` / `is_ai` / `forum` / `stats.bookmarks` 仍只有米游社透出。上方 §4.4 的示例取自米游社（含全部新字段）；本节示例仍是森空岛（只有 `author_info`，见文末「各源字段可用性」）。
 
 ### 4.7 FeedResponse（列表响应）
 
@@ -668,7 +668,7 @@ curl -s "http://127.0.0.1:8973/api/feed?provider=x&game=%E5%8E%9F%E7%A5%9E&sourc
 }
 ```
 
-> **v1.7 兼容加字段（可选，缺失 = 未知）**：`posts[]` 里的 `author_info` / `copyright` / `is_ai` / `stats` / `forum` 只在米游社透出（其余 7 源上游没有对应字段，响应里不出现这些键）；上方示例取自米游社原神热门。扁平 `images[]` 仍是 13 键、不变。
+> **v1.7 / v1.8 兼容加字段（可选，缺失 = 未知）**：`posts[]` 里的 `author_info` 自 v1.8 起 8 个源都透出（逐源字段见文末「各源字段可用性」）；`copyright` / `is_ai` / `stats` / `forum` 仍只有米游社透出（其余 7 源上游没有对应字段，响应里不出现这些键）；上方示例取自米游社原神热门。扁平 `images[]` 仍是 13 键、不变。
 
 **错误**
 
@@ -886,7 +886,7 @@ curl -si "http://127.0.0.1:8973/api/video?url=<URL编码后的QQ视频地址>" -
 | `skland` | `bbs.hycdn.cn`、`*.hycdn.cn`、`assets.skland.com` |
 | `kuro` | `prod-alicdn-community.kurobbs.com`、`*.kurobbs.com` |
 | `hoyolab` | `upload-os-bbs.hoyolab.com`、`*.hoyolab.com` |
-| `qq` | `channel.qpic.cn`、`channelr.photo.store.qq.com`、`*.qpic.cn` |
+| `qq` | `channel.qpic.cn`、`channelr.photo.store.qq.com`、`thirdqq.qlogo.cn` / `qqchannel-profile-1251316161.file.myqcloud.com`（发帖人头像）、`*.qpic.cn` |
 | `weibo` | `wx1.sinaimg.cn`、`wx2.sinaimg.cn`、`wx3.sinaimg.cn`、`wx4.sinaimg.cn`、`*.sinaimg.cn` |
 | `bilibili` | `i0.hdslb.com`、`i1.hdslb.com`、`i2.hdslb.com`、`i3.hdslb.com`、`*.hdslb.com` |
 
@@ -900,7 +900,7 @@ curl -si "http://127.0.0.1:8973/api/video?url=<URL编码后的QQ视频地址>" -
 | 库街区 | `*` | 同上 |
 | 森空岛 | **无** | 必须走 `/api/download`（`attachment`） |
 | HoYoLAB | **无** | 同上（图片 CDN 国内可直连，但无 CORS） |
-| QQ 频道（`channel.qpic.cn`） | 防盗链依赖 `no-referrer`，CORS 不稳定 | 显示用 `referrerpolicy="no-referrer"`；下载失败时回退 `/api/download`（支持 `provider=qq`） |
+| QQ 频道（`channel.qpic.cn`；发帖人头像 `thirdqq.qlogo.cn` / `qqchannel-profile-*.file.myqcloud.com`） | 防盗链依赖 `no-referrer`，CORS 不稳定 | 显示用 `referrerpolicy="no-referrer"`；下载失败时回退 `/api/download`（支持 `provider=qq`） |
 | 微博（`*.sinaimg.cn`） | **无**（且必须带 `Referer: https://weibo.com/`，无 Referer 403） | 显示必须走 `/api/image?stream=1`（服务端带 Referer 中转）；下载必须走 `/api/download` |
 | Bilibili（`*.hdslb.com`） | `*`（有 `Cache-Control: max-age=31536000`，无需 Referer） | 前端 `fetch` → blob 直下；失败回退 `/api/download` |
 | X (Twitter) | `*`（X-Proxy `/media/*`） | 前端 blob 直下（不走 `/api/download`） |
@@ -1207,8 +1207,55 @@ QQ 视频 CDN（`qchannelvideo.photo.qq.com`）防盗链策略会对带第三方
 ### 行为与边界
 
 - **只增不改**：既有 `author`（昵称字符串）、`stats.likes/comments/views`（恒为数字）、扁平 `images[]` 的 13 键形状、`/api/meta` 的 `providers/games/sources` 结构**全部不变**。
-- **数据来源**：均为上游已返回字段的透出（米游社 `user.{uid,nickname,avatar_url,introduce,certification,level_exp}`、`post.{is_original,republish_authorization,ai_content_type}`、`stat.bookmark_num`、`forum.{id,name}`）。**其余 7 源当前不返回这些键**（缺失 = 未知），后续逐源接入属于兼容加字段、不改契约。
+- **数据来源**：均为上游已返回字段的透出（米游社 `user.{uid,nickname,avatar_url,introduce,certification,level_exp}`、`post.{is_original,republish_authorization,ai_content_type}`、`stat.bookmark_num`、`forum.{id,name}`）。**其余 7 源当前不返回 `copyright` / `is_ai` / `forum` / `stats`**（缺失 = 未知），后续逐源接入属于兼容加字段、不改契约；`author_info` 已按 v1.8 逐源补齐（见文末「各源字段可用性」）。
 - **AI 判定**：`ai_content_type` 缺失或空串 → 不返回 `is_ai`（未知）；等于 `AI_CONTENT_TYPE_NONE` → `false`；其它非空值 → `true`。
 - **授权语义**：`copyright` 缺失 = 授权未知，前端不得当成可转载；`republish_authorization === 1` 为禁止转载（FORBIDDEN）。
 - **缓存**：缓存键与 TTL **均未改动**（feed 600s / post 1800s / meta 600s / SWR 3600s）。旧缓存条目里没有新字段；要立刻生效只能带 `refresh=1`。meta 的缓存键含目录指纹，`games[].channels` 进入目录后会自动换键。
 - **文档同步**：本次改动同时更新了 `docs/API.md`、`docs/API-CONTRACT.md`、`docs/API-ARCHITECTURE.md`，并执行了 `python3 backend/scripts/sync_docs.py` 与 `cd worker && node scripts/sync-docs.mjs`（`backend/cosgallery/data/API.md`、`worker/src/generated/api-doc.ts` 为生成物）。
+
+
+---
+
+## v1.8 作者档案补全：其余 7 源的发帖人头像（2027-01-02）
+
+> 契约不变：仍是 9 个 path、全部 GET、参数不增不减；字段形状不变。本节只是把 v1.7 的 `author_info` 从「仅米游社」扩到**全部 8 个数据源**（兼容加字段）。`copyright` / `is_ai` / `forum` / `stats` **仍然只有米游社**透出（其余源缺失 = 未知）。
+
+此前只有米游社构造 `author_info`，其余 7 源不填 → 前端 `author_info.avatar` 恒缺失，详情头像卡只能退回「首字圆牌」。v1.8 逐个 provider 把上游已有的作者字段透出：
+
+### 各源字段可用性
+
+| provider | uid | nickname | avatar | introduce | certification | level | 不提供的字段及原因 |
+|---|---|---|---|---|---|---|---|
+| `miyoushe` | ✅ `user.uid` | ✅ | ✅ `avatar_url` | ✅ `introduce` | ✅ `certification.label` | ✅ `level_exp.level` | —（v1.7 已有） |
+| `weibo` | ✅ `user.idstr` | ✅ `user.screen_name` | ✅ `avatar_hd` → `avatar_large` → `profile_image_url` | ❌ | ❌ | ❌ | 微博 PC 接口的 `user` 没有简介 / 认证文案 / 等级数值（`verified` 只是布尔，不猜成文案） |
+| `skland` | ✅ `user.id` | ✅ | ✅ `user.avatar` | ✅ `user.profile` | ❌ | ❌ | `scoreInfoList[].level` 是**分游戏**等级、语义未确认，暂不输出 |
+| `kuro` | ✅ `userId`（详情 `postUserId`） | ✅ `userName` | ✅ `userHeadUrl`（详情 `headCodeUrl`） | ❌ | ❌ | ✅ `userLevel`（`0` = 未评级，不输出） | `identifyNames` 是身份枚举（如 `coser`），不是认证文案 |
+| `qq` | ✅ `poster.id` | ✅ `poster.nick` | ✅ `poster.icon.iconUrl` → `iconUrl640` → `iconUrl140` | ❌ | ❌ | ❌ | 频道时间线的 `poster` 只有这三项 |
+| `hoyolab` | ✅ `user.uid` | ✅ | ✅ `user.avatar_url` | ✅ `user.introduce` | ✅ `user.certification.desc` | ✅ `user.level_exp.level`（`0` 不输出） | `user.avatar` 线上是 `"-1"` 哨兵值、不是地址，故只认 `avatar_url` |
+| `bilibili` | ✅ `mid`（搜索项 / `article/viewinfo` / opus `module_author.mid`） | ✅ `author` | ✅ opus `module_author.face`，或名片接口 `data.card.face` | ❌ | ❌ | ❌ | 专栏搜索与 `article/viewinfo` 都**不带作者头像** → 按 mid 补一次名片（见下） |
+| `x` | ❌（不提供） | ✅ `author.name`（空则 `@screenName`） | ✅ `author.avatar`（X-Proxy `/media/*`，拼成绝对地址） | ❌ | ❌ | ❌ | X-Proxy 的 `tweet.author` 只有 `name / screenName / avatar / verified`，**没有数字 uid**，不编造 |
+
+✅ = 该源提供（写进 `author_info`）；❌ = 上游不提供（响应里不出现该键，前端按「缺失 = 未知」处理，不要编造）。
+
+### B 站作者头像的补全请求（唯一的额外上游请求）
+
+| 项目 | 规则 |
+|---|---|
+| 触发条件 | opus 详情的 `module_author.face` 拿不到：`/read/cv` 页返回 JS 壳（线上常见）、退到 `article/viewinfo`，或 feed 用搜索封面降级 |
+| 请求 | `GET https://api.bilibili.com/x/web-interface/card?mid=<mid>`（与搜索同一游客 Cookie 通道；Worker 配置 relay 时同样走 EdgeOne 中转），取 `data.card.face` |
+| 缓存 | Worker：StringCache 键 `bilibili:avatar:<mid>`，命中缓存 6h、上游没头像时缓存 `"-"` 10min；后端：进程内 6h / 失败 5min。**同一作者多个帖子只补一次** |
+| 上限 | 后端一次 feed 最多补 `MAX_FEED_AVATAR_LOOKUPS = 8` 个不同作者（其余帖子只留 `uid` + `nickname`）；Worker 一次 feed 至多 8 条帖子（`MIN_PAGE_POSTS`） |
+| 降级 | 名片接口失败 / 风控一律视作「没拿到头像」：不输出 `avatar`，帖子照常返回，不 502 |
+
+### 缓存与灰度
+
+- 缓存键与 TTL **均未改动**（feed 600s / post 1800s / meta 600s / SWR 3600s）。v1.7 时代写入的旧缓存条目里 `author_info` 可能只有米游社才有，要立刻看到新头像请带 `refresh=1`。
+- 各源字段形状仍遵守「只给拿到的项、缺项不补空值 / 不补 0」：例如 `weibo` 的 `author_info` 只有 `uid / nickname / avatar` 三项。
+
+### 前端头像链路（`frontend/src/components/detail/InfoPanel.vue`）
+
+- 取值：`detail.author_info.avatar` → `imageUrlFor(avatar, provider, imageMode)`（`<img :src>` 已绑定，`@error` 时回退首字圆牌）。
+- 按 provider 路由：`weibo` / `skland` 命中 `providerNeedsStream` → `/api/image?url=...&stream=1`（微博必须带 `Referer: https://weibo.com/`；森空岛响应缺 `Cache-Control`）；`x` 强制直连 X-Proxy `/media/*`；`miyoushe` / `kuro` / `hoyolab` / `bilibili` 沿用用户 `imageMode`（直连或 `/api/image` 302）。
+- `qq` 发帖人头像线上有两个主机：`thirdqq.qlogo.cn` 与 `qqchannel-profile-1251316161.file.myqcloud.com`（同一个 `poster.icon.iconUrl` 字段）：两者都已加入 `/api/image` 白名单 `qq` 分组（`imageMode=proxy` 时也能出图）；`<img>` 带 `referrerpolicy="no-referrer"`。
+- 兜底：`avatar` 缺失或图片加载失败 → 保持「首字圆牌」（不会只剩文字）。
+- 说明：画廊卡片（`PhotoCard` / `PostCard`）目前只展示作者昵称，头像只在详情右栏展示；卡片要加头像需要 store 透传 `author_info`（不在本次范围）。

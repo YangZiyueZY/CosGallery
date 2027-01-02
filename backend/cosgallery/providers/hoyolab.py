@@ -39,6 +39,7 @@ from .base import (
     ProviderMeta,
     SourceSpec,
     filter_page,
+    make_author_info,
     make_content,
     make_detail,
     make_image,
@@ -354,6 +355,7 @@ class HoyolabProvider:
                 "views": stat.get("view_num"),
             },
             tags=_topic_names(wrapper.get("topics")),
+            author_info=_author_info(user),
         )
 
 
@@ -393,6 +395,41 @@ def _normalize_post(item: Any, *, game_id: int | None = None) -> dict[str, Any] 
         video=None,
         tags=_topic_names(item.get("topics")),
         text=_content_text(post.get("content")),
+        author_info=_author_info(user),
+    )
+
+
+def _author_info(user: dict[str, Any]) -> dict[str, Any] | None:
+    """作者档案：user.{uid,nickname,avatar_url,introduce,certification.desc,level_exp.level}。
+
+    头像只认 avatar_url（avatar 字段线上是 "-1" 这种哨兵值，不是地址）；等级 0 视为未评级不输出。
+    """
+
+    level: int | None = None
+    level_exp = user.get("level_exp")
+    if isinstance(level_exp, dict):
+        raw_level = level_exp.get("level")
+        if isinstance(raw_level, bool):
+            level = None
+        elif isinstance(raw_level, (int, float)):
+            level = int(raw_level)
+        elif isinstance(raw_level, str) and raw_level.strip().isdigit():
+            level = int(raw_level.strip())
+    if level is not None and level <= 0:
+        level = None
+    certification = user.get("certification")
+    certification_desc = ""
+    if isinstance(certification, dict):
+        raw_desc = certification.get("desc")
+        if isinstance(raw_desc, str):
+            certification_desc = raw_desc.strip()
+    return make_author_info(
+        uid=user.get("uid"),
+        nickname=user.get("nickname"),
+        avatar=user.get("avatar_url"),
+        introduce=user.get("introduce"),
+        certification=certification_desc,
+        level=level,
     )
 
 

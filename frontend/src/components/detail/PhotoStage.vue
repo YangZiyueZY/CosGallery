@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 
 /**
  * PhotoStage —— 详情浮层的图片舞台（左栏媒体区）
@@ -8,7 +8,10 @@ import { ref, watch } from 'vue'
  * 约束：
  *   - 纯展示组件，不读任何 store（props 收窄依赖，动作 emit 给壳 LightboxPane.vue）；
  *   - 保留 ui_check 依赖的 id：#lbStage #lbImg #lbPrev #lbNext #lbCounter；
- *   - 关闭态不写 img.src（隐藏态不解码、不占带宽），打开才挂源并走一次淡入。
+ *   - 关闭态不写 img.src（隐藏态不解码、不占带宽），打开才挂源并走一次淡入；
+ *   - B1：主图可见性只认「真的有像素」，不认「有没有等到 load 事件」——
+ *     `settled` 事件把「这一帧已经能显示（load 或 error）」告诉壳，壳据此给自动连播计时，
+ *     避免 2s 到点就换帧、慢图永远 opacity:0（只剩模糊氛围底）。
  */
 interface Props {
   /** 原图地址（已按 imageMode 解析）；空串 = 还没拿到内容 */
@@ -40,24 +43,52 @@ const emit = defineEmits<{
   (event: 'next'): void
   (event: 'zoom'): void
   (event: 'close'): void
+  /** 当前帧的主图已就绪（load 成功或 error 失败）；自动连播据此决定何时起表 */
+  (event: 'settled'): void
 }>()
 
+const imgEl = ref<HTMLImageElement | null>(null)
 const loaded = ref(false)
 const broken = ref(false)
 
 watch(
   () => [props.src, props.active] as const,
-  ([src, active]) => {
+  async ([src, active]) => {
     broken.value = false
     // 关闭态（或没有源）时清掉 is-loaded，下次打开重新淡入；
     // 打开态换帧不重置，浏览器会保留上一帧画面直到新图解码完成，避免白闪
-    if (!active || !src) loaded.value = false
+    if (!active || !src) {
+      loaded.value = false
+      return
+    }
+    // B1 兜底：换源后在下一个微任务自查一次 —— 命中缓存 / 元素复用 / load 事件在挂监听之前
+    // 就已经发过（浏览器不会再补发）时，is-loaded 永远轮不到 @load 置位 → 主图恒透明。
+    // 只要元素已经 complete 且 naturalWidth > 0（真有像素），就直接亮起来并通知壳。
+    await nextTick()
+    if (!props.active || props.src !== src) return
+    syncLoadedFromElement()
   }
 )
+
+/** 按 img 元素自身的状态核对一次：有像素就当已加载（漏了 load 事件也能亮） */
+function syncLoadedFromElement(): void {
+  const el = imgEl.value
+  if (!el || !el.complete || el.naturalWidth <= 0) return
+  loaded.value = true
+  broken.value = false
+  emit('settled')
+}
 
 function onLoad(): void {
   loaded.value = true
   broken.value = false
+  emit('settled')
+}
+
+function onError(): void {
+  broken.value = true
+  // 失败也算「这一帧已有结论」：不能让自动连播干等一个永远不会来的 load
+  emit('settled')
 }
 
 /** 点在图片 / 箭头 / 计数器以外的舞台空白处 = 关闭浮层（沿用旧行为） */
@@ -92,6 +123,7 @@ function onStageClick(event: MouseEvent): void {
     <figure class="lb__figure">
       <img
         id="lbImg"
+        ref="imgEl"
         class="lb__img"
         :class="{
           'is-loaded': loaded,
@@ -106,7 +138,7 @@ function onStageClick(event: MouseEvent): void {
         decoding="async"
         referrerpolicy="no-referrer"
         @load="onLoad"
-        @error="broken = true"
+        @error="onError"
         @click.stop="emit('zoom')"
       />
       <p v-if="broken" class="lb__broken mono" role="status">图片加载失败 · 可尝试「原图」</p>

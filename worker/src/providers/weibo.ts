@@ -37,7 +37,9 @@ import {
   asString,
   gameSupportsSource,
   isRecord,
+  toAuthorInfo,
   toDimension,
+  type AuthorInfo,
   type ContentBlock,
   type FeedPage,
   type FeedPost,
@@ -455,6 +457,8 @@ export class WeiboProvider implements Provider {
     const title = weiboTitle(content.text, status);
     const author = authorOf(status);
     const postUrl = postUrlOf(status, id);
+    // 作者档案（v1.8）：uid + 昵称 + 头像（微博没有简介 / 认证标签 / 等级）
+    const authorInfo = authorInfoOf(status);
 
     // 视频帖：images 只放封面一张（避免 flatten 把多张照片误标成视频）。
     if (content.video) {
@@ -474,7 +478,8 @@ export class WeiboProvider implements Provider {
         post_type: 2,
         video: { id, cover: cover.url, width: video.width, height: video.height },
         tags: content.tags,
-        text: content.text
+        text: content.text,
+        ...(authorInfo ? { author_info: authorInfo } : {})
       };
     }
 
@@ -492,12 +497,14 @@ export class WeiboProvider implements Provider {
       post_type: 0,
       video: null,
       tags: content.tags,
-      text: content.text
+      text: content.text,
+      ...(authorInfo ? { author_info: authorInfo } : {})
     };
   }
 
   private normalizeDetail(status: Record<string, unknown>, id: string): PostDetail {
     const content = weiboContent(status);
+    const authorInfo = authorInfoOf(status);
     const images: ImageRef[] = content.images;
 
     const blocks: ContentBlock[] = [];
@@ -537,7 +544,8 @@ export class WeiboProvider implements Provider {
       images,
       stats: statsOf(status),
       video,
-      tags: content.tags
+      tags: content.tags,
+      ...(authorInfo ? { author_info: authorInfo } : {})
     };
   }
 }
@@ -821,6 +829,30 @@ function screenNameOf(status: Record<string, unknown>): string {
 
 function authorOf(status: Record<string, unknown>): string {
   return screenNameOf(status);
+}
+
+/** 作者头像：avatar_hd > avatar_large > profile_image_url（统一成 https，非 https 丢弃）。 */
+export function avatarUrlOf(status: Record<string, unknown>): string {
+  const user = userOf(status);
+  for (const key of ["avatar_hd", "avatar_large", "profile_image_url"]) {
+    let url = asString(user[key]).trim();
+    if (!url) continue;
+    if (url.startsWith("//")) url = `https:${url}`;
+    else if (url.startsWith("http://")) url = `https://${url.slice("http://".length)}`;
+    if (url.startsWith("https://")) return url;
+  }
+  return "";
+}
+
+/** 作者档案（v1.8）：uid（idstr）/ 昵称 / 头像（微博上游没有简介、认证文案与等级数值）。 */
+function authorInfoOf(status: Record<string, unknown>): AuthorInfo | null {
+  const user = userOf(status);
+  const rawId = user.idstr ?? user.id;
+  return toAuthorInfo({
+    uid: typeof rawId === "number" && Number.isFinite(rawId) ? String(Math.trunc(rawId)) : rawId,
+    nickname: screenNameOf(status),
+    avatar: avatarUrlOf(status)
+  });
 }
 
 function userOf(status: Record<string, unknown>): Record<string, unknown> {

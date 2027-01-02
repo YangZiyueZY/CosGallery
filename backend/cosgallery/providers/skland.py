@@ -41,6 +41,7 @@ from .base import (
     SourceSpec,
     clean_images,
     filter_page,
+    make_author_info,
     make_content,
     make_detail,
     make_image,
@@ -341,6 +342,7 @@ class SklandProvider:
             images=images,
             tags=_tag_names(entry.get("tags")),
             text=_caption_text(item.get("caption")),
+            author_info=_author_info(user),
         )
 
     @staticmethod
@@ -364,7 +366,19 @@ class SklandProvider:
                 "views": 0,
             },
             tags=_tag_names(data.get("tags")),
+            author_info=_author_info(user),
         )
+
+
+def _author_info(user: dict[str, Any]) -> dict[str, Any] | None:
+    """作者档案：user.{id,nickname,avatar,profile}（森空岛没有认证标签与等级字段）。"""
+
+    return make_author_info(
+        uid=user.get("id"),
+        nickname=user.get("nickname"),
+        avatar=user.get("avatar"),
+        introduce=user.get("profile"),
+    )
 
 
 def _validate_page_token(cursor: str | None) -> None:

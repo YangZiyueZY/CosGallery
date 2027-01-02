@@ -52,7 +52,15 @@ def _feed_item(
         "id": post_id,
         "title": {"contents": [_text_block(title)] if title else []},
         "contents": {"contents": [_text_block(body_text)] if body_text else []},
-        "poster": {"nick": "月屿"},
+        "poster": {
+            "nick": "月屿",
+            "id": "144115221081687699",
+            "icon": {
+                "iconUrl": "https://thirdqq.qlogo.cn/g?b=oidb&k=yueyu&s=100",
+                "iconUrl140": None,
+                "iconUrl640": None,
+            },
+        },
         "createTime": "1798554533",
         "topic_contents": [{"topic_name": f"#{t}"} for t in (tags or ["#原神", "cos"])],
         "images": images
@@ -195,7 +203,12 @@ def test_registration_meta_and_whitelist():
     assert meta.game("碧蓝档案").id == "蔚蓝档案"
     assert meta.game("ZZZ").id == "绝区零"
     assert p.image_hosts == frozenset(
-        {"channel.qpic.cn", "channelr.photo.store.qq.com"}
+        {
+            "channel.qpic.cn",
+            "channelr.photo.store.qq.com",
+            "thirdqq.qlogo.cn",
+            "qqchannel-profile-1251316161.file.myqcloud.com",
+        }
     )
     assert p.image_suffixes == (".qpic.cn",)
     assert isinstance(p, Provider)
@@ -469,3 +482,23 @@ async def test_keywords_filter_and_and_cursor_preserved(qq_env):
     req, sent = upstream.requests[-1]
     assert str(req.url).endswith("GetChannelTimelineFeeds?bkn&_v=1.0.1")
     assert "sortOption" in sent and "keyword" not in sent
+
+
+async def test_author_info_avatar_from_poster(qq_env):
+    """QQ 频道：发帖人头像取 poster.icon.iconUrl（uid = poster.id，nickname = poster.nick）。"""
+
+    provider, upstream, client = qq_env
+    page = await provider.feed(provider.list_meta().game("原神"), "latest")
+    assert page.posts[0]["author_info"] == {
+        "uid": "144115221081687699",
+        "nickname": "月屿",
+        "avatar": "https://thirdqq.qlogo.cn/g?b=oidb&k=yueyu&s=100",
+    }
+    detail = await client.get(f"/api/posts/{VIDEO_POST_ID}", params={"provider": "qq"})
+    assert detail.status_code == 200
+    assert detail.json()["author_info"] == {
+        "uid": "144115221081687699",
+        "nickname": "月屿",
+        "avatar": "https://thirdqq.qlogo.cn/g?b=oidb&k=yueyu&s=100",
+    }
+

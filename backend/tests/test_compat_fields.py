@@ -203,22 +203,24 @@ async def test_missing_compat_fields_degrade_without_error(api):
     assert body["stats"] == {"likes": 3, "comments": 1, "views": 10}
 
 
-async def test_other_providers_keep_old_shape(api):
-    """未接入新字段的数据源：响应里不出现这些键（缺失 = 未知，不是报错）。"""
+async def test_other_sources_only_add_author_info(api):
+    """v1.8：其余 7 源只新增 author_info（作者头像）；copyright / is_ai / forum 仍未接入。"""
 
     feed = await api.client.get(
         "/api/feed", params={"provider": "kuro", "game": "鸣潮", "source": "latest"}
     )
     assert feed.status_code == 200
     post = feed.json()["posts"][0]
-    assert FEED_COMPAT_KEYS.isdisjoint(set(post))
+    assert {"copyright", "is_ai", "forum", "stats"}.isdisjoint(set(post))
+    assert post["author_info"] == KURO_AUTHOR_INFO
 
     detail = await api.client.get("/api/posts/5001", params={"provider": "kuro"})
     assert detail.status_code == 200
     body = detail.json()
-    for key in ("author_info", "copyright", "is_ai", "forum"):
+    for key in ("copyright", "is_ai", "forum"):
         assert key not in body
     assert "bookmarks" not in body["stats"]
+    assert body["author_info"] == KURO_DETAIL_AUTHOR_INFO
 
 
 async def test_meta_channels_static_table(api):
@@ -276,3 +278,239 @@ async def test_openapi_paths_and_parameters_unchanged(api):
         param["name"] for param in spec["paths"]["/api/posts/{post_id}"]["get"]["parameters"]
     }
     assert post_params == {"post_id", "provider", "refresh"}
+
+
+# ---------------------------------------------------------------------------
+# v1.8：其余 7 源补作者档案（author_info）—— 头像能拿到的就透出，拿不到的不编造
+# ---------------------------------------------------------------------------
+
+#: 各源 feed 默认样本的作者头像地址前缀（上游真实字段，见 docs/API.md「各源字段可用性」）
+AUTHOR_AVATAR_PREFIXES: dict[str, str] = {
+    "weibo": "https://tvax4.sinaimg.cn/avatar/",
+    "skland": "https://bbs.hycdn.cn/asset/avatar/",
+    "kuro": "https://prod-alicdn-community.kurobbs.com/newHead/",
+    "hoyolab": "https://upload-os-bbs.hoyolab.com/avatar/",
+    "bilibili": "https://i0.hdslb.com/bfs/face/",
+    "x": "https://x-proxy.test/media/pbs.twimg.com/profile_images/",
+}
+
+#: feed 默认样本：(provider, game, source)
+AUTHOR_SOURCES: list[tuple[str, str, str]] = [
+    ("weibo", "原神", "hot"),
+    ("skland", "明日方舟", "latest"),
+    ("kuro", "鸣潮", "latest"),
+    ("hoyolab", "原神", "topic"),
+    ("bilibili", "原神", "hot"),
+    ("x", "原神", "hot"),
+]
+
+#: 详情默认样本：(provider, post_id)
+AUTHOR_DETAIL_SOURCES: list[tuple[str, str]] = [
+    ("weibo", "5382489066703600"),
+    ("skland", "6540000"),
+    ("kuro", "5001"),
+    ("hoyolab", "47065045"),
+    ("bilibili", "9000000000"),
+    ("x", "212445527935824700"),
+]
+
+KURO_AUTHOR_INFO = {
+    "uid": "27100000",
+    "nickname": "库街区作者0",
+    "avatar": "https://prod-alicdn-community.kurobbs.com/newHead/k0.png",
+    "level": 6,
+}
+
+KURO_DETAIL_AUTHOR_INFO = {
+    "uid": "27100099",
+    "nickname": "库街区详情作者",
+    "avatar": "https://prod-alicdn-community.kurobbs.com/newHead/k-detail.png",
+}
+
+
+@pytest.mark.parametrize(("provider", "game", "source"), AUTHOR_SOURCES)
+async def test_feed_author_info_avatar(api, provider, game, source):
+    """每个源 feed 的帖子都带 author_info.avatar（前端头像链路不再只剩文字）。"""
+
+    response = await api.client.get(
+        "/api/feed", params={"provider": provider, "game": game, "source": source}
+    )
+    assert response.status_code == 200
+    posts = response.json()["posts"]
+    assert posts, provider
+    for post in posts:
+        info = post["author_info"]
+        assert info["avatar"].startswith(AUTHOR_AVATAR_PREFIXES[provider]), (provider, info)
+        assert info["nickname"] and info["nickname"] == post["author"]
+        # 昵称始终在既有 author 字段；另外三个 B 档字段仍未接入
+        for key in ("copyright", "is_ai", "forum"):
+            assert key not in post
+
+
+@pytest.mark.parametrize(("provider", "post_id"), AUTHOR_DETAIL_SOURCES)
+async def test_detail_author_info_avatar(api, provider, post_id):
+    """每个源详情同样带 author_info.avatar（InfoPanel 头像卡取的就是它）。"""
+
+    response = await api.client.get(
+        f"/api/posts/{post_id}", params={"provider": provider}
+    )
+    assert response.status_code == 200
+    body = response.json()
+    info = body["author_info"]
+    assert info["avatar"].startswith(AUTHOR_AVATAR_PREFIXES[provider]), (provider, info)
+    assert info["nickname"] == body["author"]
+
+
+async def test_author_info_uid_per_source(api):
+    """uid：微博 idstr / 森空岛 user.id / 库街区 userId / HoYoLAB uid / B 站 mid；X 没有 uid（不编造）。"""
+
+    expected = {
+        "weibo": "9000000001",
+        "skland": "4390000000000",
+        "kuro": "27100000",
+        "hoyolab": "346757878",
+        "bilibili": "123456",
+    }
+    for provider, game, source in AUTHOR_SOURCES:
+        body = (
+            await api.client.get(
+                "/api/feed", params={"provider": provider, "game": game, "source": source}
+            )
+        ).json()
+        info = body["posts"][0]["author_info"]
+        if provider == "x":
+            assert "uid" not in info  # X-Proxy 的 tweet.author 没有数字 uid
+            continue
+        assert info["uid"] == expected[provider], (provider, info)
+
+
+async def test_author_info_optional_profile_fields(api):
+    """能拿到的档案字段才输出：森空岛简介 / HoYoLAB 认证 / 库街区等级；等级 0 不输出。"""
+
+    skland = (
+        await api.client.get(
+            "/api/feed", params={"provider": "skland", "game": "明日方舟", "source": "latest"}
+        )
+    ).json()["posts"][0]["author_info"]
+    assert skland == {
+        "uid": "4390000000000",
+        "nickname": "森空岛作者0",
+        "avatar": "https://bbs.hycdn.cn/asset/avatar/sk0.webp",
+        "introduce": "森空岛简介 0",
+    }
+    assert "certification" not in skland and "level" not in skland
+
+    hoyolab = (
+        await api.client.get(
+            "/api/feed", params={"provider": "hoyolab", "game": "原神", "source": "topic"}
+        )
+    ).json()["posts"][0]["author_info"]
+    assert hoyolab["uid"] == "346757878"
+    assert hoyolab["avatar"] == "https://upload-os-bbs.hoyolab.com/avatar/hoyolab-author.jpg"
+    assert hoyolab["introduce"] == "HoYoLAB 作者简介"
+    assert hoyolab["certification"] == "Coser"
+    assert "level" not in hoyolab  # level_exp.level = 0 视为未评级，不输出
+
+    # 库街区 feed：userLevel=6 透出成 level；详情样本 userLevel=0 不输出 level
+    kuro = (
+        await api.client.get(
+            "/api/feed", params={"provider": "kuro", "game": "鸣潮", "source": "latest"}
+        )
+    ).json()["posts"][0]["author_info"]
+    assert kuro == KURO_AUTHOR_INFO
+    kuro_detail = (
+        await api.client.get("/api/posts/5001", params={"provider": "kuro"})
+    ).json()["author_info"]
+    assert kuro_detail == KURO_DETAIL_AUTHOR_INFO
+
+
+async def test_bilibili_detail_avatar_falls_back_to_card_api(api):
+    """B 站专栏页只有壳 + viewinfo 无头像时，按 mid 调一次名片接口补头像。"""
+
+    from conftest import bilibili_image_url
+
+    cv_id = "9200000123"
+    mid = "7654321"
+    api.upstream.bilibili_pages[cv_id] = "<html><body>3318 字节跳转壳</body></html>"
+    api.upstream.bilibili_viewinfo[cv_id] = {
+        "code": 0,
+        "message": "0",
+        "data": {
+            "id": int(cv_id),
+            "title": "原神 cosplay 名片补头像",
+            "author_name": "名片作者",
+            "mid": int(mid),
+            "image_urls": [bilibili_image_url("card", 0)],
+            "origin_image_urls": [bilibili_image_url("card", 0)],
+            "ctime": 1795200000,
+        },
+    }
+    api.upstream.bilibili_cards[mid] = {
+        "code": 0,
+        "message": "OK",
+        "data": {"card": {"mid": mid, "name": "名片作者", "face": "https://i0.hdslb.com/bfs/face/7654321.jpg"}},
+    }
+
+    response = await api.client.get(f"/api/posts/{cv_id}", params={"provider": "bilibili"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["author_info"] == {
+        "uid": mid,
+        "nickname": "名片作者",
+        "avatar": "https://i0.hdslb.com/bfs/face/7654321.jpg",
+    }
+    assert api.upstream.bilibili_card_requests[-1].url.params["mid"] == mid
+
+
+async def test_bilibili_feed_avatar_card_cached_per_author(api):
+    """feed 里多个帖子同一作者只补一次名片（同 mid 命中缓存），头像框仍拿到地址。"""
+
+    from conftest import (
+        bilibili_image_url,
+        bilibili_search_item,
+        bilibili_search_payload,
+    )
+
+    mid = "7654322"
+    items = [
+        bilibili_search_item(
+            cv_id,
+            title=f"原神 cosplay 名片 feed {cv_id}",
+            desc="原神 cosplay 摘要",
+            author="名片作者",
+            image_urls=[bilibili_image_url(f"card{i}", 0)],
+        )
+        for i, cv_id in enumerate(("9200000131", "9200000132"))
+    ]
+    api.upstream.bilibili_search = bilibili_search_payload(items)
+    for cv_id in ("9200000131", "9200000132"):
+        api.upstream.bilibili_pages[cv_id] = "<html><body>跳转壳</body></html>"
+        api.upstream.bilibili_viewinfo[cv_id] = {
+            "code": 0,
+            "message": "0",
+            "data": {
+                "id": int(cv_id),
+                "title": f"原神 cosplay 名片 feed {cv_id}",
+                "author_name": "名片作者",
+                "mid": int(mid),
+                "image_urls": [bilibili_image_url("cardfeed", 0)],
+                "ctime": 1795200000,
+            },
+        }
+    api.upstream.bilibili_cards[mid] = {
+        "code": 0,
+        "message": "OK",
+        "data": {"card": {"mid": mid, "name": "名片作者", "face": "https://i0.hdslb.com/bfs/face/7654322.jpg"}},
+    }
+
+    response = await api.client.get(
+        "/api/feed", params={"provider": "bilibili", "game": "原神", "source": "hot"}
+    )
+    assert response.status_code == 200
+    posts = [post for post in response.json()["posts"] if post["post_id"] in {"9200000131", "9200000132"}]
+    assert len(posts) == 2
+    for post in posts:
+        assert post["author_info"]["avatar"] == "https://i0.hdslb.com/bfs/face/7654322.jpg"
+    # 两个帖子同一 mid：名片只请求一次
+    assert len(api.upstream.bilibili_card_requests) == 1
+

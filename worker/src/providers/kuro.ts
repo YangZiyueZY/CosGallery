@@ -22,7 +22,9 @@ import {
   asString,
   gameSupportsSource,
   isRecord,
+  toAuthorInfo,
   toImageRefs,
+  type AuthorInfo,
   type ContentBlock,
   type FeedPage,
   type FeedPost,
@@ -283,6 +285,7 @@ export class KuroProvider implements Provider {
           }
         : null;
     const author = asString(item.userName ?? (isRecord(item.user) ? item.user.userName : ""));
+    const authorInfo = authorInfoOf(item);
     return {
       post_id: id,
       provider: this.id,
@@ -297,7 +300,8 @@ export class KuroProvider implements Provider {
       post_type: isVideo ? 2 : 0,
       video,
       tags: kuroTags(item),
-      text: stripHighlightTags(asString(item.postContent)).trim()
+      text: stripHighlightTags(asString(item.postContent)).trim(),
+      ...(authorInfo ? { author_info: authorInfo } : {})
     };
   }
 
@@ -336,6 +340,8 @@ export class KuroProvider implements Provider {
 
     const videoId = asString(detail.videoId ?? post.videoId);
     const video = videoId ? await this.resolveVideo(context, detail, post, images, videoId) : null;
+    // 作者档案（v1.8）：详情里同义字段是 headCodeUrl / postUserId
+    const authorInfo = authorInfoOf(post) ?? authorInfoOf(detail);
     if (video) {
       blocks.push({
         type: "video",
@@ -362,7 +368,8 @@ export class KuroProvider implements Provider {
         views: asNumber(post.viewCount ?? post.viewNum, 0)
       },
       video,
-      tags: kuroTags(post, detail)
+      tags: kuroTags(post, detail),
+      ...(authorInfo ? { author_info: authorInfo } : {})
     };
   }
 
@@ -548,6 +555,25 @@ function base64FromBytes(bytes: Uint8Array): string {
 /** UTC ISO8601（阿里云 Timestamp 格式：2026-12-13T02:09:47Z）。 */
 function utcTimestamp(nowMs: number): string {
   return new Date(nowMs).toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+/**
+ * 作者档案（v1.8）：userName / userId / userHeadUrl / userLevel。
+ * 列表项用 userHeadUrl + userId，详情里同义字段是 headCodeUrl + postUserId；
+ * 等级 0 表示未评级，不输出（与后端一致）。
+ */
+function authorInfoOf(source: unknown): AuthorInfo | null {
+  if (!isRecord(source)) return null;
+  const rawLevel = source.userLevel;
+  let level: number | null = null;
+  if (typeof rawLevel === "number" && Number.isFinite(rawLevel)) level = Math.trunc(rawLevel);
+  else if (typeof rawLevel === "string" && /^[0-9]+$/.test(rawLevel.trim())) level = Number(rawLevel.trim());
+  return toAuthorInfo({
+    uid: source.userId ?? source.postUserId,
+    nickname: source.userName,
+    avatar: source.userHeadUrl ?? source.headCodeUrl,
+    level: level !== null && level > 0 ? level : null
+  });
 }
 
 function asPositiveNumber(value: unknown): number | null {

@@ -24,7 +24,9 @@ import {
   extractTagNames,
   gameSupportsSource,
   isRecord,
+  toAuthorInfo,
   toImageRefs,
+  type AuthorInfo,
   type ContentBlock,
   type FeedPage,
   type FeedPost,
@@ -327,6 +329,7 @@ export class SklandProvider implements Provider {
     const id = stringifyCursor(item.id);
     if (!id) return null;
     const images = toImageRefs(item.imageList, item.imageList);
+    const authorInfo = authorInfoOf(wrapper?.user) ?? authorInfoOf(item.user);
     return {
       post_id: id,
       provider: this.id,
@@ -341,13 +344,16 @@ export class SklandProvider implements Provider {
       image_count: images.length,
       // 标签名在条目（entry.tags[]）里；search item 仅 tagIds 时自然为空数组。
       tags: extractTagNames(wrapper, item),
-      text: captionText(item.caption)
+      text: captionText(item.caption),
+      // 作者档案（v1.8）：森空岛的 user.{id,avatar,profile} 是档案字段，有就给
+      ...(authorInfo ? { author_info: authorInfo } : {})
     };
   }
 
   private normalizeDetail(item: Record<string, unknown>, id: string, wrapper?: Record<string, unknown>): PostDetail {
     const images = toImageRefs(item.imageList, item.imageList);
     const itemRts = isRecord(wrapper?.itemRts) ? wrapper.itemRts : {};
+    const authorInfo = authorInfoOf(wrapper?.user) ?? authorInfoOf(item.user);
     const content: ContentBlock[] = [];
     const text =
       asString(item.content).trim() ||
@@ -373,7 +379,8 @@ export class SklandProvider implements Provider {
         comments: asNumber(item.commentCount ?? item.commentNum ?? itemRts.commented, 0),
         views: asNumber(item.viewCount ?? item.viewNum, 0)
       },
-      tags: extractTagNames(wrapper, item)
+      tags: extractTagNames(wrapper, item),
+      ...(authorInfo ? { author_info: authorInfo } : {})
     };
   }
 }
@@ -402,6 +409,17 @@ function captionText(raw: unknown): string {
 function authorOf(user: unknown): string {
   if (!isRecord(user)) return "";
   return asString(user.nickname ?? user.name ?? user.userName ?? "");
+}
+
+/** 作者档案（v1.8）：user.{id,nickname,avatar,profile}（森空岛没有认证标签与等级字段）。 */
+function authorInfoOf(user: unknown): AuthorInfo | null {
+  if (!isRecord(user)) return null;
+  return toAuthorInfo({
+    uid: user.id,
+    nickname: user.nickname,
+    avatar: user.avatar,
+    introduce: user.profile
+  });
 }
 
 function looksNotFound(payload: Record<string, unknown>): boolean {

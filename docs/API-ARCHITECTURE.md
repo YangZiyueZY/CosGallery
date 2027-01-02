@@ -287,7 +287,7 @@ graph LR
 
 | 字段 | 后端（FastAPI）落点 | Worker 落点 | 数据来源 |
 |---|---|---|---|
-| `author_info` | `providers/base.py` 的 `make_author_info` + `providers/miyoushe.py` 的 `_author_info` | `providers/base.ts` 的 `toAuthorInfo` + `providers/miyoushe.ts` 的 `authorInfoOf` | 米游社 `user.{uid,nickname,avatar_url,introduce,certification.label,level_exp.level}` |
+| `author_info` | `providers/base.py` 的 `make_author_info`，8 个 provider 各自填：`miyoushe.py` / `weibo.py` / `skland.py` / `kuro.py` / `qq.py` / `hoyolab.py` / `bilibili.py`（另加 `avatar_for_mid` 名片补头像 + `bilibili:avatar:<mid>` 缓存）/ `x.py` | `providers/base.ts` 的 `toAuthorInfo`，各源 provider 同款（`StringCache` 缓存 `bilibili:avatar:<mid>`） | 米游社 `user.{uid,nickname,avatar_url,introduce,certification.label,level_exp.level}`；weibo `user.{idstr,avatar_hd/avatar_large/profile_image_url}`；skland `user.{id,avatar,profile}`；kuro `userId`/`userHeadUrl`/`userLevel`；qq `poster.{id,icon.iconUrl}`；hoyolab `user.{uid,avatar_url}` + `certification.desc` + `level_exp.level`；bilibili `module_author.face`（缺失用名片接口补）；x `author.avatar`（无 uid） |
 | `copyright` | `make_copyright` + miyoushe `_compat_fields` | `toCopyright` + miyoushe `compatExtras` | 米游社 `post.{is_original,republish_authorization}`（`is_original` 归一化为布尔；授权值保留整数，1 = 禁止转载） |
 | `is_ai` | `ai_flag` + miyoushe `_compat_fields` | `aiFlagOf` + miyoushe `compatExtras` | 米游社 `post.ai_content_type`（缺失/空串 = 未知；`AI_CONTENT_TYPE_NONE` = false；其它非空值 = true） |
 | `stats`（feed） / `stats.bookmarks`（详情） | `make_feed_stats` / `make_detail` 的 stats | `toFeedStats` / miyoushe `normalizeDetail` | 米游社 `stat.{like_num,bookmark_num,reply_num,view_num}` |
@@ -300,7 +300,7 @@ graph LR
 2. **不重复昵称**：`author_info` 只在拿到昵称之外的档案字段（uid / avatar / introduce / certification / level 任一）时才输出（昵称始终在既有的 `author` 字符串里）。
 3. **扁平 `images[]` 不变**：新增字段只挂在 `posts[]` 与详情上；`flatten_images` / `flattenImages` 维持 13 键（前端按 `post_id` 关联 `posts[]`），避免每张图重复档案对象撑大响应。
 4. **缓存**：feed/post 缓存键不变（旧条目在 TTL / SWR 宽限内没有新字段）；meta 缓存键含目录指纹，`channels` 进入 `providers` 后自动换键。需要立刻拿到新字段只能带 `refresh=1`。
-5. **覆盖范围**：目前仅米游社透出；其余 7 源上游无对应字段，保持不返回这些键。后续逐源接入属于兼容加字段，不改契约。
+5. **覆盖范围**：`author_info` 已覆盖 8 个源（米游社 / 微博 / 森空岛 / 库街区 / QQ 频道 / HoYoLAB / Bilibili / X；X 无 uid，档案件数看 `docs/API.md` 的「各源字段可用性」表）；`copyright` / `is_ai` / `forum` / `stats` 目前仍只有米游社上游提供，其它源按「缺失不写键」处理。后续逐源接入属于兼容加字段，不改契约。
 6. **契约与文档**：`docs/API-CONTRACT.md` §4.2/§4.3/§4.4/§4.8、`docs/API.md` 对应章节与本文件同步更新；`paths` 仍为 9 个（`test_contract_parity.py` 断言继续成立）。Worker 手写 OpenAPI（`routes/docs.ts`）的 `POST_SCHEMA` / `POST_DETAIL_SCHEMA` / `META_SCHEMA` 已补对应可选属性。
 
 ---

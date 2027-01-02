@@ -32,7 +32,9 @@ import {
   gameSupportsSource,
   isRecord,
   stringifyCursor,
+  toAuthorInfo,
   toDimension,
+  type AuthorInfo,
   type ContentBlock,
   type FeedPage,
   type FeedPost,
@@ -392,6 +394,8 @@ export class XProvider implements Provider {
     if (!acceptsTweet(text, gameId)) return null;
 
     const media = readMedia(tweet.media, this.mediaBase);
+    // 作者档案（v1.8）：tweet.author.{name,screenName,avatar}
+    const authorInfo = authorInfoOf(tweet, this.mediaBase);
     const photos = media.filter((item) => item.type === "photo" && item.src !== "");
     const videos = media.filter((item) => item.type !== "photo" && (item.src !== "" || item.poster !== ""));
 
@@ -413,7 +417,8 @@ export class XProvider implements Provider {
         post_type: 2,
         video: { id, cover: image.url, width: video.width, height: video.height },
         tags: extractHashtags(text),
-        text
+        text,
+        ...(authorInfo ? { author_info: authorInfo } : {})
       };
     }
 
@@ -436,13 +441,16 @@ export class XProvider implements Provider {
       post_type: 0,
       video: null,
       tags: extractHashtags(text),
-      text
+      text,
+      ...(authorInfo ? { author_info: authorInfo } : {})
     };
   }
 
   private normalizeDetail(tweet: Record<string, unknown>, id: string): PostDetail {
     const rawText = asString(tweet.text).trim();
     const media = readMedia(tweet.media, this.mediaBase);
+    // 作者档案（v1.8）：tweet.author.{name,screenName,avatar}
+    const authorInfo = authorInfoOf(tweet, this.mediaBase);
     const photos = media.filter((item) => item.type === "photo" && item.src !== "");
     const videos = media.filter((item) => item.type !== "photo" && (item.src !== "" || item.poster !== ""));
 
@@ -482,7 +490,8 @@ export class XProvider implements Provider {
       images,
       stats: statsOf(tweet),
       video: videoMetas[0] ?? null,
-      tags: extractHashtags(rawText)
+      tags: extractHashtags(rawText),
+      ...(authorInfo ? { author_info: authorInfo } : {})
     };
   }
 }
@@ -706,6 +715,20 @@ function authorOf(tweet: Record<string, unknown>): string {
   if (name) return name;
   const screenName = asString(author.screenName).trim();
   return screenName ? `@${screenName}` : "";
+}
+
+/**
+ * 作者档案（v1.8）：tweet.author.{name,screenName,avatar}。
+ * X-Proxy 的 tweet.author 没有数字 uid（不编造），也没有简介与认证文案；
+ * avatar 是 X-Proxy 的 /media/* 相对路径，用 absoluteMediaUrl 拼成绝对地址。
+ */
+function authorInfoOf(tweet: Record<string, unknown>, base: string): AuthorInfo | null {
+  const author = isRecord(tweet.author) ? tweet.author : null;
+  if (!author) return null;
+  return toAuthorInfo({
+    nickname: authorOf(tweet),
+    avatar: absoluteMediaUrl(author.avatar, base)
+  });
 }
 
 function screenNameOf(tweet: Record<string, unknown>): string {

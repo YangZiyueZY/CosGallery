@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { imageUrlFor } from '@/api/client'
 import type { PostDetailResponse } from '@/api/types'
 import { relTime } from '@/lib/format'
@@ -45,13 +45,28 @@ const author = computed(() => {
 
 const authorInitial = computed(() => author.value.slice(0, 1) || '·')
 
+/** 作者头像原址（author_info.avatar；缺失 = 没有头像，走首字圆牌兜底） */
+const avatarSource = computed(() => {
+  const avatar = props.detail?.author_info?.avatar
+  return typeof avatar === 'string' ? avatar.trim() : ''
+})
+
+/** 头像地址：按 provider 走 imageUrlFor（weibo/skland 强制 stream=1、x 直连、其余按 imageMode） */
 const avatarUrl = computed(() => {
   if (avatarBroken.value) return ''
-  const avatar = props.detail?.author_info?.avatar
-  if (typeof avatar !== 'string' || !avatar.trim()) return ''
+  if (!avatarSource.value) return ''
   const provider = props.item?.provider ?? ''
-  return imageUrlFor(avatar.trim(), provider, props.imageMode)
+  return imageUrlFor(avatarSource.value, provider, props.imageMode)
 })
+
+// 换帖 / 详情晚到 / 换数据源时重置「加载失败」标记：
+// 否则一次失败会让后续所有作品都退回首字圆牌（明明有 avatar 也不显示）。
+watch(
+  () => (props.item?.post_id ?? '') + '|' + (props.item?.provider ?? '') + '|' + avatarSource.value,
+  () => {
+    avatarBroken.value = false
+  }
+)
 
 const introduce = computed(() => {
   const value = props.detail?.author_info?.introduce

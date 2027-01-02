@@ -673,7 +673,13 @@ describe("Bilibili fetchFeed 映射", () => {
       post_type: 0,
       video: null,
       tags: ["原神", "cosplay"],
-      text: "原神 cosplay 出图 第一段\n第二段 #原神# #cosplay#"
+      text: "原神 cosplay 出图 第一段\n第二段 #原神# #cosplay#",
+      // v1.8：作者档案（uid = mid、头像取 opus module_author.face）
+      author_info: {
+        uid: "1234567890",
+        nickname: "Cos 玩家",
+        avatar: "https://i0.hdslb.com/bfs/face/a.jpg"
+      }
     });
     expect(bilibiliPostUrl(cv(0))).toBe("https://www.bilibili.com/read/cv" + cv(0));
   });
@@ -796,7 +802,13 @@ describe("Bilibili fetchPost", () => {
       ],
       stats: { likes: 88, comments: 6, views: 0 },
       video: null,
-      tags: ["原神", "cosplay"]
+      tags: ["原神", "cosplay"],
+      // v1.8：作者档案（uid = mid、头像取 opus module_author.face）
+      author_info: {
+        uid: "1234567890",
+        nickname: "Cos 玩家",
+        avatar: "https://i0.hdslb.com/bfs/face/a.jpg"
+      }
     });
     const page = pageCalls(calls)[0]!;
     const pageUrl = new URL(page.url);

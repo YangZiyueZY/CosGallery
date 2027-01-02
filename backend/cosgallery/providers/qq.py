@@ -28,6 +28,7 @@ from .base import (
     SourceSpec,
     clean_images,
     filter_page,
+    make_author_info,
     make_content,
     make_detail,
     make_image,
@@ -391,6 +392,7 @@ class QqProvider:
             video=video,
             tags=_tags_of(item),
             text=text,
+            author_info=_author_info(poster),
         )
 
     async def post_detail(self, post_id: str) -> dict[str, Any] | None:
@@ -449,6 +451,7 @@ class QqProvider:
             },
             video=video,
             tags=_tags_of(feed),
+            author_info=_author_info(poster),
         )
 
     async def _post_json(
@@ -492,3 +495,22 @@ class QqProvider:
 
     async def aclose(self) -> None:
         await self._client.aclose()
+
+
+def _author_info(poster: Any) -> dict[str, Any] | None:
+    """作者档案：poster.{nick,id,icon.iconUrl}（QQ 频道只有这三项）。"""
+
+    if not isinstance(poster, dict):
+        return None
+    icon = poster.get("icon") if isinstance(poster.get("icon"), dict) else {}
+    avatar = (
+        icon.get("iconUrl")
+        or icon.get("iconUrl640")
+        or icon.get("iconUrl140")
+        or ""
+    )
+    return make_author_info(
+        uid=poster.get("id"),
+        nickname=poster.get("nick"),
+        avatar=avatar,
+    )

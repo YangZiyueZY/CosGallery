@@ -15,7 +15,9 @@ import {
   gameSupportsSource,
   isRecord,
   normalizeKeywords,
+  toAuthorInfo,
   toDimension,
+  type AuthorInfo,
   type ContentBlock,
   type FeedPage,
   type FeedPost,
@@ -220,7 +222,15 @@ export class QqProvider implements Provider {
   readonly id = "qq";
   readonly name = "QQ 频道";
   readonly games: GameDescriptor[] = QQ_GAMES;
-  readonly imageHosts = ["channel.qpic.cn", "channelr.photo.store.qq.com", "*.qpic.cn"];
+  // 发帖人头像（author_info.avatar）另有两个主机：thirdqq.qlogo.cn 与 qqchannel-profile-*.file.myqcloud.com
+  // （见 lib/images.ts 的 qq 分组白名单）
+  readonly imageHosts = [
+    "channel.qpic.cn",
+    "channelr.photo.store.qq.com",
+    "thirdqq.qlogo.cn",
+    "qqchannel-profile-1251316161.file.myqcloud.com",
+    "*.qpic.cn"
+  ];
 
   async fetchFeed(context: ProviderContext, query: FeedQuery): Promise<FeedPage> {
     const game = this.resolveGameConfig(query.game);
@@ -309,6 +319,7 @@ export class QqProvider implements Provider {
       video = { id: videoParts.video.id, cover, width, height };
     }
     const poster = isRecord(item.poster) ? item.poster : null;
+    const authorInfo = authorInfoOf(poster);
     const slug = resolveSlug(item, fallbackSlug);
     return {
       post_id: id,
@@ -323,6 +334,7 @@ export class QqProvider implements Provider {
       post_type: video ? 2 : 0,
       video,
       tags: extractTags(item),
+      ...(authorInfo ? { author_info: authorInfo } : {}),
       text
     };
   }
@@ -367,6 +379,7 @@ export class QqProvider implements Provider {
     }
 
     const poster = isRecord(feed.poster) ? feed.poster : null;
+    const authorInfo = authorInfoOf(poster);
     const totalLike = feed.total_like;
     const likes = isRecord(totalLike)
       ? asNumber(totalLike.like_count, 0)
@@ -391,6 +404,7 @@ export class QqProvider implements Provider {
         comments: asNumber(feed.commentCount ?? feed.comment_count, 0),
         views
       },
+      ...(authorInfo ? { author_info: authorInfo } : {}),
       video,
       tags: extractTags(feed)
     };
@@ -442,3 +456,19 @@ export class QqProvider implements Provider {
     throw new UpstreamError("QQ 频道上游请求失败或触发安全校验", this.id, lastError);
   }
 }
+
+
+/**
+ * 作者档案（v1.8）：poster.{nick,id,icon.iconUrl}。
+ * QQ 频道只有这三项：没有简介、认证标签与等级（poster.icon 里 iconUrl140/640 线上多为 null，回退）。
+ */
+function authorInfoOf(poster: Record<string, unknown> | null): AuthorInfo | null {
+  if (!poster) return null;
+  const icon = isRecord(poster.icon) ? poster.icon : {};
+  return toAuthorInfo({
+    uid: poster.id,
+    nickname: poster.nick,
+    avatar: icon.iconUrl ?? icon.iconUrl640 ?? icon.iconUrl140
+  });
+}
+

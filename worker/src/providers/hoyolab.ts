@@ -24,8 +24,10 @@ import {
   extractTopicNames,
   gameSupportsSource,
   isRecord,
+  toAuthorInfo,
   toImageRefs,
   stringifyCursor,
+  type AuthorInfo,
   type ContentBlock,
   type FeedPage,
   type FeedPost,
@@ -180,6 +182,7 @@ export class HoyolabProvider implements Provider {
     for (const image of images) {
       content.push({ type: "image", url: image.url, width: image.width, height: image.height });
     }
+    const authorInfo = authorInfoOf(user);
 
     return {
       post_id: id,
@@ -196,7 +199,8 @@ export class HoyolabProvider implements Provider {
         views: asNumber(stat.view_num, 0)
       },
       video: null,
-      tags: extractTopicNames(outer, post)
+      tags: extractTopicNames(outer, post),
+      ...(authorInfo ? { author_info: authorInfo } : {})
     };
   }
 
@@ -300,6 +304,7 @@ export class HoyolabProvider implements Provider {
     const images = listImages(item, post);
     if (images.length === 0) return null;
     const user = isRecord(item.user) ? item.user : {};
+    const authorInfo = authorInfoOf(user);
     return {
       post_id: postId,
       provider: this.id,
@@ -313,7 +318,8 @@ export class HoyolabProvider implements Provider {
       post_type: 0,
       video: null,
       tags: extractTopicNames(item, post),
-      text: extractContentText(post.content)
+      text: extractContentText(post.content),
+      ...(authorInfo ? { author_info: authorInfo } : {})
     };
   }
 
@@ -442,6 +448,27 @@ function parseTopicCursor(cursor: string | null, topicCount?: number): TopicCurs
 
 function serializeTopicCursor(cursor: TopicCursor): string {
   return `${cursor.index}:${cursor.lastId}`;
+}
+
+/**
+ * 作者档案（v1.8）：user.{uid,nickname,avatar_url,introduce,certification.desc,level_exp.level}。
+ * 头像只认 avatar_url（avatar 字段线上是 "-1" 这种哨兵值，不是地址）；等级 0 视为未评级不输出。
+ */
+function authorInfoOf(user: Record<string, unknown>): AuthorInfo | null {
+  const levelExp = isRecord(user.level_exp) ? user.level_exp : null;
+  const rawLevel = levelExp?.level;
+  let level: number | null = null;
+  if (typeof rawLevel === "number" && Number.isFinite(rawLevel)) level = Math.trunc(rawLevel);
+  else if (typeof rawLevel === "string" && /^[0-9]+$/.test(rawLevel.trim())) level = Number(rawLevel.trim());
+  const certification = isRecord(user.certification) ? user.certification : null;
+  return toAuthorInfo({
+    uid: user.uid,
+    nickname: user.nickname,
+    avatar: user.avatar_url,
+    introduce: user.introduce,
+    certification: certification ? certification.desc : null,
+    level: level !== null && level > 0 ? level : null
+  });
 }
 
 export function hoyolabProvider(): Provider {
