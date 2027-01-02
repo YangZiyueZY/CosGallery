@@ -101,7 +101,7 @@ const links = [
   z-index: var(--z-drawer);
   display: flex;
   flex-direction: column;
-  padding: calc(12px + env(safe-area-inset-top)) 20px calc(18px + env(safe-area-inset-bottom));
+  padding: calc(12px + env(safe-area-inset-top)) calc(20px + env(safe-area-inset-right)) calc(18px + env(safe-area-inset-bottom)) calc(20px + env(safe-area-inset-left));
   background-color: var(--bg);
   background-image: var(--dot-a), var(--dot-a);
   background-position: 0 0, 2.5px 2.5px;

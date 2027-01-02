@@ -8,7 +8,7 @@ const MAX_ENTERED = 600
 </script>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { PostGroup } from '@/stores/gallery'
 import { pad2, relTime } from '@/lib/format'
 import { thumbUrlFor } from '@/api/client'
@@ -37,10 +37,37 @@ const MAX_TAGS = 4
 const count = computed(() => props.group.images.length)
 const shownTags = computed(() => (props.group.tags ?? []).slice(0, MAX_TAGS))
 const hiddenTagCount = computed(() => Math.max(0, (props.group.tags ?? []).length - MAX_TAGS))
-const author = computed(() => props.group.author)
+const author = computed(() => props.group.author || props.group.author_info?.nickname || '')
 const time = computed(() => relTime(props.group.created_at))
 const metaBits = computed(() => [author.value, time.value].filter(Boolean))
 const postLink = computed(() => safeHttpUrl(props.group.post_url))
+
+/* ---- 作者头像（20px 圆牌）：有 avatar 出图，缺失 / 加载失败回退首字圆牌 ---- */
+/**
+ * 头像的目标宽度：20px 圆牌 × DPR 2~3 → 96 足够清晰，同时让支持 OSS 处理参数的
+ * 图床（米游社 / 库街区 / HoYoLAB / B 站 / 森空岛）把头像压成几十 KB，不拉原图。
+ */
+const AVATAR_THUMB_WIDTH = 96
+/** 作者头像原址（author_info.avatar；缺失 = 没有头像，走首字圆牌兜底） */
+const avatarSource = computed(() => {
+  const avatar = props.group.author_info?.avatar
+  return typeof avatar === 'string' ? avatar.trim() : ''
+})
+const avatarInitial = computed(() => author.value.slice(0, 1) || '·')
+const avatarBroken = ref(false)
+/** 头像地址：按 provider 走 thumbUrlFor（weibo/skland 强制 stream=1、x 直连、其余按 imageMode；先压缩略图） */
+const avatarUrl = computed(() => {
+  if (avatarBroken.value) return ''
+  if (!avatarSource.value) return ''
+  return thumbUrlFor(avatarSource.value, props.group.provider, props.imageMode, AVATAR_THUMB_WIDTH)
+})
+// 换帖 / 换数据源时重置「加载失败」标记，否则一次失败会让后续所有卡片都退回首字圆牌
+watch(
+  () => props.group.key + '|' + avatarSource.value,
+  () => {
+    avatarBroken.value = false
+  }
+)
 
 function seqLabel(position: number): string {
   return position + ' / ' + count.value
@@ -95,6 +122,23 @@ function onEnterEnd(event: AnimationEvent): void {
     </div>
     <header class="post-head">
       <div class="post-head__byline">
+        <span
+          class="post-head__avatar"
+          :class="{ 'has-img': !!avatarUrl }"
+          role="img"
+          :aria-label="(author || '作者') + ' 头像'"
+        >
+          <img
+            v-if="avatarUrl"
+            :src="avatarUrl"
+            alt=""
+            loading="lazy"
+            decoding="async"
+            referrerpolicy="no-referrer"
+            @error="avatarBroken = true"
+          />
+          <span v-else aria-hidden="true">{{ avatarInitial }}</span>
+        </span>
         <p class="post-head__meta">
           <template v-for="(bit, i) in metaBits" :key="bit + i">
             <span :class="{ 'post-head__author': i === 0 }">{{ bit }}</span>
@@ -199,12 +243,69 @@ function onEnterEnd(event: AnimationEvent): void {
   font-variant-numeric: tabular-nums;
 }
 
+/* ---- 作者头像：20px 圆牌，落在 meta 行里（行高不变，卡片高度几乎不动）----
+   - 尺寸写死 20px（img 也是 20px 内缩放）→ 图片加载前后不产生 CLS；
+   - 兜底首字圆牌与图片态共用同一个 20px 盒子，切换时不跳版；
+   - 有 avatar 才描 strong 边，兜底态用卡片描边色，弱化成「占位」而非「按钮」。 */
+.post-card .post-head__byline {
+  /* 头像与昵称之间 8px：和 meta 行的 6px 间隔同一节奏 */
+  gap: 8px;
+}
+.post-card .post-head__avatar {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  overflow: hidden;
+  border-radius: var(--r-chip);
+  border: 1px solid var(--line-card);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-family: var(--sans);
+  font-size: 11px;
+  line-height: 1;
+  user-select: none;
+}
+.post-card .post-head__avatar.has-img {
+  border-color: var(--line-strong);
+}
+.post-card .post-head__avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+/* ≤720：小屏把头像收到 17px（与昵称 + 时间同一行），宽高仍写死 → 加载前后不跳版 */
+@media (max-width: 720px) {
+  .post-card .post-head__byline { gap: 6px; }
+  .post-card .post-head__avatar {
+    width: 17px;
+    height: 17px;
+    font-size: 9.5px;
+  }
+}
+
+/* ≤720：桌面签名圆角 6px 20px 在窄卡上占比过大（圆角吃掉封面四角），小屏收到 5px 14px
+   —— 仍是非对称签名，只是不再「胖」。这里必须写在组件里：scoped 规则特异性高于
+   gallery-theme.css 的 .post-card，主题里的移动端圆角会被它覆盖。 */
+@media (max-width: 720px) {
+  .post-card {
+    border-radius: 5px 14px;
+  }
+}
+
 /* ---- hover 只给鼠标设备 ---- */
 @media (hover: hover) and (pointer: fine) {
   .post-card:hover {
     transform: translateY(-4px);
     border-color: var(--accent);
     box-shadow: var(--shadow-card-hover);
+  }
+  .post-card:hover .post-head__avatar.has-img {
+    border-color: var(--accent);
   }
 }
 

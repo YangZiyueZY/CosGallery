@@ -14,7 +14,10 @@ import { nextTick, ref, watch } from 'vue'
  *     避免 2s 到点就换帧、慢图永远 opacity:0（只剩模糊氛围底）。
  */
 interface Props {
-  /** 原图地址（已按 imageMode 解析）；空串 = 还没拿到内容 */
+  /**
+   * 舞台主图地址（已按 provider 解析）：weibo / skland 是预览档（client.ts 的 stageUrlFor，
+   * 30–500 KB，原图 3–7 MB 不进舞台），其余 provider 就是原图。空串 = 还没拿到内容。
+   */
   src: string
   /** 低清氛围底图（160w 缩略）；仅 ≥961px 绘制，≤960 关模糊不画 */
   ambientSrc?: string
@@ -325,7 +328,8 @@ function onStageClick(event: MouseEvent): void {
 /* ---------- ≤960：浮层全屏，舞台收紧内边距、关掉氛围图模糊 ---------- */
 @media (max-width: 960px) {
   .lb__stage {
-    padding: 8px 8px 48px;
+    /* C1 追加：底部只为计数器留位（8px 边距 + 约 21px 计数块），其余还给主图 */
+    padding: 6px 6px 34px;
     /* 实底：不用 backdrop-filter / 不画 blur 氛围图 */
     background: var(--room-bg);
   }
@@ -333,8 +337,8 @@ function onStageClick(event: MouseEvent): void {
   .lb__ambient { display: none; }
 
   .lb__nav {
-    width: 40px;
-    height: 40px;
+    width: 44px;
+    height: 44px;
     background: var(--surface-2);
   }
 

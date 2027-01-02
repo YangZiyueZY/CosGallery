@@ -390,12 +390,25 @@ function toggleTheme(): void {
 }
 
 @media (max-width: 720px) {
-  .mh-inner { padding: 0 14px; }
-  .mh-top { gap: 6px; min-height: 52px; }
-  .brand { gap: 8px; }
+  /* 左右留出刘海 / 圆角的安全区（桌面不动） */
+  .mh-inner {
+    padding-left: calc(14px + env(safe-area-inset-left));
+    padding-right: calc(14px + env(safe-area-inset-right));
+  }
+  /* 首屏瘦身：行高 52 → 48，品牌图标 32 → 26，图标按钮保持 44px 命中区 */
+  .mh-top { gap: 4px; min-height: 48px; }
+  .brand { gap: 7px; }
+  .brand__mark { width: 26px; height: 26px; border-radius: 8px; }
+  .brand__mark svg { width: 17px; height: 17px; }
+  .brand__name { font-size: 16px; letter-spacing: .1em; }
   .brand__sub { display: none; }
   .mh-level { display: none; }
-  .menu-btn { display: grid; }
+  .mh-actions { gap: 0; }
+  .mh-btn { height: 44px; min-width: 44px; padding: 0 8px; }
+  .theme-toggle { width: 44px; height: 44px; }
+  .menu-btn { display: grid; width: 44px; height: 44px; margin-left: 0; }
+  /* 第二行（频道 + 排序 + 内容筛选）窄屏改成单行横向滚动，高度按一行预留 */
+  .mh-sub.is-reserved { min-height: 50px; }
   /* 窄屏只留收藏与主题，其余（连播 / 刷新 / 设置）走抽屉菜单 */
   #mastheadAutoplay,
   #mastheadRefresh,

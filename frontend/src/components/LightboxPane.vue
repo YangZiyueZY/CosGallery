@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { apiUrl, fetchPost } from '@/api'
-import { imageUrlFor, thumbUrlFor } from '@/api/client'
+import { imageUrlFor, stageUrlFor, thumbUrlFor } from '@/api/client'
 import type { PostDetailResponse } from '@/api'
 import type { ViewerItem } from '@/stores/viewer'
 import { useFavoritesStore } from '@/stores/favorites'
@@ -55,8 +55,17 @@ const VIDEO_RELAY_PROVIDERS: ReadonlySet<string> = new Set(['qq', 'weibo'])
 
 const item = computed<ViewerItem | null>(() => viewer.current)
 const isVideo = computed(() => Boolean(item.value?.video_id))
+/** 原图地址：下载 / 「原图」新窗口（#lbOpen）/ ZoomLayer 看原图 用这一条 */
 const imgSrc = computed(() =>
   item.value ? imageUrlFor(item.value.url, item.value.provider, settings.imageMode) : ''
+)
+/**
+ * 舞台（左栏主图）地址：weibo / skland 走预览档（原图 3–7 MB → 预览 30–500 KB），
+ * 其余 provider 与 imgSrc 完全相同（仍是原图）。
+ * 换帧体验与连播计时都跟着它走 —— 见下面 readySrc / frameReady。
+ */
+const stageSrc = computed(() =>
+  item.value ? stageUrlFor(item.value.url, item.value.provider, settings.imageMode) : ''
 )
 /** 氛围底图：160w 缩略（只在 ≥961px 画，低清 + 小半径 blur） */
 const ambientSrc = computed(() =>
@@ -67,10 +76,12 @@ const ambientSrc = computed(() =>
  * B1：自动连播必须等它，不能按固定 2s 盲目换帧 —— 微博 / 森空岛的原图走
  * /api/image?stream=1 透传（3–7 MB），2s 内读不完时 @load 永不触发，
  * 主图就一直停在 opacity:0（只剩模糊氛围底）。
- * 记「哪一张 src 已就绪」而不是布尔位：换帧 / 换帖时 imgSrc 一变就自动失效。
+ * 记「哪一张 src 已就绪」而不是布尔位：换帧 / 换帖时（舞台）src 一变就自动失效。
+ * 计数的是**舞台地址** stageSrc（weibo / skland 为预览档）：连播等的是「这张预览图能显示了」，
+ * 不再等 3–7 MB 的原图。
  */
 const readySrc = ref('')
-const frameReady = computed(() => imgSrc.value !== '' && readySrc.value === imgSrc.value)
+const frameReady = computed(() => stageSrc.value !== '' && readySrc.value === stageSrc.value)
 const faved = computed(() => (item.value ? favorites.has(item.value.url) : false))
 const postLink = computed(() => safeHttpUrl(item.value?.post_url))
 const openImageLink = computed(() => safeHttpUrl(item.value?.url))
@@ -205,7 +216,7 @@ let lastFrameNotified = -1
 
 /** 主图这一帧有结论了（PhotoStage 的 settled）：记下 src 并重新排程连播 */
 function onFrameSettled(): void {
-  readySrc.value = imgSrc.value
+  readySrc.value = stageSrc.value
   scheduleAutoplay()
 }
 
@@ -225,12 +236,12 @@ function clearAutoplay(): void {
   }
 }
 
-/** 预取下一帧的原图，避免连播切换时白屏（待机不预取，只有在排程时才做） */
+/** 预取下一帧的**舞台地址**（预览档），避免连播切换时白屏（待机不预取，只有在排程时才做） */
 function preloadNext(): void {
   const next = viewer.items[viewer.index + 1]
   if (!next) return
   const preload = new Image()
-  preload.src = imageUrlFor(next.url, next.provider, settings.imageMode)
+  preload.src = stageUrlFor(next.url, next.provider, settings.imageMode)
 }
 
 function scheduleAutoplay(): void {
@@ -928,7 +939,7 @@ cleanup.on(window, 'keydown', onShellKeydown as EventListener, true)
             v-if="isVideo"
             :active="viewer.open"
             :src="videoDirect"
-            :poster="imgSrc"
+            :poster="stageSrc"
             :loading="videoLoading"
             :failed="videoFailed"
             :post-link="postLink"
@@ -943,7 +954,7 @@ cleanup.on(window, 'keydown', onShellKeydown as EventListener, true)
           />
           <PhotoStage
             v-else
-            :src="imgSrc"
+            :src="stageSrc"
             :ambient-src="ambientSrc"
             :active="viewer.open"
             :counter="viewer.counter"
@@ -983,6 +994,17 @@ cleanup.on(window, 'keydown', onShellKeydown as EventListener, true)
             @toggle-info="toggleInfo"
           />
         </section>
+
+        <!--
+          ≤960：信息抽屉打开时的遮罩（覆盖舞台 / 胶片条 / 工具条，点它收起抽屉）。
+          抽屉本体在遮罩之上（.lb__drawer 的 z-index），桌面端抽屉常开、遮罩不显示。
+        -->
+        <div
+          v-if="infoOpen"
+          class="lb__info-scrim"
+          aria-hidden="true"
+          @click="infoOpen = false"
+        />
 
         <!-- 右栏（≤960 变 62% 底部抽屉）：抓手 + 信息栏 -->
         <aside
@@ -1024,6 +1046,7 @@ cleanup.on(window, 'keydown', onShellKeydown as EventListener, true)
     <ZoomLayer
       v-if="zoomed && item"
       :src="imgSrc"
+      :preview-src="stageSrc"
       :alt="item.title"
       :counter="viewer.counter"
       :busy="busy"
@@ -1206,6 +1229,11 @@ cleanup.on(window, 'keydown', onShellKeydown as EventListener, true)
   touch-action: none;
 }
 
+/* 抽屉遮罩：只在 ≤960 的打开态显示（桌面端信息栏常驻，不需要遮罩） */
+.lb__info-scrim {
+  display: none;
+}
+
 .lb__handle-bar {
   display: block;
   width: 46px;
@@ -1267,6 +1295,9 @@ cleanup.on(window, 'keydown', onShellKeydown as EventListener, true)
     right: 0;
     bottom: 0;
     height: 62%;
+    /* C1 追加：舞台里的 .lb__figure(z1) / .lb__nav(z2) / .lb__counter(z2) 会盖住抽屉 →
+       抽屉必须单独抬层，否则「点作品信息」只露出底下一条（实测 elementFromPoint 打到 IMG.lb__img） */
+    z-index: 6;
     border-left: 0;
     border-top: 2px solid var(--keyline);
     border-radius: var(--r-lg) var(--r-lg) 0 0;
@@ -1286,6 +1317,21 @@ cleanup.on(window, 'keydown', onShellKeydown as EventListener, true)
   }
 
   .lb__drawer.is-dragging { transition: none; }
+
+  /* 抽屉打开时的遮罩：压在舞台 / 胶片条 / 工具条之上、抽屉之下；点它收起抽屉 */
+  .lb__info-scrim {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    background: rgba(0, 0, 0, 0.55);
+    animation: cos-scrim-in var(--dur-2) var(--ease-out) both;
+  }
+
+  @keyframes cos-scrim-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
 
   .lb__handle {
     display: flex;

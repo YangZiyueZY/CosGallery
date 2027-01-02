@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { fetchFeed, fetchMeta } from '@/api'
-import type { FeedImage, FeedPost, MetaResponse } from '@/api'
+import type { AuthorSummary, FeedImage, FeedPost, MetaResponse } from '@/api'
 import { ApiError } from '@/api/client'
 import {
   createGovernanceOptions,
@@ -27,6 +27,12 @@ export interface PostGroup {
   post_url: string
   title: string
   author: string
+  /**
+   * 作者档案摘要（feed posts[].author_info；缺失 = null）。
+   * 画廊卡片头像取这里的 avatar，缺失时卡片回退「首字圆牌」。
+   * 帖子层没给时回落图片层（两者都是 B 档兼容加字段，可能整体缺失）。
+   */
+  author_info: AuthorSummary | null
   created_at: number
   provider: string
   images: FeedImage[]
@@ -109,12 +115,15 @@ function groupKeyOf(image: FeedImage): string {
 function makeGroup(key: string, images: FeedImage[], post: FeedPost | undefined): PostGroup {
   const first = images[0]
   const tags = normalizeTags(post?.tags)
+  // 帖子层优先（feed 的 posts[] 是头像的权威来源），帖子层缺失才回落到图片层的 author_info
+  const authorInfo = post?.author_info ?? first.author_info ?? null
   return {
     key,
     post_id: first.post_id,
     post_url: first.post_url || post?.post_url || '',
     title: first.title || post?.title || '',
     author: first.author || post?.author || '',
+    author_info: authorInfo,
     created_at: post?.created_at ?? 0,
     provider: first.provider,
     images,

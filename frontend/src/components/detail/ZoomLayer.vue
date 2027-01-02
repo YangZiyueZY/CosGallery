@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 /**
  * ZoomLayer —— 全屏看图灯箱（z100，点大图进入）
@@ -12,7 +12,10 @@ import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
  *   - 打开时把焦点收到「关闭」，卸载时交还给浮层的关闭按钮（不把焦点丢回 body）。
  */
 interface Props {
+  /** 原图地址（imageUrlFor）：灯箱是「看原图」的入口，这里一定给原图 */
   src: string
+  /** 预览档地址（stageUrlFor）：先顶上，原图到了再换上去；空 / 等于 src 时直接用原图 */
+  previewSrc?: string
   alt?: string
   /** 计数器文案（003 / 020） */
   counter?: string
@@ -23,6 +26,7 @@ interface Props {
 }
 
 const props = withDefaults(defineProps<Props>(), {
+  previewSrc: '',
   alt: '',
   counter: '—',
   busy: false,
@@ -39,6 +43,39 @@ const emit = defineEmits<{
 
 const closeEl = ref<HTMLButtonElement | null>(null)
 
+/**
+ * 渐进式加载（2027-01 C1）：微博原图 3–7 MB、森空岛 4333×6500 / 1.8 MB，
+ * 直接上原图要点开空白等好几秒。改成：预览档立刻显示 → 原图在后台下好再换上去。
+ * 换图时 <img> 会保留上一帧直到新图解码完（不会闪白）。
+ * 原图加载失败就留在预览档（不报错、不重试），下载 / 新窗口仍然拿原图地址。
+ */
+const fullReady = ref(false)
+const hasPreview = computed(() => props.previewSrc !== '' && props.previewSrc !== props.src)
+const shownSrc = computed(() => (hasPreview.value && !fullReady.value ? props.previewSrc : props.src))
+const loadingFull = computed(() => hasPreview.value && !fullReady.value)
+let ticket = 0
+let unmounted = false
+
+watch(
+  () => [props.src, props.previewSrc] as const,
+  ([src]) => {
+    const mine = ++ticket
+    fullReady.value = false
+    // 没有预览档（其它 provider）→ 直接用原图，保持既有行为，不额外预取
+    if (!src || !hasPreview.value) {
+      fullReady.value = true
+      return
+    }
+    const probe = new Image()
+    probe.decoding = 'async'
+    probe.onload = () => {
+      if (!unmounted && mine === ticket) fullReady.value = true
+    }
+    probe.src = src
+  },
+  { immediate: true }
+)
+
 function onBackdrop(event: MouseEvent): void {
   if (event.target === event.currentTarget) emit('close')
 }
@@ -48,6 +85,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  unmounted = true
   // 归还焦点：优先回浮层关闭按钮，保证不落到 body
   const host = document.getElementById('lbClose')
   host?.focus({ preventScroll: true })
@@ -102,7 +140,7 @@ onBeforeUnmount(() => {
 
     <img
       class="zoom__img"
-      :src="props.src"
+      :src="shownSrc"
       :alt="props.alt"
       decoding="async"
       referrerpolicy="no-referrer"
@@ -125,6 +163,9 @@ onBeforeUnmount(() => {
     >
       <svg class="ic" aria-hidden="true"><use href="#i-chevron-right" /></svg>
     </button>
+
+    <!-- 原图还在载入（先显示预览档）：贴底部居中，不占顶栏的横向空间（390 宽顶栏已满） -->
+    <p v-if="loadingFull" class="zoom__hint mono" role="status">原图载入中…</p>
   </div>
 </template>
 
@@ -135,7 +176,9 @@ onBeforeUnmount(() => {
   z-index: var(--z-lightbox);
   display: flex;
   flex-direction: column;
-  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+  /* 四边都让安全区（横屏刘海/底部手势条） */
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
   background: #050505;
   background-image: var(--hatch);
   color: #f5f2ea;
@@ -165,6 +208,24 @@ onBeforeUnmount(() => {
   letter-spacing: 0.12em;
   font-variant-numeric: tabular-nums;
   color: #d8fa00;
+}
+
+.zoom__hint {
+  position: absolute;
+  left: 50%;
+  bottom: calc(10px + env(safe-area-inset-bottom));
+  z-index: 3;
+  margin: 0;
+  padding: 4px 12px;
+  border-radius: var(--r-chip);
+  background: rgba(0, 0, 0, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  color: rgba(255, 255, 255, 0.78);
+  white-space: nowrap;
+  transform: translateX(-50%);
+  pointer-events: none;
 }
 
 .zoom__tools {
@@ -246,6 +307,16 @@ onBeforeUnmount(() => {
 /* ≤960：实底禁用 blur，动效只保留极短的淡入 */
 @media (max-width: 960px) {
   .zoom__top { padding: 8px 10px; }
-  .zoom__nav { display: none; }
+  /* 移动端同样给左右切帧按钮（44×44 命中区，半透底不挡图）；全屏大图里没有别的切帧入口 */
+  .zoom__nav {
+    display: grid;
+    width: 44px;
+    height: 44px;
+    background: rgba(0, 0, 0, 0.5);
+    border-color: rgba(255, 255, 255, 0.28);
+  }
+  .zoom__nav--prev { left: 6px; }
+  .zoom__nav--next { right: 6px; }
+  .zoom__btn { padding: 0 12px; }
 }
 </style>

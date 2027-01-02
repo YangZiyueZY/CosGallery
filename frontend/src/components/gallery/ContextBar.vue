@@ -219,7 +219,18 @@ const countText = computed(() => {
 @media (max-width: 600px) {
   .ctx-bar {
     padding: 8px 10px 8px 12px;
+    gap: 6px 8px;
   }
+  /* 窄屏：文案列可压缩到 150px，退出按钮留在同一行（原先被挤到第二行，横条高 96px） */
+  .ctx-bar__text { flex: 1 1 150px; }
+  /* 副标题最多两行，再长省略，不让上下文条吃满一屏 */
+  .ctx-bar__sub {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .ctx-bar__exit { min-height: 40px; padding: 0 10px; font-size: var(--fs-label); }
 }
 
 @keyframes ctx-bar-in {

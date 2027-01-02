@@ -1193,18 +1193,26 @@ button.post-tag:hover {
   .page-head__sub { max-width: 24ch; }
   .page--gallery .page-head__sub { display: none; }
 
-  .post-card { padding: 7px; border-radius: 14px; margin-bottom: 0; }
-  .post-card__index { top: 14px; left: 14px; font-size: 10px; padding: 2px 7px; }
-  .post-card .post-card__media { gap: 5px; }
+  /* 手机单列：卡片 chrome 收紧（边框/内边距/圆角/角标/张数徽标），首屏能多露出一张卡；
+     高度主要来自封面图，内边距 7→5 与圆角 14→10 只省几像素，图像比例不动（视觉身份不变）。 */
+  .post-card { padding: 5px; border-radius: 10px; margin-bottom: 0; }
+  .post-card__index { top: 10px; left: 10px; font-size: 9px; padding: 1px 6px; letter-spacing: .1em; }
+  .post-card .post-card__media { gap: 4px; }
   .post-card .photo-card__media,
   .post-card .photo-card__media.is-loaded { aspect-ratio: 3 / 4; border-radius: 6px; }
   .post-card .photo-card:nth-child(n+2) .photo-card__media { aspect-ratio: 1 / 1; }
-  .post-card .post-head { padding: 9px 4px 4px; }
-  .post-card .post-head__title { font-size: 14px; }
-  .post-head__meta { font-size: 11.5px; }
+  /* 角标（1 / 4）：10.5px + 2px/7px 内边距在窄卡上占比过大，缩到 9.5px / 1px 6px */
+  .photo-card__seq { font-size: 9.5px; padding: 1px 6px; }
+  .post-card .photo-card:first-child .photo-card__seq { top: 7px; right: 7px; }
+  .post-card .post-head { padding: 7px 3px 3px; }
+  .post-card .post-head__title { font-size: 13.5px; margin-top: 4px; }
+  /* 昵称 + 时间 + 原帖同一行不换行（超长昵称自己 ellipsis，不把时间挤下去） */
+  .post-head__meta { font-size: 11.5px; flex-wrap: nowrap; row-gap: 0; }
   .post-head__meta .post-head__author { font-size: 12.5px; }
-  .post-tags { gap: 5px; margin-top: 7px; }
-  .post-tag { font-size: 11px; padding: 3px 8px; }
+  .post-head__count { padding: 1px 6px; font-size: 10px; }
+  .post-head__count b { font-size: 10px; }
+  .post-tags { gap: 4px; margin-top: 5px; }
+  .post-tag { font-size: 10.5px; padding: 2px 7px; }
 
   .photo-card__frame { padding: 6px; border-radius: 12px; }
   .photo-card__info { padding: 8px 2px 2px; }
@@ -1219,6 +1227,22 @@ button.post-tag:hover {
   .state__art { width: 80px; height: 80px; margin-bottom: 12px; }
   .state__title { font-size: 19px; }
   .state__actions .btn { flex: 1 1 auto; }
+}
+
+/* 640~720：手机竖屏 / 小平板仍是窄列，卡片沿用同一套紧凑 chrome（角标、张数徽标、内边距、圆角），
+   免得桌面尺寸把卡片撑高、角标在小卡上显得过大。 */
+@media (min-width: 640px) and (max-width: 720px) {
+  .post-card { padding: 5px; border-radius: 10px; }
+  .post-card__index { top: 10px; left: 10px; font-size: 9px; padding: 1px 6px; letter-spacing: .1em; }
+  .photo-card__seq { font-size: 9.5px; padding: 1px 6px; }
+  .post-card .photo-card:first-child .photo-card__seq { top: 7px; right: 7px; }
+  .post-card .post-head { padding: 7px 3px 3px; }
+  .post-card .post-head__title { font-size: 13.5px; margin-top: 4px; }
+  .post-head__meta { flex-wrap: nowrap; row-gap: 0; }
+  .post-head__count { padding: 1px 6px; font-size: 10px; }
+  .post-head__count b { font-size: 10px; }
+  .post-tags { gap: 4px; margin-top: 5px; }
+  .post-tag { font-size: 10.5px; padding: 2px 7px; }
 }
 
 @media (hover: none) {

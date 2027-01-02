@@ -21,7 +21,7 @@ import { useFavoritesStore } from '@/stores/favorites'
 import { useGalleryStore } from '@/stores/gallery'
 import type { PostGroup } from '@/stores/gallery'
 import { useProfileStore } from '@/stores/profile'
-import { useSettingsStore, PAGE_SIZE_OPTIONS } from '@/stores/settings'
+import { useSettingsStore, PAGE_SIZE_OPTIONS, MEDIA_FILTER_OPTIONS } from '@/stores/settings'
 import type { MediaFilter } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
 import { useViewerStore } from '@/stores/viewer'
@@ -183,6 +183,92 @@ function onChannelChange(id: string): void {
   activeChannel.value = activeChannel.value === id ? '' : id
 }
 
+/* ---------------- 移动端（≤720px）：筛选面板折叠 + 摘要条 ---------------- */
+
+/**
+ * 窄屏默认收起 `.filter-panel`，只留一条紧凑摘要条 + 「筛选」按钮：
+ * 面板在 DOM 里始终存在（#providerTabs / #gameTabs / #kindTabs / #searchInput 等
+ * ui_check 依赖的 id 一个都不改），收起只由 CSS 的 display:none 负责，
+ * 因此桌面端（>720px）完全保持现状，断言读写 DOM 也不受折叠影响。
+ */
+const mobileFiltersOpen = ref(false)
+
+/** 摘要条里的语义标签：把「数据源 / 游戏 / 榜单 / 每页」写清楚，避免与头部排序、内容筛选混淆 */
+const providerName = computed(
+  () => gallery.providers.find((provider) => provider.id === gallery.providerId)?.name ?? '—'
+)
+const gameName = computed(() => gallery.activeGame?.name ?? '—')
+const countLabel = computed(() => counts.find((option) => option.value === gallery.count)?.label ?? '全部')
+const mediaLabel = computed(
+  () => MEDIA_FILTER_OPTIONS.find((option) => option.value === mediaFilter.value)?.label ?? ''
+)
+const activeChannelLabel = computed(
+  () => channelTabs.value.find((tab) => tab.id === effectiveChannel.value)?.label ?? ''
+)
+/** 摘要条上的「已加筛选」计数徽标：只统计非默认项（关键词 / 内容 / 频道） */
+const activeFilterCount = computed(() => {
+  let n = gallery.filterKeywords.length
+  if (gallery.keyword) n += 1
+  if (mediaFilter.value !== 'all') n += 1
+  if (effectiveChannel.value) n += 1
+  return n
+})
+
+/* ---------------- 窄屏横向滚动行：只在真的溢出时才挂右侧渐隐 ---------------- */
+
+/** 头部第二行（频道 + 排序 + 内容筛选）：窄屏单行横向滚动，溢出时右侧 26px 渐隐 */
+const channelRowEl = ref<HTMLElement | null>(null)
+const channelOverflow = ref(false)
+let channelMeasureRaf = 0
+
+function measureChannelRow(): void {
+  if (channelMeasureRaf) return
+  channelMeasureRaf = cleanup.raf(() => {
+    channelMeasureRaf = 0
+    const el = channelRowEl.value
+    channelOverflow.value = !!el && el.scrollWidth - el.clientWidth > 2
+  })
+}
+
+watch(
+  [
+    () => channelTabs.value.map((tab) => tab.id + '\u0001' + tab.label).join('\u0002'),
+    () => sortSources.value.map((source) => source.id).join('\u0002'),
+    channelUsable
+  ],
+  () => {
+    void nextTick().then(measureChannelRow)
+  }
+)
+
+/**
+ * 筛选面板里的三行 tabs（数据源 / 游戏 / 榜单）：全局样式给 .filter-scroll 常驻 28px 渐隐，
+ * 窄屏上会「没溢出也把最后一项压暗」——这里按实测滚动宽度给 .filter-scroll 打 is-overflowing，
+ * 窄屏只在真溢出时挂渐隐；再由 CSS 给 .tabs 留尾部内边距，滚到最右时末项完整可读、不再被裁。
+ */
+function measureFilterRows(): void {
+  if (typeof document === 'undefined') return
+  document.querySelectorAll<HTMLElement>('.filter-panel .filter-scroll').forEach((wrap) => {
+    const scroller = wrap.querySelector<HTMLElement>('.tabs')
+    if (!scroller) return
+    wrap.classList.remove('is-overflowing')
+    const overflowing = scroller.scrollWidth - scroller.clientWidth > 2
+    wrap.classList.toggle('is-overflowing', overflowing)
+  })
+}
+
+watch(
+  [
+    () => gallery.providers.map((provider) => provider.id).join('\u0002'),
+    () => gallery.games.map((game) => game.id).join('\u0002'),
+    () => restSources.value.map((source) => source.id).join('\u0002'),
+    mobileFiltersOpen
+  ],
+  () => {
+    void nextTick().then(measureFilterRows)
+  }
+)
+
 /* ---------------- 上下文横幅（本轮只有搜索态） ---------------- */
 
 /** 搜索源 → 搜索上下文横幅；作者主页 / 收藏夹上下文属于后续路由与收藏页 */
@@ -268,8 +354,9 @@ const windowedEnabled = readFlags().windowedMasonry
 
 /** 间距与 gallery-theme.css 的媒体查询同源（窄屏 16 / 桌面 22 · 24） */
 const compactGap = typeof window !== 'undefined' && window.innerWidth < MOBILE_BREAKPOINT
-const columnGap = compactGap ? 16 : MASONRY_GAP
-const rowGap = compactGap ? 16 : MASONRY_ROW_GAP
+/** 窄屏单列：列 / 行间距都收到 10px（w10 定位：16px 让首屏少露一截） */
+const columnGap = compactGap ? 10 : MASONRY_GAP
+const rowGap = compactGap ? 10 : MASONRY_ROW_GAP
 
 const cleanup = useCleanup()
 const gridEl = ref<HTMLElement | null>(null)
@@ -465,8 +552,14 @@ function scheduleResize(): void {
   resizeTimer = cleanup.timeout(applyResize, 130)
 }
 
+function scheduleRowMeasures(): void {
+  measureChannelRow()
+  measureFilterRows()
+}
+
 if (typeof window !== 'undefined') {
   cleanup.on(window, 'resize', scheduleResize, { passive: true })
+  cleanup.on(window, 'resize', scheduleRowMeasures, { passive: true })
 }
 
 /** 窗口化刚启用（单屏估算 PostCard 数 > 24）时把已挂载卡片量一遍，占位高度立刻变准 */
@@ -683,6 +776,13 @@ let unmounted = false
 let appliedSettingsVersion = -1
 
 onMounted(async () => {
+  // 头部第二行挂载点（#mastheadSub）在壳层挂载时就存在：先接管 Teleport 目标，
+  // 避免「先原地渲染 → 数据到达后再传送到页头」造成首屏跳动（也是之前首屏截图里频道行跑到页头下方的成因）
+  headerRowTarget.value = document.querySelector('#mastheadSub')
+  void nextTick().then(() => {
+    measureChannelRow()
+    measureFilterRows()
+  })
   await gallery.ensureMeta()
   if (unmounted) return
   if (gallery.meta) {
@@ -702,7 +802,6 @@ onMounted(async () => {
   }
   // 视口高度给窗口化阈值（单屏估算 PostCard 数）用；无 IO 环境退化为全量挂载
   viewportHeight.value = scrollAreaEl()?.clientHeight ?? window.innerHeight
-  headerRowTarget.value = document.querySelector('#mastheadSub')
   if (!supportsIntersectionObserver()) masonryApi.mountAll()
   setupObserver()
 })
@@ -776,7 +875,12 @@ onBeforeUnmount(() => {
 
     <!-- 头部第二行（#mastheadSub）：频道（分区）+ 排序 + 内容筛选 -->
     <Teleport to="#mastheadSub" :disabled="!headerRowTarget">
-      <div class="channel-row" data-channel-row>
+      <div
+        ref="channelRowEl"
+        class="channel-row"
+        :class="{ 'is-overflowing': channelOverflow }"
+        data-channel-row
+      >
         <ChannelTabs
           v-if="channelUsable"
           :tabs="channelTabs"
@@ -799,9 +903,43 @@ onBeforeUnmount(() => {
       </div>
     </Teleport>
 
-    <section class="filters filter-panel" aria-label="筛选">
+    <!-- 窄屏筛选摘要条：默认收起面板，只显示当前筛选摘要 + 「筛选」按钮（>720px 不显示） -->
+    <div class="filter-bar" data-filter-bar>
+      <div class="filter-bar__summary" aria-label="当前筛选摘要">
+        <span class="filter-chip"><i class="filter-chip__k">数据源</i>{{ providerName }}</span>
+        <span class="filter-chip"><i class="filter-chip__k">游戏</i>{{ gameName }}</span>
+        <span v-if="gallery.sourceLabel" class="filter-chip"><i class="filter-chip__k">榜单</i>{{ gallery.sourceLabel }}</span>
+        <span class="filter-chip"><i class="filter-chip__k">每页</i>{{ countLabel }}</span>
+        <span v-if="mediaLabel && mediaFilter !== 'all'" class="filter-chip"><i class="filter-chip__k">内容</i>{{ mediaLabel }}</span>
+        <span v-if="activeChannelLabel" class="filter-chip"><i class="filter-chip__k">频道</i>{{ activeChannelLabel }}</span>
+        <span v-if="gallery.keyword" class="filter-chip"><i class="filter-chip__k">搜索</i>{{ gallery.keyword }}</span>
+        <span v-for="word in gallery.filterKeywords" :key="word" class="filter-chip"><i class="filter-chip__k">词</i>{{ word }}</span>
+      </div>
+      <button
+        class="filter-bar__toggle"
+        id="filterToggle"
+        type="button"
+        aria-controls="filterPanel"
+        :aria-expanded="mobileFiltersOpen ? 'true' : 'false'"
+        @click="mobileFiltersOpen = !mobileFiltersOpen"
+      >
+        <svg class="ic" aria-hidden="true"><use :href="mobileFiltersOpen ? '#i-x' : '#i-sliders'" /></svg>
+        <span>{{ mobileFiltersOpen ? '收起' : '筛选' }}</span>
+        <span v-if="activeFilterCount && !mobileFiltersOpen" class="filter-bar__badge">{{ activeFilterCount }}</span>
+      </button>
+    </div>
+
+    <section
+      id="filterPanel"
+      class="filters filter-panel"
+      :class="{ 'is-open': mobileFiltersOpen, 'has-sources': restSources.length > 0 }"
+      aria-label="筛选"
+    >
       <div class="filter-row">
-        <span class="filter-label">PROVIDER</span>
+        <span class="filter-label">
+          <span class="filter-label__en">PROVIDER</span>
+          <span class="filter-label__cn">数据源</span>
+        </span>
         <div class="filter-scroll">
           <div class="tabs" id="providerTabs">
             <button
@@ -819,7 +957,10 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div class="filter-row">
-        <span class="filter-label">GAME</span>
+        <span class="filter-label">
+          <span class="filter-label__en">GAME</span>
+          <span class="filter-label__cn">游戏</span>
+        </span>
         <div class="filter-scroll">
           <div class="tabs" id="gameTabs">
             <button
@@ -838,7 +979,10 @@ onBeforeUnmount(() => {
       </div>
       <!-- 来源行：热门 / 最新已提升到头部排序分段，这里只留其余来源（日 / 周 / 月榜、搜索…） -->
       <div class="filter-row filter-row--source">
-        <span class="filter-label">{{ restSources.length ? 'SOURCE' : 'COUNT' }}</span>
+        <span class="filter-label">
+          <span class="filter-label__en">{{ restSources.length ? 'SOURCE' : 'COUNT' }}</span>
+          <span class="filter-label__cn">{{ restSources.length ? '榜单' : '每页' }}</span>
+        </span>
         <div class="filter-scroll">
           <div class="tabs" id="kindTabs">
             <button
@@ -900,7 +1044,10 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <div class="filter-row filter-row--kw" id="filterRow">
-        <span class="filter-label">FILTER</span>
+        <span class="filter-label">
+          <span class="filter-label__en">FILTER</span>
+          <span class="filter-label__cn">关键词</span>
+        </span>
         <div class="kw-field">
           <div class="kw-bar">
             <input
@@ -945,6 +1092,11 @@ onBeforeUnmount(() => {
             </li>
           </ul>
         </div>
+      </div>
+      <div class="filter-close">
+        <button class="btn btn--ghost" id="filterClose" type="button" @click="mobileFiltersOpen = false">
+          收起筛选
+        </button>
       </div>
     </section>
 
@@ -1150,12 +1302,182 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
+/* 窄屏筛选摘要条 / 折叠面板：只 ≤720px 生效；桌面端本块规则全部不参与（display:none 的节点不占位） */
+.filter-bar { display: none; }
+.filter-close { display: none; }
+.filter-label__cn { display: none; }
+
 @media (max-width: 720px) {
+  /* 头部第二行：单行横向滚动 + 溢出才渐隐（不再折成两行吃掉首屏） */
   .channel-row {
+    flex-wrap: nowrap;
     gap: 6px;
-    flex-wrap: wrap;
-    row-gap: 6px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+    padding-right: 14px;
   }
+  .channel-row::-webkit-scrollbar { display: none; }
+  .channel-row > * { flex: 0 0 auto; }
+  .channel-row.is-overflowing {
+    -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 26px), transparent 100%);
+    mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 26px), transparent 100%);
+  }
+
+  /* 页头精简：标题小一号、计数并排、副标题截断 */
+  .page-head { gap: 8px; padding-bottom: 8px; }
+  .page-head__title { font-size: 21px; line-height: 1.12; }
+  .page-head__eyebrow { margin-bottom: 3px; font-size: 9px; letter-spacing: .1em; }
+  .page-head__sub {
+    margin-top: 3px;
+    max-width: 20ch;
+    font-size: 11px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .page-head__aside { gap: 10px; padding-bottom: 1px; }
+  .head-stat__num { font-size: 15px; }
+  .head-stat__label { margin-top: 1px; font-size: 8.5px; letter-spacing: .08em; }
+
+  /* 摘要条：当前筛选摘要（横向滚动）+ 44px 命中区的「筛选」按钮 */
+  .filter-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+    min-width: 0;
+  }
+  .filter-bar__summary {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 18px 2px 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 18px), transparent 100%);
+    mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 18px), transparent 100%);
+  }
+  .filter-bar__summary::-webkit-scrollbar { display: none; }
+  .filter-chip {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    background: var(--surface);
+    font-size: 11.5px;
+    letter-spacing: .01em;
+    white-space: nowrap;
+    color: var(--ink-2);
+  }
+  .filter-chip__k {
+    font-family: var(--mono);
+    font-size: 9px;
+    font-style: normal;
+    letter-spacing: .08em;
+    color: var(--muted);
+  }
+  .filter-bar__toggle {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-width: 86px;
+    height: 44px;
+    padding: 0 12px;
+    border: 1px solid var(--accent);
+    border-radius: 12px;
+    background: var(--accent-soft);
+    color: var(--accent-ink);
+    font-size: 12.5px;
+    font-weight: 600;
+    letter-spacing: .04em;
+  }
+  .filter-bar__toggle .ic { width: 15px; height: 15px; }
+  .filter-bar__badge {
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: var(--accent);
+    color: var(--on-accent);
+    font-family: var(--mono);
+    font-size: 9.5px;
+    line-height: 16px;
+    text-align: center;
+  }
+
+  /* 折叠：默认收起（DOM 与 #id 全保留），展开时面板内可滚动 */
+  .filter-panel:not(.is-open) { display: none; }
+  .filter-panel.is-open {
+    margin-top: 8px;
+    padding: 4px 10px 8px;
+    max-height: min(62dvh, 420px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+  .filter-close { display: flex; padding-top: 2px; }
+  .filter-close .btn { flex: 1 1 auto; min-height: 40px; justify-content: center; }
+
+  /* 行标签换中文：与头部「热门/最新」「全部/图文/视频」的语义区分开（窄列也确实放不下英文全称） */
+  .filter-label { flex: 0 0 40px; font-size: 10px; letter-spacing: .04em; }
+  .filter-label__en { display: none; }
+  .filter-label__cn { display: inline; }
+
+  /* 三行 tabs：只在真溢出时渐隐 + 尾部留白，滚到最右末项完整可读、不再被裁 */
+  .filter-row { gap: 8px; padding: 3px 0; }
+  .filter-scroll { -webkit-mask-image: none; mask-image: none; }
+  .filter-scroll.is-overflowing {
+    -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 20px), transparent 100%);
+    mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 20px), transparent 100%);
+  }
+  .filter-scroll.is-overflowing .tabs { padding-right: 28px; }
+  .tabs { gap: 6px; padding: 2px 0; }
+  .tab { font-size: 12px; padding: 5px 11px; }
+
+  /* 榜单/数量行：tabs 占满一行，数量 + 刷新落到第二行，不再挤成三行 */
+  .filter-row--source { flex-wrap: wrap; row-gap: 4px; }
+  .filter-row--source .filter-scroll { flex: 1 1 calc(100% - 48px); }
+  .filter-row--source .filter-tools {
+    flex: 1 1 100%;
+    margin-left: 0;
+    justify-content: flex-start;
+    gap: 8px;
+    padding: 0 0 2px;
+  }
+  /* 数量行换到第二行后补一个「每页」行标签（与上一行「榜单」区分），刷新按钮推到最右 */
+  .filter-panel.has-sources .filter-row--source .filter-tools::before {
+    content: '每页';
+    flex: 0 0 40px;
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: .04em;
+    color: var(--muted);
+  }
+  .filter-row--source .filter-tools .icon-btn { margin-left: auto; }
+  .counts__btn { padding: 5px 12px; font-size: 11px; }
+  .icon-btn { width: 36px; height: 36px; }
+
+  /* 搜索行 / 关键词行 */
+  .search-row { margin: 6px 0 4px; padding: 6px 10px; gap: 8px; }
+  .search-input { font-size: 14px; }
+  .filter-row--kw { padding: 4px 0 2px; }
+  .filter-row--kw .filter-label { flex: 0 0 40px; }
+  .kw-field { flex: 1 1 calc(100% - 48px); }
+  .kw-bar { gap: 6px; }
+  .kw-input { font-size: 12px; padding: 7px 10px; }
+  .kw-btn { padding: 7px 10px; }
 }
 
 /* 窗口化瀑布流：列容器与单元格包装。

@@ -480,11 +480,72 @@ function formatCount(value: number): string {
 /* ≤960：底部抽屉 62% 高，内容更紧凑，并给抓手留出顶部空间 */
 @media (max-width: 960px) {
   .info__scroll {
-    padding: 6px 14px calc(16px + env(safe-area-inset-bottom));
+    /* 顶部留出抓手高度（抓手是壳里的 34px sibling，这里再留 10px 呼吸位，
+       内容不贴抓手；底部让开 home 指示条） */
+    padding: 10px 14px calc(16px + env(safe-area-inset-bottom));
     gap: 10px;
   }
 
   .info__title { font-size: 16px; }
   .info__avatar { width: 40px; height: 40px; }
+}
+
+/* ≤639：手机底部抽屉（390 / 360 宽）—— 标题收一号、pills 换行不挤、互动行不溢出、
+   作者卡窄屏不压扁（introduce 两行省略号）、更多作品网格 2 列、底部让开 home 指示条。 */
+@media (max-width: 639px) {
+  .info__scroll {
+    padding: 10px 12px calc(14px + env(safe-area-inset-bottom));
+    gap: 9px;
+  }
+
+  /* 作者卡：头像 40px 固定，正文区 min-width:0（started in .info__author-main） */
+  .info__author { gap: 10px; }
+  .info__author-name { font-size: 13.5px; }
+  .info__author-bio {
+    font-size: 11.5px;
+    line-height: 1.45;
+    -webkit-line-clamp: 2;
+    overflow-wrap: anywhere;
+  }
+  .info__author-meta { font-size: 10px; }
+
+  .info__title {
+    font-size: 15px;
+    line-height: 1.38;
+    /* 极端长标题最多 3 行，避免把互动数 / 正文顶出首屏 */
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    overflow: hidden;
+  }
+  .info__meta { font-size: 10px; letter-spacing: 0.06em; overflow-wrap: anywhere; }
+
+  /* pills / 话题：换行 + 行距，长文案自己断行不横向溢出 */
+  .info__pills,
+  .info__tags { gap: 5px; }
+  .info__pill,
+  .info__tag { max-width: 100%; overflow-wrap: anywhere; }
+
+  .info__text { font-size: 13px; line-height: 1.65; }
+
+  /* 互动数 + 时间：允许换行，数字不折行，时间不再 margin-left:auto（窄屏会被挤到边缘） */
+  .info__facts {
+    gap: 4px 10px;
+    font-size: 10.5px;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .info__fact { white-space: nowrap; }
+  .info__fact--time { margin-left: 0; }
+
+  .info__more-note { font-size: 9.5px; }
+}
+
+/* ≤480（360 / 390 手机）：更多来自 TA 从 3 列改 2 列，封面不至于小成邮票 */
+@media (max-width: 480px) {
+  .info__more-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
 }
 </style>

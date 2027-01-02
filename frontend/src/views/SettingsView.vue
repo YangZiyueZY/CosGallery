@@ -885,12 +885,46 @@ onMounted(async () => {
 }
 
 @media (max-width: 720px) {
+  /* 页头精简（与画廊同一套口径）：标题小一号、统计并排、副标题截断 */
+  .page-head { gap: 8px; padding-bottom: 8px; }
+  .page-head__title { font-size: 21px; line-height: 1.12; }
+  .page-head__eyebrow { margin-bottom: 3px; font-size: 9px; letter-spacing: .1em; }
+  .page-head__sub {
+    margin-top: 3px;
+    max-width: 24ch;
+    font-size: 11px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .page-head__aside { gap: 10px; padding-bottom: 1px; }
+  .head-stat__num { font-size: 15px; }
+  .head-stat__label { margin-top: 1px; font-size: 8.5px; letter-spacing: .08em; }
+
+  /* 折叠组头：图标块 + 标题 + 折叠箭头都要在 360px 放得下 */
   .set-group__hint { display: none; }
   .set-group__summary { min-height: 48px; padding: 10px 12px; gap: 8px; }
-  .set-group__title { font-size: 16px; }
+  .set-group__title { font-size: 16px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .set-group__body { padding: 14px 12px 16px; }
   .set-toggle { padding: 10px 10px; gap: 10px; }
   .set-sort-wrap { max-width: none; }
+
+  /* 分段控件占满一行，按钮各占 1/3，不再在窄屏挤成小方块 */
+  .set-seg { display: flex; width: 100%; }
+  .set-seg__btn { flex: 1 1 0; min-width: 0; min-height: 40px; padding: 0 8px; }
+
+  /* 屏蔽作者：输入框整行，按钮各占一半并撑到 40px */
+  .set-blocked__head { flex-wrap: wrap; gap: 4px 8px; }
+  .set-blocked__form { gap: 6px; }
+  .set-blocked__form .set-input { flex: 1 1 100%; }
+  .set-blocked__form .btn { flex: 1 1 auto; min-height: 40px; padding: 10px 12px; }
+
+  /* 保存 / 恢复默认 / 说明：按钮等宽换行，说明单独占行避免被挤成竖排 */
+  .set-actions { flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  .set-actions .btn { flex: 1 1 auto; min-height: 40px; padding: 10px 14px; }
+  .settings-note { flex: 1 1 100%; font-size: 11.5px; }
+  .stats { gap: 8px; }
+  .about-row { grid-template-columns: 92px minmax(0, 1fr); gap: 8px; padding: 8px 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {

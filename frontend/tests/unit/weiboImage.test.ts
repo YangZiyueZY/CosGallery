@@ -5,6 +5,7 @@ import { fileNameFromUrl, downloadImage } from '../../src/lib/download'
 
 const WEIBO_ORIGINAL = 'https://wx1.sinaimg.cn/large/006APoFYly1g1abc.jpg'
 const WEIBO_MW2000 = 'https://wx1.sinaimg.cn/mw2000/006APoFYly1g1abc.jpg'
+const WEIBO_SMALL = 'https://wx1.sinaimg.cn/small/006APoFYly1g1abc.jpg'
 
 describe('weibo 图床缩略图（sinaimg /large/ → /mw2000/）', () => {
   it('网格缩略图把 /large/ 换成 /mw2000/', () => {
@@ -82,8 +83,12 @@ describe('weibo / skland 强制流式（不能直连 / 不能 302）', () => {
     expect(url).toContain('/api/image')
     expect(url).toContain('stream=1')
     expect(url).toContain(encodeURIComponent(WEIBO_MW2000))
-    // 自定义宽度（灯箱胶片 160）同样走 mw2000 + stream=1
-    expect(thumbUrlFor(WEIBO_ORIGINAL, 'weibo', 'proxy', 160)).toContain(encodeURIComponent(WEIBO_MW2000))
+    // C1 修正：≤320 宽的用途（灯箱氛围底 / 胶片条 160）改走 /small/（200×133，实测 14.5 KB）。
+    // 旧行为无视 width 一律 mw2000，进一次微博详情要多下 5 张 mw2000 ≈ 10.6 MB。
+    const small = thumbUrlFor(WEIBO_ORIGINAL, 'weibo', 'proxy', 160)
+    expect(small).toContain(encodeURIComponent(WEIBO_SMALL))
+    expect(small).toContain('stream=1')
+    expect(small).not.toContain(encodeURIComponent(WEIBO_MW2000))
   })
 
   it('imageUrlFor：x 仍然强制直连（不带 /api/image）', () => {

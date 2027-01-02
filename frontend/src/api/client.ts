@@ -1,5 +1,12 @@
 import type { ApiErrorBody } from './types'
-import { GRID_THUMB_WIDTH, imageModeFor, providerNeedsStream, withThumb } from '@/lib/thumb'
+import {
+  GRID_THUMB_WIDTH,
+  imageModeFor,
+  providerNeedsStagePreview,
+  providerNeedsStream,
+  withStagePreview,
+  withThumb
+} from '@/lib/thumb'
 
 /**
  * API 基地址：VITE_API_BASE 为空 → 同源（dev / preview 用 vite 代理转发 /api）。
@@ -116,6 +123,30 @@ export function thumbUrlFor(
   if (!url) return ''
   if (providerNeedsStream(provider)) return thumbStreamUrl(url, width)
   return thumbUrl(url, imageModeFor(provider, mode), width)
+}
+
+/**
+ * provider-aware 的「舞台预览地址」：详情/灯箱主图用，不是原图。
+ *
+ * 背景：微博原图 /large/ 实测 136 KB ~ 7.17 MB（2048×2731 那张 7.17 MB），森空岛原图
+ * 4333×6500 / 1.8 MB —— 灯箱舞台每帧直接上原图，连播时每张都要等大图才能显示。
+ *   - weibo / skland：先给预览档（微博 /orj1080/ 实测 141–509 KB；森空岛
+ *     ?x-oss-process=style/thumbnail 实测 30–52 KB），仍然走 /api/image?stream=1
+ *     （微博图床要 Referer 且无 ACAO；hycdn 无 Cache-Control，都必须服务端透传）；
+ *   - 其余 provider（miyoushe / kuro / qq / hoyolab / bilibili / x）：**保持原图**，
+ *     与 imageUrlFor 完全一致（bilibili 的 hdslb 直链不带 @ 缩放后缀，ui_check 有断言）。
+ *
+ * 原图仍走 imageUrlFor：下载（lib/download.ts）、#lbOpen 新窗口、ZoomLayer 看原图都用它。
+ */
+export function stageUrlFor(
+  url: string,
+  provider: string,
+  mode: 'direct' | 'proxy'
+): string {
+  if (!url) return ''
+  if (!providerNeedsStagePreview(provider)) return imageUrlFor(url, provider, mode)
+  // weibo / skland 都在 PROVIDER_STREAM_IMAGE 里：预览档同样只能 stream=1（不能直连 / 302）
+  return imageStreamUrl(withStagePreview(url))
 }
 
 /** 下载中转地址：森空岛图片无 ACAO，必须服务端 attachment 中转 */

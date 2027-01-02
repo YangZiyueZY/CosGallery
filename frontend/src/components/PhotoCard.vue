@@ -9,6 +9,7 @@ const MAX_ENTERED = 600
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { thumbUrlFor } from '@/api/client'
 import { safeHttpUrl } from '@/lib/url'
 import { MAX_CARD_ASPECT, MIN_CARD_ASPECT } from '@/lib/masonry'
 
@@ -19,7 +20,15 @@ const props = withDefaults(
     originalUrl?: string
     title: string
     author?: string
+    /**
+     * 作者头像原址（author_info.avatar）；没传 / 图片加载失败时回退首字圆牌。
+     * 画廊卡片由 PostCard 自己渲染头像；这里是给「图下 info 栏」用的
+     * （收藏页 FavoritesView 目前还没把 avatar 存进 IndexedDB，传了就出图）。
+     */
+    authorAvatar?: string
     provider?: string
+    /** 头像的图片来源偏好（与 src 同一套设置；缺省 direct） */
+    imageMode?: 'direct' | 'proxy'
     /** 位次角标：001 */
     no?: string
     /** 帖内序号：1 / 4 */
@@ -45,7 +54,9 @@ const props = withDefaults(
   {
     originalUrl: '',
     author: '',
+    authorAvatar: '',
     provider: '',
+    imageMode: 'direct',
     no: '',
     seq: '',
     inPost: false,
@@ -202,6 +213,27 @@ function onEnterEnd(event: AnimationEvent): void {
 const postLink = computed(() => safeHttpUrl(props.postUrl))
 const imageLink = computed(() => safeHttpUrl(props.originalUrl || props.src))
 
+/* ---- 作者头像（18px 圆牌）：有 avatar 出图，缺失 / 加载失败回退首字圆牌 ---- */
+/** 头像的目标宽度：18px 圆牌 × DPR 2~3 → 96 足够清晰，且让支持 OSS 处理参数的图床压成缩略图 */
+const AVATAR_THUMB_WIDTH = 96
+const avatarSource = computed(() =>
+  typeof props.authorAvatar === 'string' ? props.authorAvatar.trim() : ''
+)
+const avatarInitial = computed(() => props.author.slice(0, 1) || '·')
+const avatarBroken = ref(false)
+/** 头像地址：按 provider 走 thumbUrlFor（weibo/skland 强制 stream=1、x 直连、其余按 imageMode；先压缩略图） */
+const avatarUrl = computed(() => {
+  if (avatarBroken.value) return ''
+  if (!avatarSource.value) return ''
+  return thumbUrlFor(avatarSource.value, props.provider, props.imageMode, AVATAR_THUMB_WIDTH)
+})
+watch(
+  () => avatarSource.value + '|' + props.provider,
+  () => {
+    avatarBroken.value = false
+  }
+)
+
 function onOpen(): void {
   emit('open')
 }
@@ -314,6 +346,23 @@ function onOpen(): void {
       <div v-if="info" class="photo-card__info">
         <h3 class="photo-card__title">{{ title || '无题' }}</h3>
         <p class="photo-card__meta">
+          <span
+            class="photo-card__avatar"
+            :class="{ 'has-img': !!avatarUrl }"
+            role="img"
+            :aria-label="(author || '作者') + ' 头像'"
+          >
+            <img
+              v-if="avatarUrl"
+              :src="avatarUrl"
+              alt=""
+              loading="lazy"
+              decoding="async"
+              referrerpolicy="no-referrer"
+              @error="avatarBroken = true"
+            />
+            <span v-else aria-hidden="true">{{ avatarInitial }}</span>
+          </span>
           <span v-if="author">{{ author }}</span>
           <span v-if="author && meta" class="dot">·</span>
           <span v-if="meta">{{ meta }}</span>
@@ -418,6 +467,45 @@ function onOpen(): void {
   border-radius: var(--r-chip);
 }
 
+/* ---- 作者头像（图下 info 栏）：18px 圆牌 + 描边；有图用 strong 边，兜底用卡片描边 ---- */
+.photo-card__info .photo-card__avatar {
+  flex: 0 0 auto;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  overflow: hidden;
+  border-radius: var(--r-chip);
+  border: 1px solid var(--line-card);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-family: var(--sans);
+  font-size: 10px;
+  letter-spacing: 0;
+  line-height: 1;
+  user-select: none;
+}
+.photo-card__info .photo-card__avatar.has-img {
+  border-color: var(--line-strong);
+}
+.photo-card__info .photo-card__avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+/* ≤720：info 栏头像收到 16px，不把手机上的 meta 行撑高 */
+@media (max-width: 720px) {
+  .photo-card__info .photo-card__avatar {
+    width: 16px;
+    height: 16px;
+    font-size: 9px;
+  }
+}
+
 /* ---- hover 只给鼠标设备 ---- */
 @media (hover: hover) and (pointer: fine) {
   .photo-card:not(.photo-card--in-post):hover .photo-card__frame {
@@ -427,6 +515,9 @@ function onOpen(): void {
   }
   .photo-card:hover .photo-card__media .photo-card__img {
     transform: scale(1.045);
+  }
+  .photo-card:hover .photo-card__avatar.has-img {
+    border-color: var(--accent);
   }
 }
 

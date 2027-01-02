@@ -733,6 +733,24 @@ onMounted(async () => {
   }
 }
 
+@media (max-width: 720px) {
+  /* 页头精简：标题小一号、统计并排、副标题截断（与画廊 / 设置同一套口径） */
+  .fav-page .page-head { gap: 8px; padding-bottom: 8px; }
+  .fav-page .page-head__title { font-size: 21px; line-height: 1.12; }
+  .fav-page .page-head__eyebrow { margin-bottom: 3px; font-size: 9px; letter-spacing: .1em; }
+  .fav-page .page-head__sub {
+    margin-top: 3px;
+    max-width: 24ch;
+    font-size: 11px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .fav-page .page-head__aside { gap: 10px; padding-bottom: 1px; }
+  .fav-page .head-stat__num { font-size: 15px; }
+  .fav-page .head-stat__label { margin-top: 1px; font-size: 8.5px; letter-spacing: .08em; }
+}
+
 @media (max-width: 600px) {
   /* 窄屏角回收：与卡片一致的 5px 16px */
   .fav-page .fav-panel,
@@ -756,16 +774,40 @@ onMounted(async () => {
 
   .fav-page .fav-tools__actions {
     width: 100%;
+    gap: 6px;
   }
 
+  /* 三个按钮一行放得下：缩小内边距 / 字号 / 图标，文字强制单行（原先「导出 JSON」被挤成两行） */
   .fav-page .fav-tools__actions .btn {
     flex: 1 1 0;
+    min-width: 0;
+    gap: 4px;
     justify-content: center;
+    min-height: 40px;
+    padding: 7px 6px;
+    font-size: 11px;
+    letter-spacing: .04em;
+    white-space: nowrap;
+  }
+
+  .fav-page .fav-tools__actions .btn .ic {
+    width: 12px;
+    height: 12px;
   }
 
   .fav-page .fav-tools__note {
     width: 100%;
   }
+
+  /* 本机筛选条：按钮撑到 40px 命中区，输入框字号不低于 14px 防 iOS 聚焦放大 */
+  .fav-page .fav-search__input { font-size: 14px; }
+  .fav-page .fav-search__btn { min-height: 40px; padding: 6px 10px; }
+
+  /* 同步状态事实行在 360px 折成两列，避免 3 个 fact 挤成一条 */
+  .fav-page .fav-sync__facts { gap: 4px 14px; }
+  .fav-page .fav-stats { gap: 8px; }
+  .fav-page .fav-stats .stat { padding: 10px 10px; }
+  .fav-page .fav-stats .stat__num { font-size: 17px; }
 
   .fav-page .fav-state {
     padding: 40px 16px 36px;

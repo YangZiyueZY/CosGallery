@@ -890,6 +890,8 @@ curl -si "http://127.0.0.1:8973/api/video?url=<URL编码后的QQ视频地址>" -
 | `weibo` | `wx1.sinaimg.cn`、`wx2.sinaimg.cn`、`wx3.sinaimg.cn`、`wx4.sinaimg.cn`、`*.sinaimg.cn` |
 | `bilibili` | `i0.hdslb.com`、`i1.hdslb.com`、`i2.hdslb.com`、`i3.hdslb.com`、`*.hdslb.com` |
 
+> **作者头像（`author_info.avatar`）走同一份白名单**：画廊卡片与详情右栏的头像都会交给 `/api/image`（`provider=weibo` / `skland` 强制 `stream=1`，其余按 `imageMode` 直连或 302），所以头像主机必须在上表内。实测各源头像主机（v1.8 字段来源）：米游社 `upload-bbs.miyoushe.com` / `bbs-static.miyoushe.com`（`*.miyoushe.com` 覆盖）、微博 `tvax*.sinaimg.cn` / `face*.sinaimg.cn`（`*.sinaimg.cn` 覆盖）、森空岛 `bbs.hycdn.cn` / `assets.skland.com`（`*.hycdn.cn` 覆盖）、库街区 `prod-alicdn-community.kurobbs.com` 等（`*.kurobbs.com` 覆盖）、HoYoLAB `upload-os-bbs.hoyolab.com`（`*.hoyolab.com` 覆盖）、Bilibili `i0~i3.hdslb.com/bfs/face/*`（`*.hdslb.com` 覆盖）、QQ `thirdqq.qlogo.cn` 与 `qqchannel-profile-1251316161.file.myqcloud.com`（**精确主机**，没有 `*.myqcloud.com` 后缀放行）。**两端清单必须保持逐条等价**：后端 `backend/cosgallery/constants.py` 的 `IMAGE_WHITELIST` 与 Worker `worker/src/lib/images.ts` 的 `IMAGE_HOST_POLICY`，回归见 `backend/tests/test_avatar_whitelist.py`（含两端逐条比对）与 `worker/tests/images.test.ts`。
+>
 > X (Twitter) 的媒体不经过 `/api/image` 白名单：X-Proxy 自己就是图片/视频代理，浏览器直连；`imageMode=proxy` 对 X 自动降级为直连。本地后端常用 `COS_X_PROXY_BASE=http://127.0.0.1:8787` + `COS_X_MEDIA_BASE=https://x.ailian.kdns.fr`（API 本地、媒体线上）。
 
 **图片 CORS 实测**
@@ -1252,10 +1254,12 @@ QQ 视频 CDN（`qchannelvideo.photo.qq.com`）防盗链策略会对带第三方
 - 缓存键与 TTL **均未改动**（feed 600s / post 1800s / meta 600s / SWR 3600s）。v1.7 时代写入的旧缓存条目里 `author_info` 可能只有米游社才有，要立刻看到新头像请带 `refresh=1`。
 - 各源字段形状仍遵守「只给拿到的项、缺项不补空值 / 不补 0」：例如 `weibo` 的 `author_info` 只有 `uid / nickname / avatar` 三项。
 
-### 前端头像链路（`frontend/src/components/detail/InfoPanel.vue`）
+### 前端头像链路（详情右栏 + 画廊卡片）
 
 - 取值：`detail.author_info.avatar` → `imageUrlFor(avatar, provider, imageMode)`（`<img :src>` 已绑定，`@error` 时回退首字圆牌）。
 - 按 provider 路由：`weibo` / `skland` 命中 `providerNeedsStream` → `/api/image?url=...&stream=1`（微博必须带 `Referer: https://weibo.com/`；森空岛响应缺 `Cache-Control`）；`x` 强制直连 X-Proxy `/media/*`；`miyoushe` / `kuro` / `hoyolab` / `bilibili` 沿用用户 `imageMode`（直连或 `/api/image` 302）。
 - `qq` 发帖人头像线上有两个主机：`thirdqq.qlogo.cn` 与 `qqchannel-profile-1251316161.file.myqcloud.com`（同一个 `poster.icon.iconUrl` 字段）：两者都已加入 `/api/image` 白名单 `qq` 分组（`imageMode=proxy` 时也能出图）；`<img>` 带 `referrerpolicy="no-referrer"`。
 - 兜底：`avatar` 缺失或图片加载失败 → 保持「首字圆牌」（不会只剩文字）。
-- 说明：画廊卡片（`PhotoCard` / `PostCard`）目前只展示作者昵称，头像只在详情右栏展示；卡片要加头像需要 store 透传 `author_info`（不在本次范围）。
+- **画廊卡片（`frontend/src/components/PostCard.vue`）**：`stores/gallery.ts` 把 feed `posts[].author_info` 透传进 `PostGroup.author_info`（帖子层优先、图片层回落、缺失 = `null`；更新仍走 `createPostGroupMemo` 的「同 post 引用 + 同图片数组」复用判据，不新增遍历）；卡片在 meta 行左侧渲染 20px 圆形头像 + 昵称，头像地址走 `thumbUrlFor(avatar, provider, imageMode, 96)`（provider 路由同上，且先按 CDN 能力压成缩略图，不拉原图）；无 `avatar` / 图片 `@error` → 同尺寸首字圆牌（与详情一致），容器带 `role="img"` + `aria-label="<作者> 头像"`。
+- **收藏页卡片（`PhotoCard.vue` 的 `info` 栏）**：支持可选 `author-avatar` / `image-mode` 属性，传了就走同一套 `thumbUrlFor(..., 96)` + 首字兜底（收藏记录目前还没存 `avatar`，没传就只显示首字圆牌）。
+- **未变**：契约字段（`author_info` 形状）、缓存键与 TTL、8 个 path 都没动；新增的只是前端渲染与两端白名单回归测试。

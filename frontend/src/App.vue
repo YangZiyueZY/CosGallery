@@ -386,6 +386,8 @@ onMounted(() => {
 .scroll-area {
   margin-top: calc(-1 * var(--masthead-live-h, var(--masthead-h)));
   padding-top: var(--masthead-live-h, var(--masthead-h));
+  /* 锚点 / 聚焦滚动时给页头留位：聚焦的元素不会被压在上方页头下面（页头高度随持仓同步） */
+  scroll-padding-top: calc(var(--masthead-live-h, var(--masthead-h)) + 12px);
 }
 
 /* 第二行挂载点：没人 Teleport 进来时是空的 → 不占高度 */
@@ -398,10 +400,15 @@ onMounted(() => {
   padding: 2px 0 8px;
 }
 
+@media (max-width: 720px) {
+  .mh-sub__slot:not(:empty) { padding: 0 0 6px; }
+}
+
 /* ---------- 返回顶部 FAB ---------- */
 .fab-top {
   position: fixed;
-  right: clamp(14px, 2.6vw, 30px);
+  /* FAB 同时避让底部 Home 指示条与横屏刘海（安全区） */
+  right: calc(clamp(14px, 2.6vw, 30px) + env(safe-area-inset-right));
   bottom: calc(22px + env(safe-area-inset-bottom));
   z-index: var(--z-fab);
   display: grid;

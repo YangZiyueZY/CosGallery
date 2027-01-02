@@ -59,13 +59,14 @@ const toolbar = props
         class="lb__btn lb__btn--info"
         id="detailInfoBtn"
         type="button"
+        :class="{ 'is-on': toolbar.infoOpen }"
         aria-controls="detailDrawer"
         :aria-expanded="toolbar.infoOpen ? 'true' : 'false'"
         aria-label="作品信息"
         @click="emit('toggle-info')"
       >
         <svg class="ic" aria-hidden="true"><use href="#i-list" /></svg>
-        <span>作品信息</span>
+        <span class="lb__btn-label">作品信息</span>
       </button>
       <p class="lb__author mono" :title="toolbar.author">{{ toolbar.author || '—' }}</p>
     </div>
@@ -183,6 +184,9 @@ const toolbar = props
   justify-content: center;
   gap: 7px;
   min-height: 44px;
+  /* ≤480 时文字标签整排隐藏（按钮变 44×44 纯图标），宽度一律不随内容变化 */
+  flex: 0 0 auto;
+  white-space: nowrap;
   padding: 0 14px;
   border-radius: var(--r-chip);
   border: 2px solid var(--line-strong);
@@ -241,8 +245,10 @@ const toolbar = props
 /* ---------- ≤960：全屏浮层，工具条贴底 ---------- */
 @media (max-width: 960px) {
   .lb__bar {
-    padding: 8px 12px calc(10px + env(safe-area-inset-bottom));
+    /* C1 追加：移动端工具条收薄一点，把高度让给舞台；底边始终留 env(safe-area-inset-bottom) */
+    padding: 6px 10px calc(8px + env(safe-area-inset-bottom));
     gap: 8px;
+    flex-wrap: nowrap;
   }
 
   .lb__btn--info { display: inline-flex; }
@@ -268,5 +274,12 @@ const toolbar = props
   }
 
   .lb__actions { gap: 6px; }
+
+  /* 作品信息按钮与其它工具按钮同排对齐：icon-only 44×44（旧版 44 宽里塞 4 个字 → 竖排换行成 54 高）；
+     #detailInfoBtn / aria-label / aria-controls / aria-expanded 一个都没动 */
+  .lb__btn--info {
+    width: 44px;
+    padding: 0;
+  }
 }
 </style>
