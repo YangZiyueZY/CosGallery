@@ -2,15 +2,31 @@
 /**
  * 本地 Mock API（仅用于前端联调 / UI 验收，不是产品代码）
  *
- * 严格按 docs/API-CONTRACT.md v1 的形状返回；画廊数据来自 tests/fixtures/feed.json
- * （真实米游社公开数据快照，图片直链指向真实 CDN，因此浏览器可真实解码）。
+ * 按 docs/API-CONTRACT.md v1 的旧形状 + B 档「兼容加字段」的可选字段返回。
+ * 画廊数据是真实米游社公开数据快照（图片直链指向真实 CDN，因此浏览器可真实解码）。
  * 森空岛 / 库街区条目复用同一批图片直链：只为验证前端的「多源 + 下载分流」逻辑，
  * 真实三源数据由 backend/ 负责。
  * Bilibili 用 tests/fixtures/bilibili.json（真实 hdslb.com 直链，覆盖 @640w.webp
- * 网格缩略图与灯箱原图两条路径）；其余源复用 feed.json。
+ * 网格缩略图与灯箱原图两条路径）；其余源复用 feed 系 fixture。
+ *
+ * 两种响应形态（用于验证「字段齐全」与「字段缺失降级」两条路径）：
+ *   · 默认（新字段）：数据来自 tests/fixtures/feed-v2.json。feed / posts 带
+ *     author_info{uid,nickname,avatar,introduce,certification,level}、
+ *     copyright{is_original,republish_authorization}、is_ai、stats.bookmarks、
+ *     forum{id,name}；/api/meta 带 channels（根级 + games[].channels）。
+ *   · --legacy（旧形状）：数据来自 tests/fixtures/feed.json，只返回契约 v1 的旧字段，
+ *     用来验证前端在字段缺失（灰度期旧缓存）时不报错、走 unknown 分支。
+ *   单次请求还能用 ?legacy=1（强制旧形状）/ ?legacy=0（强制新字段）临时覆盖默认形态。
+ *
+ * feed-v2.json 覆盖的样本（至少各 1 条）：is_ai=true 的 AI 样本、
+ * republish_authorization=1 的禁止转载样本、以及新字段整体缺失的缺字段样本；
+ * 头像统一走米游社公开头像直链（bbs-static.miyoushe.com，实测 200 且 14~79 KB）。
  *
  * 用法：
- *   node tests/mock-api.mjs --port 8974
+ *   node tests/mock-api.mjs --port 8974              # 默认：带新字段
+ *   node tests/mock-api.mjs --port 8974 --legacy     # 旧形状（只返回旧字段）
+ *   MOCK_LEGACY=1 node tests/mock-api.mjs --port 8974  # 同上，用环境变量
+ *   curl 'http://127.0.0.1:8974/api/feed?provider=miyoushe&game=原神&legacy=1'
  *   API_TARGET=http://127.0.0.1:8974 pnpm preview --port 4173
  */
 
@@ -21,16 +37,51 @@ import { fileURLToPath } from 'node:url'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const FIXTURE = path.join(HERE, 'fixtures', 'feed.json')
+const FIXTURE_V2 = path.join(HERE, 'fixtures', 'feed-v2.json')
 const BILIBILI_FIXTURE = path.join(HERE, 'fixtures', 'bilibili.json')
 
+/** 宽松参数解析：`--port 8974` 取值；裸开关 `--legacy` 记为 true；也支持 `--legacy=0` 这种写法 */
 const args = new Map()
-for (let i = 2; i < process.argv.length; i += 2) {
-  args.set(process.argv[i].replace(/^--/, ''), process.argv[i + 1])
+for (let i = 2; i < process.argv.length; i += 1) {
+  const raw = process.argv[i]
+  if (!raw.startsWith('--')) continue
+  const eq = raw.indexOf('=')
+  if (eq > 0) {
+    args.set(raw.slice(2, eq), raw.slice(eq + 1))
+    continue
+  }
+  const key = raw.slice(2)
+  const next = process.argv[i + 1]
+  if (next === undefined || next.startsWith('--')) {
+    args.set(key, true)
+    continue
+  }
+  args.set(key, next)
+  i += 1
 }
+
+/** 开关取值：裸开关（true）与 1/true/yes/on 为真；0/false/no/off 或空串为假 */
+function parseFlag(value) {
+  if (value === true) return true
+  if (value === undefined || value === null) return false
+  const text = String(value).trim().toLowerCase()
+  if (text === '' || text === '0' || text === 'false' || text === 'no' || text === 'off') return false
+  return true
+}
+
 const PORT = Number(args.get('port') || process.env.MOCK_PORT || 8974)
 const PAGE_SIZE = Number(args.get('page-size') || 30)
+/** 默认响应形态：`--legacy` 或环境变量 MOCK_LEGACY=1 时只返回旧字段 */
+const LEGACY_DEFAULT = args.has('legacy') ? parseFlag(args.get('legacy')) : parseFlag(process.env.MOCK_LEGACY)
+
+/** 单次请求是否走旧形状：?legacy=1 强制旧、?legacy=0 强制新，缺省跟启动参数 */
+function isLegacyRequest(searchParams) {
+  if (searchParams.has('legacy')) return parseFlag(searchParams.get('legacy') === '' ? '1' : searchParams.get('legacy'))
+  return LEGACY_DEFAULT
+}
 
 const fixture = JSON.parse(fs.readFileSync(FIXTURE, 'utf8'))
+const fixtureV2 = JSON.parse(fs.readFileSync(FIXTURE_V2, 'utf8'))
 const bilibiliFixture = JSON.parse(fs.readFileSync(BILIBILI_FIXTURE, 'utf8'))
 
 /** Bilibili：与 X / 微博一致的 10 个分区，每个分区 热门 / 最新 / 搜索 三个来源 */
@@ -164,6 +215,38 @@ const META = {
   limits: { max_count: 500, default_count: null }
 }
 
+/**
+ * 分区枚举（G-01，B 档兼容加字段）。只有米游社透出分区：id 取自
+ * backend/cosgallery/providers/miyoushe.py 的 _GAME_ARGS forum_id，原神 49 号分区在上游
+ * （_probe/miyoushe.json）里的名称是 COS；其余数据源没有分区概念，games[].channels 给空数组，
+ * 前端按「未提供」降级（不渲染分区行）。
+ */
+const MIYOUSHE_GAME_CHANNELS = {
+  原神: [{ id: 49, label: 'COS' }],
+  崩坏3: [{ id: 4, label: 'COS' }],
+  星穹铁道: [{ id: 62, label: 'COS' }],
+  大别野: [{ id: 47, label: 'COS' }],
+  绝区零: [{ id: 65, label: 'COS' }]
+}
+/** 根级 channels：跨源并集，当前只有米游社的 COS 分区（原神 49） */
+const ROOT_CHANNELS = [{ id: 49, label: 'COS' }]
+
+/** 默认（新字段）形态的 /api/meta：根级与每个游戏的 games[].channels 都带上分区枚举 */
+function buildMetaV2() {
+  return {
+    ...META,
+    channels: ROOT_CHANNELS.map((item) => ({ ...item })),
+    providers: META.providers.map((provider) => ({
+      ...provider,
+      games: provider.games.map((game) => ({
+        ...game,
+        channels: (provider.id === 'miyoushe' ? MIYOUSHE_GAME_CHANNELS[game.id] ?? [] : []).map((item) => ({ ...item }))
+      }))
+    }))
+  }
+}
+const META_V2 = buildMetaV2()
+
 const IMAGE_HOSTS = [
   'upload-bbs.miyoushe.com',
   'upload-bbs.mihoyo.com',
@@ -232,15 +315,74 @@ function findGame(providerId, gameId) {
   return provider.games.find((game) => game.id === gameId || game.aliases.includes(gameId)) ?? provider.games[0]
 }
 
-/** 各 provider 的 fixture：Bilibili 用真实的 hdslb 直链，其余复用米游社快照 */
-function fixtureFor(providerId) {
-  return providerId === 'bilibili' ? bilibiliFixture : fixture
+/** Bilibili 的新字段补齐表（真实 B 站源没有分区字段，故不补 forum；版权按可规范转载 mock） */
+const BILIBILI_AUTHOR_EXTRAS = {
+  'bili-mock-a': { uid: '20811001', avatar: 'https://i0.hdslb.com/bfs/static/jinkela/long/images/512.png', introduce: 'Bilibili mock 作者 A', certification: null, level: 12, likes: 128, bookmarks: 24, comments: 6, views: 3200 },
+  'bili-mock-b': { uid: '20811002', avatar: 'https://i1.hdslb.com/bfs/static/jinkela/long/images/512.png', introduce: 'Bilibili mock 作者 B', certification: 'UP 主', level: 15, likes: 264, bookmarks: 41, comments: 12, views: 5100 },
+  'bili-mock-c': { uid: '20811003', avatar: 'https://i2.hdslb.com/bfs/static/jinkela/long/images/512.png', introduce: 'Bilibili mock 作者 C', certification: null, level: 9, likes: 96, bookmarks: 17, comments: 4, views: 2080 }
+}
+
+/**
+ * 在内存里给 bilibili.json 补上新字段（fixture 文件本身保持旧形状不动，
+ * 这样「旧形状」回归能力与 hdslb 缩略图/原图两条路径都还在）
+ */
+function withNewFieldsForBilibili(source) {
+  const extraFor = (author) => BILIBILI_AUTHOR_EXTRAS[author] ?? BILIBILI_AUTHOR_EXTRAS['bili-mock-a']
+  const authorInfoFor = (author) => {
+    const extra = extraFor(author)
+    return {
+      uid: extra.uid,
+      nickname: author,
+      avatar: extra.avatar,
+      introduce: extra.introduce,
+      certification: extra.certification,
+      level: extra.level
+    }
+  }
+  const copyright = () => ({ is_original: 1, republish_authorization: 2 })
+  const posts = source.posts.map((post) => {
+    const extra = extraFor(post.author)
+    return {
+      ...post,
+      author_info: authorInfoFor(post.author),
+      copyright: copyright(),
+      is_ai: false,
+      stats: { likes: extra.likes, bookmarks: extra.bookmarks, comments: extra.comments, views: extra.views }
+    }
+  })
+  const authorById = new Map(source.posts.map((post) => [post.post_id, post.author]))
+  const images = source.images.map((image) => ({
+    ...image,
+    author_info: authorInfoFor(authorById.get(image.post_id) ?? image.author),
+    copyright: copyright(),
+    is_ai: false
+  }))
+  return { ...source, posts, images }
+}
+const bilibiliFixtureV2 = withNewFieldsForBilibili(bilibiliFixture)
+
+/**
+ * 各 provider 的 fixture：Bilibili 用真实的 hdslb 直链，其余复用米游社快照；
+ * 旧形状（legacy）用 feed.json / bilibili.json，新字段形态用 feed-v2.json / 内存补齐的 bilibili
+ */
+function fixtureFor(providerId, legacy) {
+  if (providerId === 'bilibili') return legacy ? bilibiliFixture : bilibiliFixtureV2
+  return legacy ? fixture : fixtureV2
+}
+
+/** 只挑出记录上确实存在的可选新字段：缺失就整个键不出现，模拟灰度期旧缓存 */
+function pickOptional(record, keys) {
+  const out = {}
+  for (const key of keys) {
+    if (Object.prototype.hasOwnProperty.call(record, key)) out[key] = record[key]
+  }
+  return out
 }
 
 /** 把 fixture 重贴到请求的 provider / game / source 上 */
-function buildFeed(providerId, game, sourceId) {
+function buildFeed(providerId, game, sourceId, legacy) {
   const providerName = META.providers.find((item) => item.id === providerId)?.name ?? providerId
-  const sourceFixture = fixtureFor(providerId)
+  const sourceFixture = fixtureFor(providerId, legacy)
   const posts = sourceFixture.posts.map((post) => ({
     ...post,
     provider: providerId,
@@ -347,7 +489,8 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (pathname === '/api/meta') {
-    return send(res, 200, META)
+    // 旧形状不带 channels；默认形态下根级与 games[].channels 都带分区枚举
+    return send(res, 200, isLegacyRequest(searchParams) ? META : META_V2)
   }
 
   if (pathname === '/api/docs.md') {
@@ -382,7 +525,7 @@ const server = http.createServer(async (req, res) => {
     const cursor = searchParams.get('cursor')
     const pageSize = count && count > 0 ? count : PAGE_SIZE
     const offset = cursor ? (Number(cursor) - 1) * pageSize : 0
-    const base = buildFeed(providerId, game, sourceId)
+    const base = buildFeed(providerId, game, sourceId, isLegacyRequest(searchParams))
     const total = count && count > 0 ? count : Math.max(PAGE_SIZE * 4, base.images.length)
     // fixture 只有约 30 张图；需要更多分页数据时循环扩展并用 image?u= 代理路径区分 URL（避免同名下载冲突与前端按 URL 去重误删）
     const pool = []
@@ -415,11 +558,23 @@ const server = http.createServer(async (req, res) => {
   if (pathname.startsWith('/api/posts/')) {
     const postId = decodeURIComponent(pathname.replace('/api/posts/', ''))
     const providerId = searchParams.get('provider') || 'miyoushe'
+    const legacy = isLegacyRequest(searchParams)
     const post =
-      fixtureFor(providerId).posts.find((item) => String(item.post_id) === postId) ??
+      fixtureFor(providerId, legacy).posts.find((item) => String(item.post_id) === postId) ??
       fixture.posts.find((item) => String(item.post_id) === postId) ??
       bilibiliFixture.posts.find((item) => String(item.post_id) === postId)
     if (!post) return fail(res, 404, '帖子不存在', 'not_found')
+    // 旧形状：stats 保持 v1 的 0 值三件套、不带任何新字段；新字段形态：透出详情层统计与 B 档字段
+    const stats = legacy
+      ? { likes: 0, comments: 0, views: 0 }
+      : {
+          likes: post.stats?.likes ?? 0,
+          comments: post.stats?.comments ?? 0,
+          views: post.stats?.views ?? 0,
+          ...(post.stats && Object.prototype.hasOwnProperty.call(post.stats, 'bookmarks')
+            ? { bookmarks: post.stats.bookmarks }
+            : {})
+        }
     return send(res, 200, {
       post_id: post.post_id,
       provider: providerId,
@@ -429,9 +584,10 @@ const server = http.createServer(async (req, res) => {
       created_at: post.created_at,
       content: post.images.map((image) => ({ type: 'image', ...image })),
       images: post.images,
-      stats: { likes: 0, comments: 0, views: 0 },
+      stats,
       cached: false,
-      cache: 'MISS'
+      cache: 'MISS',
+      ...(legacy ? {} : pickOptional(post, ['author_info', 'copyright', 'is_ai', 'forum']))
     })
   }
 
@@ -442,5 +598,8 @@ const server = http.createServer(async (req, res) => {
 })
 
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`[mock-api] http://127.0.0.1:${PORT} · fixture=${path.basename(FIXTURE)} · page-size=${PAGE_SIZE}`)
+  const mode = LEGACY_DEFAULT ? 'legacy（只返回旧字段）' : 'v2（带新字段）'
+  const fixtureName = LEGACY_DEFAULT ? path.basename(FIXTURE) : path.basename(FIXTURE_V2)
+  console.log(`[mock-api] http://127.0.0.1:${PORT} · mode=${mode} · fixture=${fixtureName} · page-size=${PAGE_SIZE}`)
+  console.log('[mock-api] 单次请求可用 ?legacy=1（旧形状）/ ?legacy=0（新字段）临时覆盖默认形态')
 })

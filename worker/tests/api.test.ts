@@ -285,8 +285,17 @@ describe("/api/meta", () => {
       app: string;
       version: string;
       api_version: string;
-      providers: { id: string; name: string; games: { id: string; sources: { id: string; label: string }[] }[] }[];
+      providers: {
+        id: string;
+        name: string;
+        games: {
+          id: string;
+          sources: { id: string; label: string }[];
+          channels?: { id: string | number; label: string; name: string }[];
+        }[];
+      }[];
       limits: { max_count: number; default_count: number | null };
+      channels: { id: string | number; label: string; name: string; provider: string; game: string }[];
     };
     expect(meta.app).toBe("Cos 画廊");
     expect(meta.limits).toEqual({ max_count: 500, default_count: null });
@@ -303,6 +312,22 @@ describe("/api/meta", () => {
 
     const miyoushe = meta.providers[0]!;
     expect(miyoushe.games.map((game) => game.id)).toEqual(["原神", "崩坏3", "星穹铁道", "大别野", "绝区零"]);
+    // v1.7 兼容加字段：根级 channels 与 games[].channels（静态表，仅米游社透出）
+    expect(meta.channels).toContainEqual({
+      id: 49,
+      label: "COS",
+      name: "COS",
+      provider: "miyoushe",
+      game: "原神"
+    });
+    expect(meta.channels).toHaveLength(5);
+    expect(miyoushe.games[0]!.channels).toEqual([{ id: 49, label: "COS", name: "COS" }]);
+    expect(miyoushe.games[1]!.channels).toEqual([{ id: 4, label: "同人图", name: "同人图" }]);
+    for (const provider of meta.providers.slice(1)) {
+      for (const game of provider.games) {
+        expect(game.channels).toBeUndefined();
+      }
+    }
     // 原神不支持精品（与后端 GOOD_UNSUPPORTED_GAMES 一致）
     expect(miyoushe.games[0]!.sources.map((source) => source.id)).toEqual([
       "hot",

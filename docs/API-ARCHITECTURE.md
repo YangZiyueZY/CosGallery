@@ -246,7 +246,7 @@ graph LR
 
 | 能力 | Cloudflare Worker（`worker/src/providers/base.ts`） | FastAPI（`backend/cosgallery/providers/base.py`） | 职责 |
 |---|---|---|---|
-| 元数据目录 | `readonly games: GameDescriptor[]`（`id`、`name`、`aliases`、`sources[]`） | `list_meta() -> ProviderMeta` | 驱动 `/api/meta`，声明该源支持的游戏与每个游戏实际支持的 `sources`（前端唯一筛选依据） |
+| 元数据目录 | `readonly games: GameDescriptor[]`（`id`、`name`、`aliases`、`sources[]`、可选 `channels[]`） | `list_meta() -> ProviderMeta` | 驱动 `/api/meta`，声明该源支持的游戏与每个游戏实际支持的 `sources`（前端唯一筛选依据）；v1.7 起可附带静态 `channels` 分区枚举 |
 | 列表获取 | `fetchFeed(context, query: FeedQuery): Promise<FeedPage>` | `feed(game, source, *, keyword="", cursor=None, keywords=None) -> FeedPage` | 拉取一页帖子，归一化为 `PostSummary[]`（含 `tags`、`text`、`post_type`、`video` 元信息）与 `next_cursor` / `has_more` |
 | 单帖详情 | `fetchPost(context, postId): Promise<PostDetail \| null>` | `post_detail(post_id) -> dict \| None` | 返回正文块 `content[]`、扁平 `images[]`、`stats`、`tags`、可播放 `video.url`（`duration` 秒）与 `fetched_at`；确认不存在返回 `null`（上层映射 404） |
 | 图片域名白名单 | `readonly imageHosts: string[]`（X 为 `[]`） | 配置/安全模块白名单（`security.validate_image_url`） | 限制 `/api/image` 与 `/api/download` 可访问的主机范围 |
@@ -280,6 +280,28 @@ graph LR
 | **Bilibili `bilibili`** | **匿名游客 Cookie + B 站专栏搜索**（生产 Worker 经 EdgeOne relay：`BILI_RELAY_URL` + `BILI_RELAY_SECRET`，HMAC 签名转发 `api.bilibili.com`/`www.bilibili.com`；未配置/relay infra 失败回退直连；412 不回退直连）：<br/>1. `GET https://api.bilibili.com/x/frontend/finger/spi` 取 `b_3/b_4` → Cookie `buvid3/buvid4`（缓存 6h，Worker StringCache / FastAPI 内存 + 锁）；<br/>2. 搜索 `GET https://api.bilibili.com/x/web-interface/search/type?search_type=article&keyword=&page=&order=`（`hot=click`、`latest/search=pubdate`，每页 20 条、最多 50 页） | • 查询池/过滤与 X 一致（10 分区、hasCos + 游戏别名、标签取 `#话题#`）；<br/>• 详情 `GET https://www.bilibili.com/read/cv<id>/?from=search`（跳转 `/opus/<id>`，解析 `window.__INITIAL_STATE__.detail`，解析失败用 opus/detail API 兜底，再失败用搜索封面 + desc）；正文图片取 `MODULE_TYPE_CONTENT` 的 `pic.pics`；<br/>• 游标：`hot/latest` 为 `{queryIndex}|{page}|{offset}`、`search` 为 `{page}|{offset}`；每次 feed 最多 3 个搜索页，凑够 8 条即停（剩余同页用 offset 续读） | 图片 `i0~i3.hdslb.com` 有 `ACAO: *` 与 `Cache-Control: max-age=31536000`，无需 Referer，默认直连/302；网格缩略图用 `@640w.webp`（1080×1920/348KB → 640×1138/45KB），灯箱/下载原图；`/api/image?stream=1` 用于收藏缩略图与下载兜底 |
 | **HoYoLAB `hoyolab`** | 公共社区接口（当前无需 DS 签名），宿主 **`https://bbs-api-os.hoyolab.com`**。真实路径：<br/>• 话题：`/community/painter/wapi/topic/post/new`（旧 `/topic/post/list` 实测恒空，不用）<br/>• 搜索：`/community/search/wapi/search/post`（`page_num` 1 起，`order_type=2`）<br/>• 详情：`/community/post/wapi/getPostFull`<br/>**地区封锁与代理**：该 API 域名在中国大陆被封锁，无法直连，自托管/本地需配置 `COS_HOYOLAB_PROXY`（Worker 部署在境外边缘网络可直接访问）。图片 CDN `upload-os-bbs.hoyolab.com` 国内可直连但无 CORS | • `topic`：服务端聚合预设 Cos 话题 ID（原神 `[358, 942]`，星穹铁道 `[418333]`），游标为 `话题序号:内部游标`；绝区零无 `topic`<br/>• `cos`：固定关键词 `cosplay` 搜索（无需 `keyword`）<br/>• `search`：使用 `keyword` 搜索<br/>• 跳过无图的 YouTube embed 视频帖 | 图片 `upload-os-bbs.hoyolab.com` 可直连显示但无 `ACAO`，下载走 `/api/download` |
 | **X `x`** | 统一经自建 **X-Proxy** 只读代理（`COS_X_PROXY_BASE` / Worker `X_PROXY_BASE`），Worker/后端**不直连 `x.com`、不保存 X Cookie**（搜索所需的 Cookie 托管在 X-Proxy 侧） | • `hot` = X-Proxy 上游 `Top` 搜索，`latest` = `Latest` 搜索，`search` 走 X-Proxy `/api/search`（`f=latest`）。<br/>• 按 10 个分区的查询词池（`X_QUERY_POOLS`）轮询补 `cosplay` 与游戏词，游标 `"{queryPoolIndex}|{上游cursor}"`（最长 2048 字符） | 不直连 `pbs.twimg.com`；`images[].url` 与视频 `url` 指向 X-Proxy 的 `/media/*`（带 `ACAO:*`、支持 Range）。前端对 `x` 强制媒体直连，不走 `/api/image` 白名单 |
+
+### 5.4 v1.7 兼容加字段（B 档）的落点与双端一致性
+
+全部为**响应可选字段**：不新增 path、不改查询参数 / 游标、不改缓存键与 TTL、不改既有字段语义。
+
+| 字段 | 后端（FastAPI）落点 | Worker 落点 | 数据来源 |
+|---|---|---|---|
+| `author_info` | `providers/base.py` 的 `make_author_info` + `providers/miyoushe.py` 的 `_author_info` | `providers/base.ts` 的 `toAuthorInfo` + `providers/miyoushe.ts` 的 `authorInfoOf` | 米游社 `user.{uid,nickname,avatar_url,introduce,certification.label,level_exp.level}` |
+| `copyright` | `make_copyright` + miyoushe `_compat_fields` | `toCopyright` + miyoushe `compatExtras` | 米游社 `post.{is_original,republish_authorization}`（`is_original` 归一化为布尔；授权值保留整数，1 = 禁止转载） |
+| `is_ai` | `ai_flag` + miyoushe `_compat_fields` | `aiFlagOf` + miyoushe `compatExtras` | 米游社 `post.ai_content_type`（缺失/空串 = 未知；`AI_CONTENT_TYPE_NONE` = false；其它非空值 = true） |
+| `stats`（feed） / `stats.bookmarks`（详情） | `make_feed_stats` / `make_detail` 的 stats | `toFeedStats` / miyoushe `normalizeDetail` | 米游社 `stat.{like_num,bookmark_num,reply_num,view_num}` |
+| `forum` | `make_forum` + miyoushe `_forum` | `toForum` + miyoushe `forumOf` | 米游社 `forum.{id,name}`（缺对象时回退 `post.f_forum_id`） |
+| `/api/meta` 的 `channels`（根级 + `games[]`） | `GameSpec.channels`（`ChannelSpec`）+ `AppContext.meta_payload` 聚合根级 | `GameDescriptor.channels` + `buildMetaPayload` 聚合根级 | 静态表（米游社每个游戏 1 个 forum；不发上游请求） |
+
+**双端一致规则**：
+
+1. **缺失不写键**：拿不到字段时返回对象里**不出现**该键（不是 `null`、不是 0、不是 `false`）——调用方按「缺失 = 未知」处理；旧客户端与旧缓存条目天然兼容。
+2. **不重复昵称**：`author_info` 只在拿到昵称之外的档案字段（uid / avatar / introduce / certification / level 任一）时才输出（昵称始终在既有的 `author` 字符串里）。
+3. **扁平 `images[]` 不变**：新增字段只挂在 `posts[]` 与详情上；`flatten_images` / `flattenImages` 维持 13 键（前端按 `post_id` 关联 `posts[]`），避免每张图重复档案对象撑大响应。
+4. **缓存**：feed/post 缓存键不变（旧条目在 TTL / SWR 宽限内没有新字段）；meta 缓存键含目录指纹，`channels` 进入 `providers` 后自动换键。需要立刻拿到新字段只能带 `refresh=1`。
+5. **覆盖范围**：目前仅米游社透出；其余 7 源上游无对应字段，保持不返回这些键。后续逐源接入属于兼容加字段，不改契约。
+6. **契约与文档**：`docs/API-CONTRACT.md` §4.2/§4.3/§4.4/§4.8、`docs/API.md` 对应章节与本文件同步更新；`paths` 仍为 9 个（`test_contract_parity.py` 断言继续成立）。Worker 手写 OpenAPI（`routes/docs.ts`）的 `POST_SCHEMA` / `POST_DETAIL_SCHEMA` / `META_SCHEMA` 已补对应可选属性。
 
 ---
 
@@ -375,4 +397,3 @@ graph LR
 | `BILI_RELAY_URL` / `BILI_RELAY_SECRET` | 无（后端本地直连/走代理） | `https://bilibili-proxy.sumuxi.cfd` + 密钥 | B 站 EdgeOne 中转（HMAC 签名，仅 `api.bilibili.com`/`www.bilibili.com`）；未配置或 relay 不可用时回退直连 |
 
 更完整的部署命令、nginx 反代与 Cloudflare 面板配置参见 [DEPLOY.md](./DEPLOY.md) 与 [cloudflare-worker.md](./cloudflare-worker.md)。
-

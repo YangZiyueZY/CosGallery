@@ -1,0 +1,20 @@
+{
+  "name": "COS 档案 · Cos 写真展廊",
+  "short_name": "COS 档案",
+  "description": "多源 Cos 写真画廊，聚合米游社 / 森空岛 / 库街区 / QQ 频道 / 微博 / Bilibili / HoYoLAB，支持浏览、收藏、原图下载与视频播放",
+  "lang": "zh-CN",
+  "dir": "ltr",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "theme_color": "#000000",
+  "background_color": "#0f0f0f",
+  "categories": ["photo", "entertainment"],
+  "icons": [
+    { "src": "./icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "./icon-maskable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "./icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

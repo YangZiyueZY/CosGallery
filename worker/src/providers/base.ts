@@ -44,12 +44,60 @@ export interface SourceDescriptor {
   label: string;
 }
 
+/** 分区 / 频道枚举项（G-01，B 档兼容加字段）：/api/meta 的 channels 数组元素。 */
+export interface ChannelDescriptor {
+  /** 分区 / 频道 id（米游社为 forum id；数字型原样保留）。 */
+  id: string | number;
+  /** 展示名（与 name 同值；前端取 label ?? name ?? id）。 */
+  label: string;
+  /** 展示名。 */
+  name: string;
+}
+
+/** 根级 channels 额外带 provider / game 归属（games[].channels 里没有这两个字段）。 */
+export interface RootChannelDescriptor extends ChannelDescriptor {
+  provider: string;
+  game: string;
+}
+
+/** 作者档案摘要（author_info；缺失 = 未知，不要当成空字符串）。 */
+export interface AuthorInfo {
+  uid?: string | number | null;
+  nickname?: string | null;
+  avatar?: string | null;
+  introduce?: string | null;
+  certification?: string | null;
+  level?: number | null;
+}
+
+/** 版权 / 转载授权标记（copyright）；republish_authorization=1 表示禁止转载。 */
+export interface PostCopyright {
+  is_original?: boolean | null;
+  republish_authorization?: number | null;
+}
+
+/** feed 帖子的互动统计（stats）：只给拿到的项，缺项不当 0。 */
+export interface FeedStats {
+  likes?: number | null;
+  bookmarks?: number | null;
+  comments?: number | null;
+  views?: number | null;
+}
+
+/** 帖子所属分区（forum）。 */
+export interface PostForum {
+  id?: string | number | null;
+  name?: string | null;
+}
+
 export interface GameDescriptor {
   /** 规范名，同时作为对外 id。 */
   id: string;
   name: string;
   aliases: string[];
   sources: SourceDescriptor[];
+  /** 该游戏下的分区 / 频道枚举（B 档兼容加字段，/api/meta 的 games[].channels）；无则省略。 */
+  channels?: ChannelDescriptor[];
 }
 
 export interface ImageRef {
@@ -91,6 +139,16 @@ export interface FeedPost {
   tags: string[];
   /** 正文纯文本（二步筛选用；无则空串）。 */
   text: string;
+  /** 作者档案摘要（B 档兼容加字段；拿不到档案字段时不出现）。 */
+  author_info?: AuthorInfo;
+  /** 版权 / 转载授权标记（B 档兼容加字段；缺失 = 授权未知）。 */
+  copyright?: PostCopyright;
+  /** AI 创作标记（只有 true 才判定为 AI；缺失 / null = 未知）。 */
+  is_ai?: boolean;
+  /** 互动统计（B 档兼容加字段；缺项不要当 0）。 */
+  stats?: FeedStats;
+  /** 所属分区（B 档兼容加字段；缺失时不展示分区）。 */
+  forum?: PostForum;
 }
 
 export type ContentBlock =
@@ -109,6 +167,8 @@ export interface PostStats {
   likes: number;
   comments: number;
   views: number;
+  /** 收藏数（B 档兼容加字段；拿不到收藏数时不出现）。 */
+  bookmarks?: number | null;
 }
 
 export interface PostDetail {
@@ -125,6 +185,14 @@ export interface PostDetail {
   video?: PostVideo | null;
   /** 帖子标签 / 话题 / hashtag（与 feed 的 tags 同源；无则空数组）。 */
   tags: string[];
+  /** 作者档案摘要（B 档兼容加字段；拿不到档案字段时不出现）。 */
+  author_info?: AuthorInfo;
+  /** 版权 / 转载授权标记（B 档兼容加字段；缺失 = 授权未知）。 */
+  copyright?: PostCopyright;
+  /** AI 创作标记（只有 true 才判定为 AI；缺失 / null = 未知）。 */
+  is_ai?: boolean;
+  /** 所属分区（B 档兼容加字段；缺失时不展示分区）。 */
+  forum?: PostForum;
 }
 
 export interface FeedQuery {
@@ -326,4 +394,112 @@ export function stringifyCursor(value: unknown): string | null {
     return trimmed === "" ? null : trimmed;
   }
   return null;
+}
+
+// ---------------------------------------------------------------------------
+// B 档「兼容加字段」构造小工具（G-01 / G-05 / G-06 / G-08 / G-09）
+// 约定：全部可选；拿不到字段时返回 null，调用方不写入该键（缺失 = 未知）。
+// ---------------------------------------------------------------------------
+
+function optionalText(value: unknown): string {
+  if (typeof value === "string") return value.trim();
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return "";
+}
+
+function optionalBoolean(value: unknown): boolean | null {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value !== 0 : null;
+  if (typeof value === "string") {
+    const raw = value.trim().toLowerCase();
+    if (raw === "1" || raw === "true" || raw === "yes") return true;
+    if (raw === "0" || raw === "false" || raw === "no") return false;
+  }
+  return null;
+}
+
+function optionalInt(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) && value >= 0 ? Math.trunc(value) : null;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) && parsed >= 0 ? Math.trunc(parsed) : null;
+  }
+  return null;
+}
+
+/** 米游社 ai_content_type → is_ai：缺失/空串 = 未知（null）；NONE = false；其它非空值 = true。 */
+export function aiFlagOf(value: unknown): boolean | null {
+  if (typeof value !== "string") return null;
+  const raw = value.trim();
+  if (!raw) return null;
+  return raw.toUpperCase() !== "AI_CONTENT_TYPE_NONE";
+}
+
+/**
+ * 构造作者档案摘要：只有拿到「昵称之外」的档案字段（uid / avatar / introduce /
+ * certification / level 任一）才返回对象；单有昵称时返回 null（昵称始终在 author 里）。
+ */
+export function toAuthorInfo(fields: {
+  uid?: unknown;
+  nickname?: unknown;
+  avatar?: unknown;
+  introduce?: unknown;
+  certification?: unknown;
+  level?: unknown;
+}): AuthorInfo | null {
+  const info: AuthorInfo = {};
+  const uid = optionalText(fields.uid);
+  if (uid) info.uid = uid;
+  const avatar = optionalText(fields.avatar);
+  if (avatar) info.avatar = avatar;
+  const introduce = optionalText(fields.introduce);
+  if (introduce) info.introduce = introduce;
+  const certification = optionalText(fields.certification);
+  if (certification) info.certification = certification;
+  const level = optionalInt(fields.level);
+  if (level !== null) info.level = level;
+  if (Object.keys(info).length === 0) return null;
+  const nickname = optionalText(fields.nickname);
+  if (nickname) info.nickname = nickname;
+  return info;
+}
+
+/** 构造版权 / 转载授权标记：is_original 归一化为布尔，republish_authorization 保留整数。 */
+export function toCopyright(fields: {
+  is_original?: unknown;
+  republish_authorization?: unknown;
+}): PostCopyright | null {
+  const data: PostCopyright = {};
+  const original = optionalBoolean(fields.is_original);
+  if (original !== null) data.is_original = original;
+  const authorization = optionalInt(fields.republish_authorization);
+  if (authorization !== null) data.republish_authorization = authorization;
+  return Object.keys(data).length > 0 ? data : null;
+}
+
+/** 构造分区对象：{id, name}，缺哪项就不给哪项。 */
+export function toForum(fields: { id?: unknown; name?: unknown }): PostForum | null {
+  const data: PostForum = {};
+  const rawId = optionalText(fields.id);
+  if (rawId) {
+    data.id = /^[0-9]+$/.test(rawId) && Number.isSafeInteger(Number(rawId)) ? Number(rawId) : rawId;
+  }
+  const name = optionalText(fields.name);
+  if (name) data.name = name;
+  return Object.keys(data).length > 0 ? data : null;
+}
+
+/** 构造 feed 帖子的互动统计：只给拿到的项，缺项不补 0。 */
+export function toFeedStats(fields: {
+  likes?: unknown;
+  bookmarks?: unknown;
+  comments?: unknown;
+  views?: unknown;
+}): FeedStats | null {
+  const data: FeedStats = {};
+  for (const key of ["likes", "bookmarks", "comments", "views"] as const) {
+    const value = optionalInt(fields[key]);
+    if (value !== null) data[key] = value;
+  }
+  return Object.keys(data).length > 0 ? data : null;
 }

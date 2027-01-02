@@ -1,5 +1,77 @@
 # 更新记录
 
+## 未发布 — 2027-01-02 · 前端重构：方案 B 黄黑工业风 + 流畅度专项
+
+> 已拍板：D1 方案 B（黄黑工业风，暗色默认）· D2 保留 `.scroll-area` 单滚动容器（不改回 window 滚动）· D4 不移植三连门控（改按转载授权做保存门禁）。
+> API 契约仍为 9 个 path、参数与游标不变，本轮只做 **v1.7 兼容加字段**。
+
+### 新增
+
+- **视觉方案 B（黄黑工业风）**：暗色为默认视觉（`#000` 底 + 酸黄 `#d8fa00` 唯一强调色、硬描边实体面板、5px 网点纹理、黄黑警条、非对称圆角 `6px 20px`、斜切标签）；`styles/tokens.css` 成为颜色 / 形状 / 字体 / 间距 / 动效 / 层级的**单一真源**，`style.css` / `app.css` / `gallery-theme.css` 与组件只允许 `var()` 引用；亮色（白日写真）保留为 `[data-theme="light"]` 分支；`index.html` 首帧防闪烁脚本在无本地设置时默认暗色。
+- **品牌图标全家桶 + PWA manifest**：母版 `public/icon-64.svg` 派生 `icon-16/32/48/192/512.png`、`icon-maskable-192/512.png`、`apple-touch-icon-180.png`、`og-cover-1200x630.png`；新增 `public/manifest.webmanifest`（`start_url` / `scope` / `id` 均为 `./`、`display: standalone`、name「COS 档案 · Cos 写真展廊」）；`index.html` 四条 icon link + manifest + 双 `media` theme-color + OG/Twitter 元信息，标题改「COS 档案 · Cos 写真展廊」；删除旧 `public/favicon.svg`；`public/sw.js` 的 `CACHE_NAME` 升到 `cosgallery-images-v2`，`activate` 阶段清理旧缓存（仍只按图片请求实时入缓存、最多 600 条，无预缓存清单）。
+- **窗口化瀑布流**：`lib/masonry.ts`（高度估算 + 贪心最短列分片 + 阈值判定）、`lib/reveal.ts`（IntersectionObserver 分组挂载，root = `.scroll-area`、`rootMargin` 上下 1000px）、`lib/scrollAnchor.ts`（锚点快照 + instant 复位）、`composables/useMasonry.ts`；**窗口化触发阈值为「总组数 > 24 或 挂载带内组数 > 24」**（组数阈值；原「单屏估算 PostCard > 24」在 1440×900 / 3 列下一屏只有约 12 张、数学上永远达不到，已弃用），未挂载组用估算高度占位；列分片恒开。
+- **morph 一镜到底**：`lib/morph.ts` + `components/MorphLayer.vue`（Teleport to body、`--z-morph: 130`）；Web Animations API 两层 transform（外层 `translate3d + scale`，内层 `<img>` 再乘比例系数保证 `object-fit: cover` 不变形）；正向 320ms / 回飞 210ms、`fill: both`；连点复用飞行中的 ghost（剩余时长 `0.55 + 0.45 * progress`）；`prefers-reduced-motion` 整段短路；源卡距视口 < 140px 直接 instant。
+- **详情浮层拆分**：原 888 行 `LightboxPane.vue` 拆出 `components/detail/`：`PhotoStage` / `VideoStage` / `ThumbStrip` / `MediaToolbar` / `InfoPanel` / `ZoomLayer` + `types.ts`；`LightboxPane` 只保留状态机与双栏脊柱（桌面双栏，≤960px 右栏变底部抽屉）；保留 `#lightbox` `#lbImg` `#lbTitle` `#lbCounter` `#lbOpen` 等回归断言 id。
+- **头部与上下文组件**：`components/header/ChannelTabs.vue`（横向滚动 tabs + 滑动指示块 + roving tabindex）、`SortSegmented.vue`（只放热门 / 最新，选项来自 `/api/meta`）、`MediaSegmented.vue`（全部 / 图文 / 视频）；`components/gallery/ContextBar.vue`（搜索 / 作者 / 收藏三种上下文横幅）；`components/LevelBar.vue`（等级 / 称号 / XP 进度条，`transform: scaleX()`）。
+- **设置 v2**：设置页分组改用原生 `<details>/<summary>` 折叠；`stores/settings.ts` 增加 `version: 2` 与 `migrateSettings()`（v1 五字段原样保留，缺 `version` 视为 v1），新增 `hideAi` / `blockedAuthors` / `autoplay` / `mediaFilter` / `sortSourceId`（localStorage 键 `cosgallery:settings` 不变）。
+- **内容治理过滤**：`lib/governance.ts` 纯函数 —— `hideAi` 只认 `is_ai === true`；屏蔽作者同时比对 `author`、`author_info.nickname`、`author_info.uid`（去空白 + 小写精确比对，设置页上限 200 条）；转载授权三态 `republish_authorization === 1` → `restricted`（仅浏览、禁用保存原图），字段缺失 → `unknown`（默认允许保存）；治理过滤只在内存做，不推进 / 回退游标，整页被隐藏时仍可继续翻页。
+- **等级 XP**：`stores/profile.ts` + `LevelBar.vue`；用**独立键 `cosgallery:xp:v1`** 持久化（不写进 `cosgallery:settings`）；`level = 1 + floor(xp / 40)`、上限 60 级、6 档称号、每日 XP 上限 120、浏览去重上限 800。
+- **收藏导出状态**：`stores/favorites.ts` 每条记录加 `dirty` / `exportedAt`，并把 `dirty` / `lastExportedAt` / `lastExportedCount` 存进独立键 `cosgallery:favorites-meta:v1`；收藏页显示「零账号 · 仅存储在本机 · 上次导出 … · N 条待导出」。
+- **API 客户端内存缓存**：`api/client.ts` 增加 TTL 90s、LRU 120 条、同键 in-flight 去重、12s 超时；只缓存成功响应，`/api/health` 不进缓存，`refresh=1` 跳过读缓存，所有调用方都取消时才真正 abort。
+- **特性开关**：`lib/flags.ts`（`localStorage['cosgallery:flags']` < URL `?flags=`，默认全开），开关表：`windowedMasonry`（已接入 `GalleryView`，关掉回退旧行优先 Grid）/ `morph` / `perfOverlay` / `detailDrawer`（后三项为预留开关，当前默认开、逻辑恒走新路径）。
+- **性能验收脚本**：新增 `frontend/tests/perf_check.mjs`（CDP + 页内 rAF / longtask / layout-shift / LCP 采样），断言 B1 帧率、B2 长任务、B4 CLS、B5 LCP、B6 DOM 节点 / 单屏 PostCard、B7 图片字节、B12 ghost / 动画 / 清理探针残留、B13 reduced-motion；B12 的 `getAnimations()` 残留按「轮询等待归零、最多等 2000ms（`--anim-settle` 可调），超时仍未归零才判 FAIL」判定（灯箱关闭过渡 `.lightbox` opacity 180ms + visibility delay / `.lb__shell` transform 260ms 在低帧率机器上要 1.2–2.0s 才归零，原来的固定 350ms 静置会误判成残留）；支持 `--budget strict|loose`、`--report-only`、`--skip-mobile`，结果写 `tests/perf-out/perf-*.json`。`tests/ui_check.mjs` 同步升级到 v4：基础断言组 = 51 + ΔN_base 5 = **56 条**（新增 5 条为品牌资产、排序-来源分段结构、治理过滤语义、窗口化瀑布流结构自洽、列内 DOM 顺序不变量；旧断言里被新布局打破的 3 条是改写而非增删），`report.json` 带 `totals`（base / expectedBase / deltaBaseChecks / perf / matchesBaseline）与 `baselineVersion: ui_check-v4`，基础组条数不符基线时直接退出码 1；新增 `--perf` 开关（默认关）：打开后以子进程调用 `perf_check.mjs`，把结果按 P1–P8 归组（P1←B1 帧率、P2←B2 长任务、P3←B4 CLS、P4←B5 LCP、P5←B6 DOM / 单屏卡片、P6←B7 缩略策略与字节、P7←B12 连开连关残留、P8←B13 reduced-motion），每组一条断言计入 `total`（带 `--perf` 共 64 条）；未带 `--perf` 时 P1–P8 记 `skipped`、不计入 `total`。
+- **mock-api 两态**：`frontend/tests/mock-api.mjs` 默认返回带新字段的形态（`author_info` / `copyright` / `is_ai` / `stats.bookmarks` / `forum` / `meta.channels`，fixture `feed-v2.json`）；`--legacy`（或 `MOCK_LEGACY=1`、单次请求 `?legacy=1`）返回契约 v1 旧形状，用于验证「字段缺失」降级路径。
+- **后端与 Worker 透出新可选字段（v1.7 兼容加字段）**：`/api/feed` 的 `posts[]` 与 `/api/posts/{id}` 可带 `author_info` / `copyright` / `is_ai` / `forum`，feed 的 `stats` 在拿到时多一项 `bookmarks`，`/api/meta` 增加 `channels`（根级全量 + `games[].channels`）；**缺失时一律不写该键**，前端按「未知」处理；不新增 path、不改参数与游标。`docs/API.md`、`docs/API-CONTRACT.md`、`docs/API-ARCHITECTURE.md` 与 Worker 生成的 api-doc / `/api/openapi.json` schema 同步。
+
+### 变更
+
+- **卡片角标去掉 `backdrop-filter`**：列表卡片序号 / 张数 / 角标改不透明实底（`--badge-bg`），滚动区内不再挂几十个模糊层；仅保留桌面页头毛玻璃、灯箱（≥961px）与模态遮罩三处固定浮层。
+- **图片加载**：卡片以 `aspectRatio` 内联占位 + `is-loaded` 淡入，`decoding="async"` 与 `load` / `complete` 双分支判定；缩略仍按主机白名单走 `lib/thumb.ts`（网格走缩略图 / 详情与灯箱走原图）；OSS 主机（米游社 / 库街区 / HoYoLAB）的网格缩略图再加高度上限 `h_1.5w`（w_640 → h_960）与 `quality,q_60`，压住超长竖图（移动端单图最大 135,648 → 74,091 B）。
+- **设置页结构**：`SettingsView` 分组由标题卡片改为 `<details>` 折叠（浏览偏好 / 内容筛选 / 播放 / 收藏管理 / 关于 / API 参考），新增屏蔽作者 chip 列表与内容筛选分段。
+- **画廊视图**：`GalleryView` 接入窗口化瀑布流与 4 个新组件（`ChannelTabs` / `SortSegmented` / `MediaSegmented` / `ContextBar`），排序由 `settings.sortSourceId` 记忆、内容筛选由 `settings.mediaFilter` 控制（只影响展示、不重新请求）；`PostCard` / `PhotoCard` / `MastheadBar` / `DrawerNav` / `ToastHost` / `SkeletonGrid` / `StateBlock` / `FavoritesView` 同步换方案 B 视觉。
+- **列表分组记忆化**：`gallery.ts` 的分组构建带治理条件指纹（`governanceConditionKey`），条件不变时复用上次分组，条件变化整体作废；游标分页只看服务端原始列表。
+- **收藏页状态行**：`FavoritesView` 用 `statusText` + 待导出条数 / 上次导出时间替代原有单行提示。
+
+### 性能（before / after）
+
+> 改造后列为**终版实测**（同机、同脚本、同构建方式，采集方法见 `_plan/perf-baseline-after.md`；阈值与断言见 `frontend/tests/perf_check.mjs`）。
+
+| 指标 | 改造前基线 | 改造后（终版实测） |
+|---|---|---|
+| 首屏 index JS（`gzip -9`） | **64,018 B** | **80,250 B**（另拆出按需 chunk `LightboxPane` 12.49 KB gz，首屏空闲后预取） |
+| 首屏 CSS（`gzip -9`） | **15,785 B** | **22,840 B**（预算 ≤ 40 KB，达标） |
+| `.scroll-area` 内 `backdrop-filter` 元素 | **43** 个（全文档 46 个；19 帖时 112 个） | **0** 个（全文档 2 个：`.masthead` blur(14px) + 未打开的 `.lightbox` blur(10px)） |
+| 窗口化 / DOM 节点 | 无窗口化，18 帖全量挂载 **2,204** 节点 | 阈值「总组数 > 24 或 挂载带内组数 > 24」；34 帖 fixture：`data-windowed=1`、total 28 / mounted 9 / placeholder 19、**640** 节点 |
+| 加载更多 CLS（B4） | **0.211** | **0.2498**（中间态 0.4169 → 修列归属后 0.2498；其中 0.2109 是页脚被追加内容顶下去的固有位移，与 before 同源，本轮新增部分 0.206 → 0.0388；列归属搬移 8/12 → 0/12） |
+| 首屏 CLS（B4） | **0.0001** | **0.0458**（< 0.1 达标；比 before 退化，主因骨架 → 真卡替换的一次 0.0375 位移） |
+| 缩略图字节（B7） | 移动端单图最大 **135,648 B**、桌面单图 **58,983 B**、移动首屏 12 张合计 **731,778 B** | 移动端单图最大 **74,091 B**、桌面单图 **30,696 B**、移动首屏 12 张合计 **417,662 B**（OSS 策略加 `h_1.5w` + `quality,q_60`） |
+| 无限动画残留（B12 `getAnimations()`） | 连开连关 20 次后 **36** 个（全部是 `is-loading` 扫光无限循环） | **1** 个（扫光已改有限次、残留 0，剩下的是灯箱关闭过渡，1.2–2.0 s 内自动归零）；reduced-motion 下运行中动画 **0** |
+| 首开详情延迟（B8） | 1,912 ms（同脚本复测） | **615 ms**（热开 498 ms） |
+| morph（B9） | 无 morph | 正向 320 ms / 回飞 210 ms、ghost 残留 **0**、`window.__cosCleanupProbe` 计数无增长 |
+| 滚动帧率（B1，1440×900 连续 5s） | 均值 **8.6 fps**（另一轮 4.8 / 6.3；空闲对照 56–60 fps） | **待空载复测**：采集时机器 loadavg 7–20，before 与 after 在同负载下交替测得基本持平，两轮都未达 55 fps 预算（`fps ∝ 1/loadavg`，不能归因于改造） |
+| 长任务（B2，首屏后 10s） | 33 条 >50ms，其中 6 条 >200ms（最大 546ms） | **待空载复测**：同负载下 before / after 无一致方向差异，大部分长任务发生在滚动探针期间 |
+| LCP（B5，本地 mock） | **8.5 s**（另两轮 11.4 / 13.8 s） | **待空载复测**：同负载下 before / after 基本持平，均未达 1.2 s 预算（LCP 元素是公网 CDN 图片，本地 mock 口径本身不成立） |
+
+> 三处「待空载复测」是**如实未下定论**，不是达标：B1 / B2 / B5 受机器负载主导，需要在 loadavg < 2 的空载机器上重测才能判定。其余指标（构建体积、blur 计数、DOM / 窗口化、CLS 结构、图片字节、动画残留）不受负载影响，可直接对比。
+
+### 验证
+
+- 前端：`pnpm typecheck`、`pnpm test:unit`（235 项）、`pnpm build` 通过；`node tests/ui_check.mjs` 基础断言组 **56 条全通过（failed 0）**（51 + ΔN_base 5；随新布局改写的 3 条已换口径），`--perf` 追加 P1–P8 共 8 条（总 64 条）；截图与 `report.json`（含 `totals` / `baselineVersion`）输出在 `frontend/tests/screenshots/`。
+- 后端：`python3 -m pytest -q` 605 项通过（含新增 v1.7 兼容加字段用例）。
+- Worker：`pnpm test`（442 项通过）+ `pnpm typecheck` 通过；`docs/API.md` 与生成物同步。
+- 性能：采集脚本与阈值见 `frontend/tests/perf_check.mjs`（改造后数字见上「性能（before / after）」表，采集方法见 `_plan/perf-baseline-after.md`）；改造前基线原始数据在 `frontend/tests/perf-out/`。B12「动画残留」口径已按实测修正（轮询等待 `getAnimations()` 归零、最多 2000 ms，超时才算残留；`node --check tests/perf_check.mjs` 通过），B13 仍为「必须 0」、阈值不动；顺手修了 `window.__cosCleanupProbe` 的读取（现役 probe 是无参方法 `activeCount()`，老解析拿到空对象 → B12-probe 恒 skipped）。在 `/tmp` 副本构建实跑 `perf_check.mjs --budget loose --leak-cycles 6`：B12-anim 起始 5 个 → 轮询 830 ms（8 次）归零 → PASS，B12-probe 16 → 16 不增长 → PASS；B1 / B2 / B5 仍是环境噪声下未达标（与上表「待空载复测」一致）。
+
+### 已知限制
+
+- `content-visibility` 在 Safari 未支持，窗口化必须独立成立；morph 在 Safari / iOS 的合成层行为需真机手测。
+- 新增字段一律可选，灰度期（旧缓存 TTL 内）可能整体缺失，前端按「未知」降级（AI 不当命中、授权未知默认允许保存）。
+- 本轮不移植关注 + 三连门控，不做云同步收藏，也不做按作者分页的 Coser 主页（需新 path）。
+- 性能 after 数字已入库上表；**B1 滚动帧率 / B2 长任务 / B5 LCP 仍是「待空载复测」**（采集时 loadavg 7–20，before / after 同负载交替测得基本持平，均未达预算），需要在空载机器（loadavg < 2）上重跑 `perf_check.mjs` 才能判定。
+- 默认 mock 数据只有 19 个 `post_id`、最多 18 组，永远到不了窗口化阈值 24，所以默认路径 `data-windowed=0`（全量挂载）；窗口化只在 34 帖 fixture 下验到（total 28 / mounted 9 / placeholder 19）。
+- 特性开关只有 `windowedMasonry` 真正接入（`morph` / `perfOverlay` / `detailDrawer` 是预留开关，默认开、逻辑恒走新路径）。
+- 桌面页头 `.masthead`（blur 14px）、未打开的 `.lightbox`（blur 10px）与模态遮罩仍保留毛玻璃（全文档 2 个 `backdrop-filter`）；滚动区内已归零。
+
+---
 ## 未发布 — 2026-12-19 · meta 缓存自动换键与缩短 TTL
 
 ### 变更

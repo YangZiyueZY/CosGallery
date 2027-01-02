@@ -28,13 +28,19 @@ from ..constants import DEFAULT_USER_AGENT, IMAGE_WHITELIST
 from ..errors import InvalidCursorError, UpstreamError
 from ..utils import SEARCH_KEYWORD_BASE, join_query, matches_keywords, normalize_keywords
 from .base import (
+    ChannelSpec,
     FeedPage,
     GameSpec,
     ProviderMeta,
     SourceSpec,
+    ai_flag,
     clean_images,
+    make_author_info,
     make_content,
+    make_copyright,
     make_detail,
+    make_feed_stats,
+    make_forum,
     make_image,
     make_post,
     make_video,
@@ -100,6 +106,21 @@ _GAME_ARGS: Final[dict[str, tuple[int, int]]] = {
     "绝区零": (8, 65),
 }
 
+#: 各游戏分区（forum）的静态展示名（2027-01-02 实测上游 forum.name；不额外发请求）。
+#: 与 _GAME_ARGS 的 forum_id 一一对应，/api/meta 的 games[].channels 就来自这张表。
+_FORUM_NAMES: Final[dict[int, str]] = {
+    49: "COS",
+    4: "同人图",
+    62: "COS",
+    47: "COS",
+    65: "COS",
+}
+
+
+def _channels(forum_id: int) -> tuple[ChannelSpec, ...]:
+    return (ChannelSpec(id=forum_id, name=_FORUM_NAMES.get(forum_id, "COS")),)
+
+
 _HOT = SourceSpec("hot", "热门")
 _LATEST = SourceSpec("latest", "最新")
 _DAILY = SourceSpec("daily", "日榜")
@@ -115,30 +136,35 @@ _GAMES: Final[tuple[GameSpec, ...]] = (
         name="原神",
         aliases=("OP", "欧泡", "原", "圆"),
         sources=(_HOT, _LATEST, _DAILY, _WEEKLY, _MONTHLY, _SEARCH),
+        channels=_channels(49),
     ),
     GameSpec(
         id="崩坏3",
         name="崩坏3",
         aliases=("崩崩崩", "崩坏三", "崩三", "崩坏3rd"),
         sources=(_HOT, _LATEST, _DAILY, _WEEKLY, _MONTHLY, _SEARCH),
+        channels=_channels(4),
     ),
     GameSpec(
         id="星穹铁道",
         name="星穹铁道",
         aliases=("星穹", "崩铁", "铁道", "星铁"),
         sources=(_HOT, _LATEST, _SEARCH),
+        channels=_channels(62),
     ),
     GameSpec(
         id="大别野",
         name="大别野",
         aliases=("DBY",),
         sources=(_HOT, _LATEST, _DAILY, _WEEKLY, _MONTHLY, _SEARCH),
+        channels=_channels(47),
     ),
     GameSpec(
         id="绝区零",
         name="绝区零",
         aliases=("绝零", "绝区", "0"),
         sources=(_HOT, _LATEST, _SEARCH),
+        channels=_channels(65),
     ),
 )
 
@@ -295,6 +321,7 @@ class MiyousheProvider:
         author = ""
         if isinstance(user, dict) and isinstance(user.get("nickname"), str):
             author = user["nickname"]
+        extras = _compat_fields(item, post)
         tags = _topic_names(item)
         text = _post_text(post.get("content"))
         # vod_list 一般在列表项顶层；个别响应挂在 post 里，兜底也看一眼
@@ -316,6 +343,7 @@ class MiyousheProvider:
                 video=_feed_video(post_id, cover, vod),
                 tags=tags,
                 text=text,
+                **extras,
             )
         images = clean_images(
             [make_image(url) for url in (post.get("images") or []) if isinstance(url, str)]
@@ -331,6 +359,7 @@ class MiyousheProvider:
             images=images,
             tags=tags,
             text=text,
+            **extras,
         )
 
     @staticmethod
@@ -350,10 +379,12 @@ class MiyousheProvider:
         tags = _topic_names(outer)
         text = _post_text(post.get("content"))
         vod = _first_vod(outer) or _first_vod(post)
+        extras = _compat_fields(outer, post)
         stats = {
             "likes": stat.get("like_num"),
             "comments": stat.get("reply_num"),
             "views": stat.get("view_num"),
+            "bookmarks": stat.get("bookmark_num"),
         }
 
         if _is_video(post, vod):
@@ -371,6 +402,10 @@ class MiyousheProvider:
                 stats=stats,
                 video=_detail_video(post_id, cover, vod),
                 tags=tags,
+                author_info=extras["author_info"],
+                copyright_info=extras["copyright_info"],
+                is_ai=extras["is_ai"],
+                forum=extras["forum"],
             )
 
         details: list[dict[str, Any]] = []
@@ -396,7 +431,87 @@ class MiyousheProvider:
             images=details,
             stats=stats,
             tags=tags,
+            author_info=extras["author_info"],
+            copyright_info=extras["copyright_info"],
+            is_ai=extras["is_ai"],
+            forum=extras["forum"],
         )
+
+
+# ---------------------------------------------------------------------------
+# B 档兼容加字段（G-01 / G-05 / G-06 / G-08 / G-09）：只透出上游已有的字段
+# ---------------------------------------------------------------------------
+def _compat_fields(container: dict[str, Any], post: dict[str, Any]) -> dict[str, Any]:
+    """从列表项 / 详情外层提取作者档案、版权、AI 标记、分区与 feed 统计。
+
+    拿不到的字段为 None（base 构造器不会写入该键）：旧响应形状保持不变。
+    """
+
+    return {
+        "author_info": _author_info(container.get("user")),
+        "copyright_info": make_copyright(
+            is_original=post.get("is_original"),
+            republish_authorization=post.get("republish_authorization"),
+        ),
+        "is_ai": ai_flag(post.get("ai_content_type")),
+        "forum": _forum(container.get("forum"), post.get("f_forum_id")),
+        "stats": _feed_stats(container.get("stat")),
+    }
+
+
+def _author_info(user: Any) -> dict[str, Any] | None:
+    """作者档案：uid / 昵称 / 头像 / 简介 / 认证标签 / 等级（level_exp.level）。"""
+
+    if not isinstance(user, dict):
+        return None
+    certification: Any = ""
+    raw_cert = user.get("certification")
+    if isinstance(raw_cert, dict):
+        certification = raw_cert.get("label") or ""
+    if not certification and isinstance(user.get("certifications"), list):
+        for entry in user["certifications"]:
+            if not isinstance(entry, dict):
+                continue
+            label = entry.get("label") or entry.get("name")
+            if isinstance(label, str) and label.strip():
+                certification = label
+                break
+    level_exp = user.get("level_exp")
+    level = level_exp.get("level") if isinstance(level_exp, dict) else None
+    if level is None:
+        level = user.get("level")
+    avatar = user.get("avatar_url") or user.get("avatar")
+    return make_author_info(
+        uid=user.get("uid"),
+        nickname=user.get("nickname"),
+        avatar=avatar,
+        introduce=user.get("introduce"),
+        certification=certification,
+        level=level,
+    )
+
+
+def _forum(forum: Any, fallback_id: Any) -> dict[str, Any] | None:
+    """分区：优先上游 forum 对象；只有 f_forum_id 时至少给出 id。"""
+
+    if isinstance(forum, dict):
+        data = make_forum(forum_id=forum.get("id") or fallback_id, name=forum.get("name"))
+        if data is not None:
+            return data
+    return make_forum(forum_id=fallback_id)
+
+
+def _feed_stats(stat: Any) -> dict[str, Any] | None:
+    """feed 列表项的 stat 对象 → stats{likes, bookmarks, comments, views}（缺项不补 0）。"""
+
+    if not isinstance(stat, dict):
+        return None
+    return make_feed_stats(
+        likes=stat.get("like_num"),
+        bookmarks=stat.get("bookmark_num"),
+        comments=stat.get("reply_num"),
+        views=stat.get("view_num"),
+    )
 
 
 def _post_text(raw: Any) -> str:

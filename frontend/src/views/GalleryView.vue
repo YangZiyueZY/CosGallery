@@ -4,22 +4,39 @@ let lastDefaultsSignature = ''
 </script>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import type { FeedImage } from '@/api'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
+import type { ChannelOption, ChannelsField, FeedImage } from '@/api'
+import { useCleanup } from '@/composables/useCleanup'
+import { useMasonry } from '@/composables/useMasonry'
+import type { MasonryGroup } from '@/composables/useMasonry'
 import { downloadImage } from '@/lib/download'
+import { readFlags } from '@/lib/flags'
 import { pad3 } from '@/lib/format'
+import { MASONRY_GAP, MASONRY_ROW_GAP, MOBILE_BREAKPOINT, columnCountForWidth } from '@/lib/masonry'
+import { placeholderStyle, supportsIntersectionObserver } from '@/lib/reveal'
+import { scrollToInstant } from '@/lib/scrollAnchor'
+import type { ScrollAnchor } from '@/lib/scrollAnchor'
 import { useFavoritesStore } from '@/stores/favorites'
 import { useGalleryStore } from '@/stores/gallery'
+import type { PostGroup } from '@/stores/gallery'
+import { useProfileStore } from '@/stores/profile'
 import { useSettingsStore, PAGE_SIZE_OPTIONS } from '@/stores/settings'
+import type { MediaFilter } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
 import { useViewerStore } from '@/stores/viewer'
 import type { ViewerItem } from '@/stores/viewer'
 import SkeletonGrid from '@/components/SkeletonGrid.vue'
 import StateBlock from '@/components/StateBlock.vue'
 import PostCard from '@/components/PostCard.vue'
+import ChannelTabs from '@/components/header/ChannelTabs.vue'
+import SortSegmented from '@/components/header/SortSegmented.vue'
+import MediaSegmented from '@/components/header/MediaSegmented.vue'
+import ContextBar from '@/components/gallery/ContextBar.vue'
 
 const gallery = useGalleryStore()
 const favorites = useFavoritesStore()
+const profile = useProfileStore()
 const settings = useSettingsStore()
 const toast = useToastStore()
 const viewer = useViewerStore()
@@ -68,8 +85,147 @@ const filterHint = computed(() =>
   gallery.filterActive ? `已筛选 · 本页 ${gallery.postCount} 帖` : '未筛选'
 )
 
+/* ---------------- 内容筛选（all / image / video）与频道（分区） ---------------- */
+
+/** 内容筛选单一真源在 settings（设置页与头部 MediaSegmented 都写它） */
+const mediaFilter = computed<MediaFilter>(() => settings.mediaFilter)
+
+/** 频道（分区）枚举：来自 /api/meta 的 games[].channels；后端没给就整行不渲染（降级） */
+function normalizeChannels(field: ChannelsField | null | undefined): { id: string; label: string }[] {
+  if (!field) return []
+  const list: ChannelOption[] = Array.isArray(field)
+    ? field
+    : Object.entries(field).map(([key, value]) =>
+        typeof value === 'string' ? { id: key, label: value } : { ...(value ?? {}), id: value?.id ?? key }
+      )
+  const out: { id: string; label: string }[] = []
+  const seen = new Set<string>()
+  for (const item of list) {
+    const id = item.id === undefined || item.id === null ? '' : String(item.id)
+    const label = (item.label ?? item.name ?? '').trim() || id
+    if (!id || !label || seen.has(id)) continue
+    seen.add(id)
+    out.push({ id, label })
+  }
+  return out
+}
+
+/** 当前游戏的分区 tabs（ChannelTabs 的输入） */
+const channelTabs = computed(() => normalizeChannels(gallery.activeGame?.channels))
+/** 选中的分区 id；换游戏时清空 */
+const activeChannel = ref('')
+/**
+ * 频道行是否值得出现：既要有枚举，也要有帖子的 forum 字段（灰度期后端可能不给）——
+ * 否则选中分区只会把列表筛空。
+ */
+const channelUsable = computed(
+  () => channelTabs.value.length > 0 && gallery.groups.some((post) => post.images.some((image) => image.forum))
+)
+
+/** 实际生效的分区筛选（频道行不可用时一律视为未选） */
+const effectiveChannel = computed(() => (channelUsable.value ? activeChannel.value : ''))
+
+/** 实际渲染的帖子：客户端内容筛选 + 分区筛选（都不重新请求接口） */
+const displayGroups = computed<PostGroup[]>(() => {
+  const mode = mediaFilter.value
+  const channel = effectiveChannel.value
+  if (mode === 'all' && !channel) return gallery.groups
+  return gallery.groups.filter((post) => {
+    if (mode !== 'all') {
+      const hasVideo = post.images.some((image) => Boolean(image.video_id))
+      if (mode === 'video' ? !hasVideo : hasVideo) return false
+    }
+    if (channel) {
+      // forum 缺失 = 未知：无法判定命中，按未命中处理（宁缺不错）
+      const matched = post.images.some((image) => String(image.forum?.id ?? '') === channel)
+      if (!matched) return false
+    }
+    return true
+  })
+})
+
+/** 客户端筛选把本页作品全筛掉（gallery.images 非空但没有可见帖子） */
+const displayFilteredEmpty = computed(
+  () =>
+    gallery.images.length > 0 &&
+    !displayGroups.value.length &&
+    (mediaFilter.value !== 'all' || Boolean(effectiveChannel.value))
+)
+
+/** 当前可见帖数（没有客户端筛选时直接复用 store 的 postCount） */
+const visiblePostCount = computed(() => {
+  const filtered = mediaFilter.value !== 'all' || Boolean(effectiveChannel.value)
+  return filtered ? displayGroups.value.length : gallery.postCount
+})
+
+/* ---------------- 排序（热门 / 最新）与来源解耦 ---------------- */
+
+/** 语义上属于「排序」的来源 id；其余（日 / 周 / 月榜、搜索…）留在来源行 */
+const SORT_SOURCE_IDS = new Set(['hot', 'latest'])
+const sortSources = computed(() => gallery.sources.filter((source) => SORT_SOURCE_IDS.has(source.id)))
+const restSources = computed(() => gallery.sources.filter((source) => !SORT_SOURCE_IDS.has(source.id)))
+/** 当前排序项：当前来源不是排序项时留空（滑块不落位） */
+const activeSortId = computed(() => {
+  const id = gallery.activeSource?.id ?? ''
+  return sortSources.value.some((source) => source.id === id) ? id : ''
+})
+
+function onSortChange(id: string): void {
+  gallery.setSource(id)
+}
+
+function onMediaChange(value: MediaFilter): void {
+  if (value === settings.mediaFilter) return
+  settings.save({ mediaFilter: value })
+}
+
+function onChannelChange(id: string): void {
+  activeChannel.value = activeChannel.value === id ? '' : id
+}
+
+/* ---------------- 上下文横幅（本轮只有搜索态） ---------------- */
+
+/** 搜索源 → 搜索上下文横幅；作者主页 / 收藏夹上下文属于后续路由与收藏页 */
+const contextMode = computed<'search' | ''>(() => (gallery.isSearch ? 'search' : ''))
+const contextTitle = computed(() => {
+  const word = gallery.keyword.trim()
+  return word ? `「${word}」` : '搜索结果'
+})
+const contextSubtitle = computed(() =>
+  [gallery.activeGame?.name, gallery.sourceLabel].filter(Boolean).join(' · ')
+)
+
+function exitContext(): void {
+  draftKeyword.value = ''
+  gallery.setKeyword('')
+}
+
+function onRefresh(): void {
+  // 刷新必须带 refresh: true，否则 90s 内会命中 client 的内存缓存
+  void gallery.reload({ refresh: true })
+}
+
 /** 服务端已返回空结果且筛选生效（用于空状态与 #filterEmptyMore 判断） */
 const filteredEmpty = computed(() => gallery.filterActive && !gallery.images.length)
+
+/**
+ * 治理过滤空态：服务端确实返回了内容（rawImageCount > 0），但被「隐藏 AI 标记 / 屏蔽作者」
+ * 全数挡掉——要和「真的没内容」区分开，否则用户只会看到「没有找到相关作品」而不知道原因。
+ */
+const governanceHiddenCount = computed(() => gallery.filteredAiCount + gallery.filteredAuthorCount)
+const governanceEmpty = computed(
+  () =>
+    !gallery.images.length &&
+    gallery.rawImageCount > 0 &&
+    gallery.governanceFilterActive &&
+    governanceHiddenCount.value > 0
+)
+const governanceEmptyText = computed(() => {
+  const bits: string[] = []
+  if (gallery.filteredAiCount > 0) bits.push(`AI 标记 ${gallery.filteredAiCount} 条`)
+  if (gallery.filteredAuthorCount > 0) bits.push(`屏蔽作者 ${gallery.filteredAuthorCount} 条`)
+  return `本页 ${gallery.rawImageCount} 张全部被治理规则隐藏（${bits.join(' / ')}）。去设置页调整「隐藏 AI 标记」或屏蔽作者名单即可看到。`
+})
 
 const filterEmptyText = computed(() =>
   gallery.hasMore
@@ -82,14 +238,298 @@ const feedNote = computed(() => {
   if (gallery.activeGame) bits.push(gallery.activeGame.name)
   if (gallery.sourceLabel) bits.push(gallery.sourceLabel)
   const head = bits.join(' · ')
-  const visible = `${gallery.postCount} 帖 · ${gallery.frameCount} 张`
+  const visible = `${visiblePostCount.value} 帖 · ${gallery.frameCount} 张`
   // 服务端不再返回未筛选总数：筛选态只说明「已筛选 + 本页当前结果」
   const body = gallery.filterActive
-    ? `已筛选 · 本页 ${gallery.postCount} 帖 · ${gallery.frameCount} 张`
+    ? `已筛选 · 本页 ${visiblePostCount.value} 帖 · ${gallery.frameCount} 张`
     : visible
   const cache = gallery.cacheState ? ` · ${gallery.cacheState}` : ''
   return head ? `${head} — ${body}${cache}` : `${body}${cache}`
 })
+
+/* ---------------- 窗口化瀑布流：列分片 + 按组挂载 + 估算高度占位 ---------------- */
+
+/** 首图缺 width / height 时的兜底宽高比（比 CSS 的 4/5 略矮一点，留出余量） */
+const FALLBACK_ASPECT = 0.78
+
+/** 参与分片的卡片（= 一张 PostCard）；aspect / imageCount / hasTags 都是估高输入 */
+interface GalleryMasonryGroup extends MasonryGroup {
+  key: string
+  /** 在整份列表里的原始顺序（POST 序号用） */
+  index: number
+  post: PostGroup
+  aspect: number
+  imageCount: number
+  hasTags: boolean
+}
+
+/** 窗口化瀑布流总开关；关掉即完全回退到旧的行优先 Grid */
+const windowedEnabled = readFlags().windowedMasonry
+
+/** 间距与 gallery-theme.css 的媒体查询同源（窄屏 16 / 桌面 22 · 24） */
+const compactGap = typeof window !== 'undefined' && window.innerWidth < MOBILE_BREAKPOINT
+const columnGap = compactGap ? 16 : MASONRY_GAP
+const rowGap = compactGap ? 16 : MASONRY_ROW_GAP
+
+const cleanup = useCleanup()
+const gridEl = ref<HTMLElement | null>(null)
+/**
+ * 头部第二行挂载点（App.vue 的 #mastheadSub）。w1-shell 的壳层就绪前它不存在，
+ * 这时 Teleport 自动退化为原地渲染（禁用），不会报错。
+ */
+const headerRowTarget = ref<Element | null>(null)
+const viewportHeight = ref(0)
+/** 列数只由视口宽决定（3 / 2 / 1），与 lib/masonry.ts 的断点同源 */
+const gridColumns = ref(typeof window === 'undefined' ? 3 : columnCountForWidth(window.innerWidth))
+
+/** 全站唯一滚动容器（D2 已拍板保持 .scroll-area）：IO root 与滚动锚点都只认它 */
+function scrollAreaEl(): HTMLElement | null {
+  if (typeof document === 'undefined') return null
+  return document.querySelector<HTMLElement>('.scroll-area')
+}
+
+/**
+ * 分片输入：每帖带首图宽高比、图片张数、是否有标签行。
+ * aspect / imageCount / hasTags 由 gallery store 派生（PostGroup），缺失按 0.78 兜底。
+ */
+const masonryGroups = computed<GalleryMasonryGroup[]>(() =>
+  displayGroups.value.map((post, index) => ({
+    key: post.key,
+    index,
+    post,
+    aspect: post.aspect ?? FALLBACK_ASPECT,
+    imageCount: post.imageCount || post.images.length,
+    hasTags: post.hasTags || post.tags.length > 0
+  }))
+)
+
+const masonryApi = useMasonry<GalleryMasonryGroup>({
+  groups: () => (windowedEnabled ? masonryGroups.value : []),
+  scroller: () => scrollAreaEl(),
+  container: () => gridEl.value,
+  columnCount: () => gridColumns.value,
+  viewportHeight: () => viewportHeight.value,
+  gap: columnGap,
+  rowGap
+})
+
+const masColumns = computed(() => masonryApi.columns.value)
+const masWindowed = computed(() => masonryApi.windowed.value)
+const masMountedCount = computed(() => masonryApi.mountedGroups.value.size)
+const masPlaceholderCount = computed(() => masonryApi.placeholderCount.value)
+
+/** #feedGrid 的列数 / 间距由 JS 内联给出：列数与列分片同源，避免与主题 CSS 的断点双写 */
+const gridStyle = computed(() =>
+  windowedEnabled
+    ? {
+        gridTemplateColumns: `repeat(${gridColumns.value}, minmax(0, 1fr))`,
+        columnGap: `${columnGap}px`,
+        rowGap: `${rowGap}px`
+      }
+    : undefined
+)
+
+/** 已挂载卡片的包装元素（实测高度与清理用） */
+const cellElements = new Map<string, Element>()
+
+/* ---------- 实测高度回填：只在启用窗口化后做（占位高度要跟真实卡片对齐） ---------- */
+
+const pendingMeasures = new Map<string, number>()
+let measureRaf = 0
+
+/** 攒到下一帧统一回填，避免逐张触发重排 */
+function queueMeasure(key: string, height: number): void {
+  if (!key || !Number.isFinite(height) || height <= 0) return
+  pendingMeasures.set(key, height)
+  if (measureRaf) return
+  measureRaf = cleanup.raf(() => {
+    measureRaf = 0
+    flushMeasures()
+  })
+}
+
+function flushMeasures(): void {
+  if (!pendingMeasures.size) return
+  // 回填会改变列分片结果 → 先记下可见位置，重排后 instant 拉回，避免滚动位置被弹走
+  const anchorSnapshot = masonryApi.anchor()
+  const batch = Array.from(pendingMeasures.entries())
+  pendingMeasures.clear()
+  for (const [key, height] of batch) masonryApi.measure(key, height)
+  if (anchorSnapshot) void masonryApi.restore(anchorSnapshot)
+}
+
+const measureObserver =
+  typeof ResizeObserver === 'undefined'
+    ? null
+    : new ResizeObserver((entries) => {
+        if (!masonryApi.windowed.value) return
+        for (const entry of entries) {
+          const el = entry.target as HTMLElement
+          const key = el.getAttribute('data-mkey') ?? ''
+          if (!key) continue
+          // 未挂载的格子高度就是估算值本身，不能当作实测
+          if (!masonryApi.mountedGroups.value.has(key)) continue
+          const size = entry.borderBoxSize?.[0]
+          queueMeasure(key, size ? size.blockSize : el.getBoundingClientRect().height)
+        }
+      })
+if (measureObserver) cleanup.observe(measureObserver)
+
+/** 待确认注销的 key（同一帧里可能「先挂新元素、后卸旧元素」） */
+const pendingReleases = new Set<string>()
+
+/**
+ * 格子卸载后的注销：必须延到本帧 patch 结束再判断 ——
+ * 列分片重排会把一张卡从一列移到另一列，此时旧元素的 ref(null) 可能发生在新元素挂载之后；
+ * 只有确认该 key 在当前文档里已经没有元素了，才真正停掉 IO / ResizeObserver。
+ */
+function releaseCell(key: string): void {
+  if (pendingReleases.has(key)) return
+  pendingReleases.add(key)
+  queueMicrotask(() => {
+    pendingReleases.delete(key)
+    const current = cellElements.get(key)
+    if (current && current.isConnected) return
+    masonryApi.observe(null, key)
+    if (current) {
+      measureObserver?.unobserve(current)
+      cellElements.delete(key)
+    }
+  })
+}
+
+/**
+ * 单元格包装元素登记：每个格子（含占位）都带 data-mkey，
+ * 既给 IO 判「是否在挂载带内」，也给滚动锚点提供定位元素。
+ */
+function onCellRef(el: unknown, key: string): void {
+  const element = el instanceof Element ? el : null
+  if (!element) {
+    releaseCell(key)
+    return
+  }
+  cellElements.set(key, element)
+  if (!windowedEnabled) return
+  masonryApi.observe(element, key)
+  measureObserver?.observe(element)
+}
+
+/* ---------- 视口变化：只改列数 / 视口高，130ms 内合并 ---------- */
+
+let resizeTimer = 0
+function applyResize(): void {
+  resizeTimer = 0
+  const nextColumns = columnCountForWidth(window.innerWidth)
+  const anchorSnapshot = masonryApi.anchor()
+  viewportHeight.value = scrollAreaEl()?.clientHeight ?? window.innerHeight
+  if (nextColumns === gridColumns.value) return
+  gridColumns.value = nextColumns
+  if (anchorSnapshot) void masonryApi.restore(anchorSnapshot)
+}
+
+function scheduleResize(): void {
+  if (resizeTimer) cleanup.clearTimeout(resizeTimer)
+  resizeTimer = cleanup.timeout(applyResize, 130)
+}
+
+if (typeof window !== 'undefined') {
+  cleanup.on(window, 'resize', scheduleResize, { passive: true })
+}
+
+/** 窗口化刚启用（单屏估算 PostCard 数 > 24）时把已挂载卡片量一遍，占位高度立刻变准 */
+watch(
+  () => masonryApi.windowed.value,
+  (on) => {
+    if (!on) return
+    const mounted = masonryApi.mountedGroups.value
+    for (const [key, element] of cellElements) {
+      if (!mounted.has(key)) continue
+      queueMeasure(key, element.getBoundingClientRect().height)
+    }
+  }
+)
+
+/* ---------- 滚动锚点：切筛选 / 排序 / 频道 / 每页张数后 instant 复位 ---------- */
+
+/** 会让服务端重新请求并整份重排的查询条件（频道=provider/game、排序源、关键词、每页张数） */
+const querySignature = computed(() =>
+  [
+    gallery.providerId,
+    gallery.gameId,
+    gallery.sourceId,
+    String(gallery.count),
+    gallery.keyword,
+    gallery.filterKeywords.join('\u0001')
+  ].join('\u0002')
+)
+
+/** 重排前的锚点快照（非响应式：不参与渲染） */
+let pendingAnchor: ScrollAnchor | null = null
+
+watch(querySignature, () => {
+  if (!windowedEnabled) return
+  // 此刻 DOM 还是旧列表，正好取「当前可见的第一张卡」
+  pendingAnchor = masonryApi.anchor()
+})
+
+/**
+ * 客户端筛选（内容筛选 / 分区）不发请求，列表却会立刻重排：
+ * 在 pre flush 里先取锚点，等 DOM 换完再 instant 复位。
+ */
+watch(
+  () => [mediaFilter.value, effectiveChannel.value] as const,
+  () => {
+    if (!windowedEnabled) return
+    const anchorSnapshot = masonryApi.anchor()
+    if (anchorSnapshot) void masonryApi.restore(anchorSnapshot)
+  }
+)
+
+/**
+ * 加载更多（追加页）：也是「内容变多 → 重排」，同样要在 pre flush 里取锚点、
+ * DOM 换完 instant 复位，保证追加前后**首个可见组的顶部位置不变**。
+ * 配合 useMasonry 的列归属锁（旧组不换列、新组只往最短列追加），可见卡片就不会被顶走。
+ * 只在组数变多（追加）时做：换源 / 筛选导致的组数变化由上面的 querySignature 锚点负责。
+ */
+watch(
+  () => masonryGroups.value.length,
+  (now, before) => {
+    if (!windowedEnabled || !before || now <= before) return
+    const anchorSnapshot = masonryApi.anchor()
+    if (anchorSnapshot) void masonryApi.restore(anchorSnapshot)
+  }
+)
+
+/** 换数据源 / 换游戏后分区枚举整批替换，旧的选中项作废 */
+watch(
+  () => `${gallery.providerId}|${gallery.gameId}`,
+  () => {
+    activeChannel.value = ''
+  }
+)
+
+watch(
+  () => gallery.loading,
+  async (now, before) => {
+    if (!windowedEnabled || now || !before) return
+    const anchorSnapshot = pendingAnchor
+    pendingAnchor = null
+    if (!anchorSnapshot) return
+    await nextTick()
+    const restored = await masonryApi.restore(anchorSnapshot)
+    // 锚点帖已不在新列表里（换源 / 换频道）→ 回到顶部，别把用户留在半空
+    if (!restored) {
+      const scroller = scrollAreaEl()
+      if (scroller) scrollToInstant(scroller, 0)
+    }
+  }
+)
+
+/** 卡片里的收藏 / 下载事件按帖转发（窗口化后卡片不再是 #feedGrid 的直接子节点） */
+function favoriteFromPost(post: PostGroup, url: string): void {
+  const image = post.images.find((entry) => entry.url === url)
+  if (image) void toggleFavorite(image)
+}
 
 /** 添加筛选关键词：支持逗号 / 中文逗号一次拆多个；加进去后清空输入框（store 内部只 reload 一次） */
 function addFilter(): void {
@@ -161,6 +601,14 @@ async function toggleFavorite(image: FeedImage): Promise<void> {
       height: image.height ?? null
     })
     toast.push(added ? '已收藏' : '已在收藏中')
+    // 收藏成功 +3 XP（幂等：同一帖子全局只计一次）
+    if (added && image.post_id) {
+      try {
+        profile.awardFavorite(image.post_id)
+      } catch {
+        /* 埋点失败静默：不影响收藏 */
+      }
+    }
   } catch {
     toast.push('操作失败：存储不可用或空间不足', 'error')
   }
@@ -188,7 +636,8 @@ function setupObserver(): void {
         void gallery.loadMore()
       }
     },
-    { root: document.querySelector('.scroll-area'), rootMargin: '400px 0px' }
+    // root 恒为 .scroll-area（D2：单一滚动容器），每次重建时现取，避免缓存到已卸载节点
+    { root: scrollAreaEl(), rootMargin: '400px 0px' }
   )
   observer.observe(sentinel.value)
 }
@@ -218,6 +667,10 @@ onMounted(async () => {
     }
     appliedSettingsVersion = settings.settingsVersion
   }
+  // 视口高度给窗口化阈值（单屏估算 PostCard 数）用；无 IO 环境退化为全量挂载
+  viewportHeight.value = scrollAreaEl()?.clientHeight ?? window.innerHeight
+  headerRowTarget.value = document.querySelector('#mastheadSub')
+  if (!supportsIntersectionObserver()) masonryApi.mountAll()
   setupObserver()
 })
 
@@ -252,6 +705,8 @@ onBeforeUnmount(() => {
   unmounted = true
   observer?.disconnect()
   observer = null
+  masonryApi.stop()
+  pendingMeasures.clear()
 })
 </script>
 
@@ -283,6 +738,31 @@ onBeforeUnmount(() => {
         </p>
       </div>
     </header>
+
+    <!-- 头部第二行（#mastheadSub）：频道（分区）+ 排序 + 内容筛选 -->
+    <Teleport to="#mastheadSub" :disabled="!headerRowTarget">
+      <div class="channel-row" data-channel-row>
+        <ChannelTabs
+          v-if="channelUsable"
+          :tabs="channelTabs"
+          :model-value="activeChannel"
+          aria-label="频道（分区）"
+          @update:model-value="onChannelChange"
+        />
+        <SortSegmented
+          v-if="sortSources.length"
+          :options="sortSources"
+          :model-value="activeSortId"
+          aria-label="排序方式"
+          @update:model-value="onSortChange"
+        />
+        <MediaSegmented
+          :model-value="mediaFilter"
+          aria-label="内容类型筛选"
+          @update:model-value="onMediaChange"
+        />
+      </div>
+    </Teleport>
 
     <section class="filters filter-panel" aria-label="筛选">
       <div class="filter-row">
@@ -321,12 +801,13 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </div>
+      <!-- 来源行：热门 / 最新已提升到头部排序分段，这里只留其余来源（日 / 周 / 月榜、搜索…） -->
       <div class="filter-row filter-row--source">
-        <span class="filter-label">SOURCE</span>
+        <span class="filter-label">{{ restSources.length ? 'SOURCE' : 'COUNT' }}</span>
         <div class="filter-scroll">
           <div class="tabs" id="kindTabs">
             <button
-              v-for="source in gallery.sources"
+              v-for="source in restSources"
               :key="source.id"
               type="button"
               class="tab"
@@ -358,7 +839,7 @@ onBeforeUnmount(() => {
             id="refreshBtn"
             type="button"
             aria-label="刷新"
-            @click="gallery.reload()"
+            @click="onRefresh"
           >
             <svg class="ic"><use href="#i-refresh" /></svg>
           </button>
@@ -437,6 +918,14 @@ onBeforeUnmount(() => {
       <p class="feed-status__busy" :hidden="!gallery.loading">更新中…</p>
     </div>
 
+    <ContextBar
+      :mode="contextMode"
+      :title="contextTitle"
+      :subtitle="contextSubtitle"
+      :count="gallery.postCount"
+      @exit="exitContext"
+    />
+
     <SkeletonGrid v-if="gallery.loading" :posts="6" />
 
     <StateBlock
@@ -455,6 +944,20 @@ onBeforeUnmount(() => {
       title="输入关键词开始搜索"
       text="搜索只在该源支持 search 时出现；输入关键词后回车即可。"
     />
+
+    <!-- 治理过滤空态：有原始数据但被「隐藏 AI / 屏蔽作者」全挡掉 → 说清原因并给设置入口 -->
+    <StateBlock
+      v-else-if="governanceEmpty"
+      class="governance-empty"
+      eyebrow="GOVERNANCE / 已过滤"
+      title="内容被治理规则隐藏了"
+      :text="governanceEmptyText"
+    >
+      <RouterLink class="btn btn--accent" id="governanceSettingsLink" to="/settings">
+        去设置页调整
+      </RouterLink>
+      <button class="btn" type="button" @click="onRefresh">重新加载</button>
+    </StateBlock>
 
     <StateBlock
       v-else-if="filteredEmpty"
@@ -487,22 +990,73 @@ onBeforeUnmount(() => {
       <button class="btn btn--accent" type="button" @click="gallery.reload()">重新加载</button>
     </StateBlock>
 
-    <div v-else class="masonry masonry--posts" id="feedGrid">
-      <PostCard
-        v-for="(group, index) in gallery.groups"
-        :key="group.key"
-        :group="group"
-        :index="index"
-        :image-mode="settings.imageMode"
-        :faved-keys="favorites.keys"
-        @open="openImage"
-        @download="(url) => download(url, group.provider)"
-        @favorite="(url) => {
-          const image = group.images.find((entry) => entry.url === url)
-          if (image) toggleFavorite(image)
-        }"
-        @tag="addTagFilter"
-      />
+    <StateBlock
+      v-else-if="displayFilteredEmpty"
+      eyebrow="FILTER / 内容筛选"
+      title="当前筛选下没有作品"
+      text="把内容筛选 / 频道切回「全部」即可看到本页所有作品。"
+    />
+
+    <div
+      v-else
+      id="feedGrid"
+      ref="gridEl"
+      class="masonry masonry--posts"
+      :class="{ 'is-windowed': masWindowed }"
+      :data-total-groups="displayGroups.length"
+      :data-mounted-groups="masMountedCount"
+      :data-placeholder-groups="masPlaceholderCount"
+      :data-windowed="masWindowed ? '1' : '0'"
+      :data-columns="gridColumns"
+      :style="gridStyle"
+    >
+      <!-- 窗口化瀑布流：按「组」挂载，未挂载或视口外的组留同高占位 -->
+      <template v-if="windowedEnabled">
+        <div
+          v-for="(column, ci) in masColumns"
+          :key="ci"
+          class="mas-col"
+          :style="{ gap: rowGap + 'px' }"
+        >
+          <div
+            v-for="cell in column"
+            :key="cell.key"
+            :ref="(el) => onCellRef(el, cell.key)"
+            class="mas-cell"
+            :class="{ 'mas-window__placeholder': !cell.mounted }"
+            :data-mkey="cell.key"
+            :aria-hidden="cell.mounted ? undefined : 'true'"
+            :style="cell.mounted ? undefined : placeholderStyle(cell.height)"
+          >
+            <PostCard
+              v-if="cell.mounted"
+              :group="cell.item.post"
+              :index="cell.item.index"
+              :image-mode="settings.imageMode"
+              :faved-keys="favorites.keys"
+              @open="openImage"
+              @download="(url) => download(url, cell.item.post.provider)"
+              @favorite="(url) => favoriteFromPost(cell.item.post, url)"
+              @tag="addTagFilter"
+            />
+          </div>
+        </div>
+      </template>
+      <!-- 开关关掉时回退到旧的行优先 Grid（flags: windowedMasonry=false） -->
+      <template v-else>
+        <PostCard
+          v-for="(group, index) in displayGroups"
+          :key="group.key"
+          :group="group"
+          :index="index"
+          :image-mode="settings.imageMode"
+          :faved-keys="favorites.keys"
+          @open="openImage"
+          @download="(url) => download(url, group.provider)"
+          @favorite="(url) => favoriteFromPost(group, url)"
+          @tag="addTagFilter"
+        />
+      </template>
     </div>
 
     <div
@@ -546,3 +1100,45 @@ onBeforeUnmount(() => {
     </div>
   </template>
 </template>
+
+<style scoped>
+/* 头部第二行（Teleport 到 #mastheadSub）：频道 tabs + 排序 + 内容筛选 */
+.channel-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.channel-row > * {
+  min-width: 0;
+}
+
+@media (max-width: 720px) {
+  .channel-row {
+    gap: 6px;
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+}
+
+/* 窗口化瀑布流：列容器与单元格包装。
+   #feedGrid 的列数 / 列间距由 JS 内联给出（见 gridStyle），不再和主题 CSS 的断点双写。 */
+.mas-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.mas-cell {
+  min-width: 0;
+}
+
+/* 未挂载组的估算高度占位：只占空间、不可交互（模板里已 aria-hidden） */
+.mas-window__placeholder {
+  border-radius: var(--r-card);
+  background: var(--photo-bg);
+  box-sizing: border-box;
+}
+</style>

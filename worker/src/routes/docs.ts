@@ -40,6 +40,59 @@ const VIDEO_SCHEMA = {
   }
 };
 
+/** B 档兼容加字段：作者档案摘要（缺失整个字段 = 未知）。 */
+const AUTHOR_INFO_SCHEMA = {
+  type: "object",
+  properties: {
+    uid: { type: "string" },
+    nickname: { type: "string" },
+    avatar: { type: "string" },
+    introduce: { type: "string" },
+    certification: { type: "string" },
+    level: { type: "integer", nullable: true }
+  }
+};
+
+/** B 档兼容加字段：版权 / 转载授权（republish_authorization=1 表示禁止转载）。 */
+const COPYRIGHT_SCHEMA = {
+  type: "object",
+  properties: {
+    is_original: { type: "boolean", nullable: true },
+    republish_authorization: { type: "integer", nullable: true }
+  }
+};
+
+/** B 档兼容加字段：所属分区。 */
+const FORUM_SCHEMA = {
+  type: "object",
+  properties: {
+    id: { oneOf: [{ type: "string" }, { type: "integer" }], nullable: true },
+    name: { type: "string", nullable: true }
+  }
+};
+
+/** B 档兼容加字段：feed 互动统计（只给拿到的项，缺项不当 0）。 */
+const FEED_STATS_SCHEMA = {
+  type: "object",
+  properties: {
+    likes: { type: "integer", nullable: true },
+    bookmarks: { type: "integer", nullable: true },
+    comments: { type: "integer", nullable: true },
+    views: { type: "integer", nullable: true }
+  }
+};
+
+/** B 档兼容加字段：分区 / 频道枚举项（/api/meta 的 channels）。 */
+const CHANNEL_SCHEMA = {
+  type: "object",
+  required: ["id", "label", "name"],
+  properties: {
+    id: { oneOf: [{ type: "string" }, { type: "integer" }] },
+    label: { type: "string" },
+    name: { type: "string" }
+  }
+};
+
 /** 详情里的视频信息：多了播放直链与时长。 */
 const POST_VIDEO_SCHEMA = {
   ...VIDEO_SCHEMA,
@@ -67,7 +120,12 @@ const POST_SCHEMA = {
     post_type: { type: "integer", description: "0 = 图文，2 = 视频（兼容加字段）" },
     video: { ...VIDEO_SCHEMA, nullable: true },
     tags: { type: "array", items: { type: "string" }, description: "标签 / 话题 / hashtag（二步筛选用；兼容加字段）" },
-    text: { type: "string", description: "正文纯文本（二步筛选用；兼容加字段）" }
+    text: { type: "string", description: "正文纯文本（二步筛选用；兼容加字段）" },
+    author_info: { ...AUTHOR_INFO_SCHEMA, description: "作者档案摘要（B 档兼容加字段；缺失=未知）" },
+    copyright: { ...COPYRIGHT_SCHEMA, description: "版权 / 转载授权（B 档兼容加字段；缺失=未知）" },
+    is_ai: { type: "boolean", description: "AI 创作标记（B 档兼容加字段；只有 true 才判为 AI，缺失=未知）" },
+    stats: { ...FEED_STATS_SCHEMA, description: "互动统计（B 档兼容加字段；缺项不要当 0）" },
+    forum: { ...FORUM_SCHEMA, description: "所属分区（B 档兼容加字段；缺失时不展示）" }
   }
 };
 
@@ -160,11 +218,16 @@ const POST_DETAIL_SCHEMA = {
       properties: {
         likes: { type: "integer" },
         comments: { type: "integer" },
-        views: { type: "integer" }
+        views: { type: "integer" },
+        bookmarks: { type: "integer", nullable: true, description: "收藏数（B 档兼容加字段；缺失时不要显示为 0）" }
       }
     },
     video: { ...POST_VIDEO_SCHEMA, nullable: true },
     tags: { type: "array", items: { type: "string" }, description: "标签 / 话题 / hashtag（兼容加字段）" },
+    author_info: { ...AUTHOR_INFO_SCHEMA, description: "作者档案摘要（B 档兼容加字段；缺失=未知）" },
+    copyright: { ...COPYRIGHT_SCHEMA, description: "版权 / 转载授权（B 档兼容加字段；缺失=未知）" },
+    is_ai: { type: "boolean", description: "AI 创作标记（B 档兼容加字段；只有 true 才判为 AI，缺失=未知）" },
+    forum: { ...FORUM_SCHEMA, description: "所属分区（B 档兼容加字段；缺失时不展示）" },
     fetched_at: { type: "string" },
     cached: { type: "boolean" },
     cache: { type: "string" }
@@ -202,7 +265,8 @@ const META_SCHEMA = {
                     required: ["id", "label"],
                     properties: { id: { type: "string" }, label: { type: "string" } }
                   }
-                }
+                },
+                channels: { type: "array", items: CHANNEL_SCHEMA, description: "该游戏的分区 / 频道枚举（B 档兼容加字段；无则省略）" }
               }
             }
           }
@@ -215,6 +279,18 @@ const META_SCHEMA = {
         max_count: { type: "integer" },
         default_count: { type: "integer", nullable: true }
       }
+    },
+    channels: {
+      type: "array",
+      items: {
+        ...CHANNEL_SCHEMA,
+        properties: {
+          ...CHANNEL_SCHEMA.properties,
+          provider: { type: "string" },
+          game: { type: "string" }
+        }
+      },
+      description: "全量分区 / 频道枚举（B 档兼容加字段；静态表，附带 provider / game 归属）"
     }
   }
 };

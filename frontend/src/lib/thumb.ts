@@ -8,6 +8,11 @@
  *   - 米游社：1011 KB -> 30 KB
  *   - 库街区：1639 KB -> 38 KB
  *   - HoYoLAB（upload-os-bbs.hoyolab.com）：757 KB -> 47 KB
+ *
+ * 2027-01 补充（首屏单图 ≤ 80 KB 预算）：只限宽度对**长竖图**不够。米游社 cos 竖图
+ * 原图 2000×3556 / 3.9 MB，w_640 出 webp 仍有 135 KB（远超 80 KB）→ 追加高度上限
+ * h_960（宽 × 1.5，2:3 竖图保持原尺寸、9:16 长图被压到 1.5:1）后 108 KB，再叠
+ * quality,q_60 后 74 KB；横图 / 方图不受 h 上限影响（仍只按宽度缩）。
  * 森空岛 bbs.hycdn.cn 的 OSS 只允许**样式**（x-oss-process=style/...），image/resize
  * 会返回 403；官方前端用 style/thumbnail：实测 4590x4590 / 511 KB -> 492x492 / 29 KB。
  *
@@ -27,6 +32,24 @@ const RESIZABLE_HOSTS: readonly RegExp[] = [
 
 /** 画廊网格卡片的目标宽度（覆盖 1440 三列 / 390 两列的高分屏） */
 export const GRID_THUMB_WIDTH = 640
+
+/**
+ * OSS 缩略图的高度上限（相对宽度的倍率）与 webp 质量。
+ *
+ * 只限宽度时，9:16 长竖图在 w_640 下仍可达 135 KB（首屏单图预算 80 KB）。
+ * h = width × 1.5：2:3 以内的竖图与所有横图保持原缩放，超长竖图被压到 1.5:1；
+ * quality,q_60 是网格缩略图档的常识取值（640 宽 → 540×960 时 108 KB → 74 KB）。
+ * 注意：hdslb（B 站 @640w.webp）/ hycdn（style/thumbnail）/ weibo（/mw2000/）
+ * 的规格由各自图床决定，且被验收脚本按现有形态识别，不改。
+ */
+const OSS_THUMB_HEIGHT_RATIO = 1.5
+const OSS_THUMB_QUALITY = 60
+
+/** 阿里云 OSS 图片处理参数：限宽 + 限高（防超长竖图）+ webp + 质量 */
+function ossThumbProcess(width: number): string {
+  const height = Math.round(width * OSS_THUMB_HEIGHT_RATIO)
+  return `image/resize,w_${width},h_${height}/format,webp/quality,q_${OSS_THUMB_QUALITY}`
+}
 
 /**
  * 某个 provider 实际该用的图片来源模式。
@@ -121,6 +144,6 @@ export function withThumb(url: string, width: number = GRID_THUMB_WIDTH): string
   }
   if (!RESIZABLE_HOSTS.some((pattern) => pattern.test(parsed.hostname))) return url
   // 已带 x-oss-process 的地址（库街区部分直链自带）会被整体覆盖为新参数
-  parsed.searchParams.set('x-oss-process', `image/resize,w_${width}/format,webp`)
+  parsed.searchParams.set('x-oss-process', ossThumbProcess(width))
   return parsed.toString()
 }

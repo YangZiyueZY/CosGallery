@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="COS 档案">
+  <!-- COS 档案品牌图标母版（方案 B：黑底 + 酸黄 #d8fa00 + 硬描边）。
+       母题 = 取景框四角 + 六边形光圈 + 芯点，右下角 45° 斜切延续站内「斜切标签」签名。
+       本文件是唯一母版：icon-16/32/48.png、apple-touch-icon-180.png、icon-192/512.png、
+       icon-maskable-192/512.png 均由同源几何导出（16px 版去掉光圈只留取景框与芯点，32px 版加粗描边，
+       maskable 版整图缩至 62% 以落在中心 80% 安全圆内）。无外链、无 <image>、无 webfont。
+       底色为满铺纯黑，亮暗环境都成立，因此不再按 prefers-color-scheme 分色。 -->
+  <rect width="64" height="64" fill="#000000"/>
+  <g fill="none" stroke="#d8fa00" stroke-width="5" stroke-linejoin="miter">
+    <path d="M7 22V7h15"/>
+    <path d="M42 7h15v15"/>
+    <path d="M7 42v15h15"/>
+    <path d="M42.5 57.5 57.5 42.5"/>
+  </g>
+  <g fill="none" stroke="#d8fa00" stroke-width="3.5" stroke-linejoin="miter">
+    <path d="M43.5 32 37.75 41.96 26.25 41.96 20.5 32 26.25 22.04 37.75 22.04Z"/>
+  </g>
+  <circle cx="32" cy="32" r="4.6" fill="#d8fa00"/>
+</svg>

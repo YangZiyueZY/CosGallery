@@ -225,6 +225,8 @@ async def health(ctx: CtxDep) -> dict[str, Any]:
     description=(
         "返回 app / version / providers / limits。"
         "providers[].games[].sources 是前端筛选行的唯一来源（不得硬编码）。"
+        "v1.7 兼容加字段：根级 channels 与 games[].channels 为静态分区/频道枚举"
+        "（[{id,label,name}]，根级附带 provider/game；当前仅米游社透出，缺失=未知）。"
         "按 meta TTL（默认 600 秒）缓存。"
     ),
 )
@@ -286,6 +288,8 @@ def _docs_markdown_path() -> Path | None:
         "keywords 为二步筛选关键词（逗号或中文逗号分隔，最多 20 个、每个 ≤64 字符）。"
         "服务端按 cg2 字节长度前缀键缓存 feed_ttl 秒（默认 600s），"
         "过期先返回旧值（STALE）并后台刷新；refresh 仅接受 0 或 1。"
+        "v1.7 兼容加字段（可选，缺失=未知）：posts[].author_info / copyright / is_ai / "
+        "stats / forum。"
     ),
 )
 async def feed(
@@ -373,6 +377,8 @@ async def feed(
         "按帖子 ID 取详情（多数据源通用）。miyoushe/kuro/hoyolab/weibo/bilibili/x 的 post_id 须为纯 ASCII 数字，"
         "skland/qq 须匹配 ^[A-Za-z0-9_-]{1,64}$。不存在返回 404 not_found（缓存仅 90s）；"
         "按 post_id 缓存 post_ttl（1800s），refresh=1 跳过缓存。"
+        "v1.7 兼容加字段（可选，缺失=未知）：author_info / copyright / is_ai / forum / "
+        "stats.bookmarks。"
     ),
 )
 async def post_detail(

@@ -123,42 +123,232 @@ export function downloadUrl(url: string): string {
   return apiUrl('/api/download', { url })
 }
 
+/* ======================= 内存响应缓存（参考站规范 §7） ======================= */
+/**
+ * 参考站规范 §7「网络层缓存」：内存 Map + TTL 90s + 上限 120 条 + 同键 in-flight 去重 + 12s 超时。
+ * 约定：
+ *   - 只缓存**成功响应**；错误一律不缓存，保证「错误横幅 + 重试」语义不变；
+ *   - 缓存值是响应体的引用，调用方只能读、不得原地修改（需要改就自己拷一份）；
+ *   - `refresh=1` 跳过读缓存（拿到的新结果仍写回缓存），用于用户点「刷新」；
+ *   - 每个调用方的 `AbortSignal` 只影响它自己；所有调用方都取消时才取消底层请求。
+ */
+export const API_CACHE_TTL_MS = 90_000
+/** 缓存条目上限；超出按 LRU 淘汰最久未用的一条 */
+export const API_CACHE_MAX_ENTRIES = 120
+/** 单次请求超时（含读取响应体）；超时归一成 ApiError（code = timeout） */
+export const API_TIMEOUT_MS = 12_000
+
+/** 必须实时的接口不进缓存：健康检查是 60s 轮询的探活，缓存会掩盖后端宕机 */
+const NO_CACHE_PATHS = new Set(['/api/health'])
+
+interface CacheEntry {
+  expiresAt: number
+  value: unknown
+}
+
+/** URL → 响应缓存；Map 的插入顺序就是 LRU 顺序（命中时 delete + set 移到队尾） */
+const responseCache = new Map<string, CacheEntry>()
+
+interface InFlightEntry {
+  controller: AbortController
+  promise: Promise<unknown>
+  /** 仍挂着的调用方数量；归零且是被取消时，底层请求也一起取消 */
+  subscribers: number
+  settled: boolean
+}
+
+/** URL → 在途请求（同键并发只发一次真实请求） */
+const inFlight = new Map<string, InFlightEntry>()
+
+/** 读缓存：命中顺带刷新 LRU 顺序；过期的当场删除 */
+function readCache(url: string): { hit: boolean; value: unknown } {
+  const entry = responseCache.get(url)
+  if (!entry) return { hit: false, value: null }
+  if (entry.expiresAt <= Date.now()) {
+    responseCache.delete(url)
+    return { hit: false, value: null }
+  }
+  responseCache.delete(url)
+  responseCache.set(url, entry)
+  return { hit: true, value: entry.value }
+}
+
+/** 写缓存并做 LRU 淘汰（超过上限删队头最久未用的） */
+function writeCache(url: string, value: unknown): void {
+  responseCache.delete(url)
+  responseCache.set(url, { expiresAt: Date.now() + API_CACHE_TTL_MS, value })
+  while (responseCache.size > API_CACHE_MAX_ENTRIES) {
+    const oldest = responseCache.keys().next()
+    if (oldest.done) break
+    responseCache.delete(oldest.value)
+  }
+}
+
+/** 清空响应缓存（单测 / 用户手动刷新全站时用） */
+export function clearApiCache(): void {
+  responseCache.clear()
+}
+
+/** 当前缓存条目数（单测与调试用） */
+export function apiCacheSize(): number {
+  return responseCache.size
+}
+
+function abortError(): DOMException {
+  return new DOMException('The operation was aborted.', 'AbortError')
+}
+
+function timeoutError(): ApiError {
+  const seconds = Math.round(API_TIMEOUT_MS / 1000)
+  return new ApiError(`请求超时（超过 ${seconds} 秒），请稍后重试`, { status: 0, code: 'timeout' })
+}
+
+/**
+ * 把一个调用方挂到在途请求上。
+ * 调用方自己的 signal 中断只让**它自己**拿到 AbortError，同键的其他调用方继续等待；
+ * 所有调用方都取消且请求还没结束 → 才真的取消底层 fetch。
+ */
+function joinInFlight<T>(entry: InFlightEntry, signal?: AbortSignal): Promise<T> {
+  entry.subscribers += 1
+  let released = false
+  const release = (aborted: boolean): void => {
+    if (released) return
+    released = true
+    if (entry.subscribers > 0) entry.subscribers -= 1
+    if (aborted && entry.subscribers === 0 && !entry.settled) entry.controller.abort()
+  }
+  if (!signal) {
+    return entry.promise.then(
+      (value) => {
+        release(false)
+        return value as T
+      },
+      (error) => {
+        release(false)
+        throw error
+      }
+    )
+  }
+  if (signal.aborted) {
+    release(true)
+    return Promise.reject(abortError())
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => {
+      release(true)
+      reject(abortError())
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    entry.promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        release(false)
+        resolve(value as T)
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort)
+        release(false)
+        reject(error)
+      }
+    )
+  })
+}
+
+/** 真正发一次 GET：超时、错误归一（ApiError / AbortError）与 X-Request-ID 读取都只在这里 */
+async function requestJson(url: string, controller: AbortController): Promise<unknown> {
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, API_TIMEOUT_MS)
+  try {
+    let response: Response
+    let text: string
+    try {
+      response = await fetch(url, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: controller.signal
+      })
+      text = await response.text()
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        // 超时是我们自己发的中止 → 归一成 ApiError；调用方主动取消则原样抛出 AbortError
+        throw timedOut ? timeoutError() : error
+      }
+      throw new ApiError('无法连接 API 服务，请确认后端已启动', { status: 0, code: 'network_error' })
+    }
+
+    let body: unknown = null
+    if (text) {
+      try {
+        body = JSON.parse(text)
+      } catch {
+        body = null
+      }
+    }
+
+    if (!response.ok) {
+      const detail = (body ?? {}) as Partial<ApiErrorBody>
+      throw new ApiError(detail.detail || `请求失败（HTTP ${response.status}）`, {
+        status: response.status,
+        code: detail.code || `http_${response.status}`,
+        requestId: detail.request_id || response.headers.get('X-Request-ID') || '',
+        retryAfter: Number(response.headers.get('Retry-After') || 0)
+      })
+    }
+
+    return body
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export interface ApiGetOptions {
+  signal?: AbortSignal
+  /** 是否读写内存缓存（默认 true）；false = 直连网络，既不读也不写 */
+  cache?: boolean
+}
+
 export async function apiGet<T>(
   path: string,
   params?: Record<string, QueryValue>,
-  options: { signal?: AbortSignal } = {}
+  options: ApiGetOptions = {}
 ): Promise<T> {
-  let response: Response
-  try {
-    response = await fetch(apiUrl(path, params), {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      signal: options.signal
-    })
-  } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') throw error
-    throw new ApiError('无法连接 API 服务，请确认后端已启动', { status: 0, code: 'network_error' })
+  const url = apiUrl(path, params)
+  const cacheable = options.cache !== false && !NO_CACHE_PATHS.has(path)
+  const refresh = params?.refresh
+  const fresh = refresh !== null && refresh !== undefined && refresh !== '' && refresh !== false
+  // 缓存键**不含 refresh**：refresh=1 只是「这次别读缓存」，拿到的结果要能被后续普通请求命中
+  const cacheKey = params && refresh !== undefined ? apiUrl(path, { ...params, refresh: undefined }) : url
+  if (cacheable && !fresh) {
+    const cached = readCache(cacheKey)
+    if (cached.hit) return cached.value as T
   }
 
-  const text = await response.text()
-  let body: unknown = null
-  if (text) {
+  // 在途去重按完整 URL（含 refresh）算：带 refresh=1 的请求不搭普通请求的便车
+  const pending = inFlight.get(url)
+  if (pending) return joinInFlight<T>(pending, options.signal)
+
+  const controller = new AbortController()
+  const entry: InFlightEntry = {
+    controller,
+    subscribers: 0,
+    settled: false,
+    promise: Promise.resolve()
+  }
+  entry.promise = (async () => {
     try {
-      body = JSON.parse(text)
-    } catch {
-      body = null
+      const value = await requestJson(url, controller)
+      if (cacheable) writeCache(cacheKey, value)
+      return value
+    } finally {
+      entry.settled = true
+      if (inFlight.get(url) === entry) inFlight.delete(url)
     }
-  }
-
-  if (!response.ok) {
-    const detail = (body ?? {}) as Partial<ApiErrorBody>
-    throw new ApiError(detail.detail || `请求失败（HTTP ${response.status}）`, {
-      status: response.status,
-      code: detail.code || `http_${response.status}`,
-      requestId: detail.request_id || response.headers.get('X-Request-ID') || '',
-      retryAfter: Number(response.headers.get('Retry-After') || 0)
-    })
-  }
-
-  return body as T
+  })()
+  // 调用方全部提前取消时这个 promise 没人等，挂个空 catch 免掉 unhandledRejection
+  entry.promise.catch(() => undefined)
+  inFlight.set(url, entry)
+  return joinInFlight<T>(entry, options.signal)
 }

@@ -47,15 +47,20 @@ cosgallery/
 │   └── run.sh
 ├── frontend/                # Vue 3 + Vite + TS 静态站（唯一前端）
 │   ├── src/
-│   │   ├── api/             # API 客户端（fetch 封装、VITE_API_BASE、类型）
-│   │   ├── stores/          # Pinia：favorites / settings / gallery / viewer / toast
+│   │   ├── api/             # API 客户端（fetch 封装、TTL 90s / LRU 120 响应缓存、in-flight 去重、12s 超时、类型）
+│   │   ├── stores/          # Pinia：gallery / settings(v2) / favorites / profile(XP) / viewer / toast
 │   │   ├── router/          # hash 路由（#/gallery、#/favorites、#/settings）
 │   │   ├── views/           # 页面（画廊 / 收藏 / 设置）
-│   │   ├── components/      # 卡片、灯箱、抽屉、筛选行、骨架屏
-│   │   ├── lib/             # idb.ts（IndexedDB）、download.ts（blob/中转）、format.ts
-│   │   └── styles/          # 设计系统（沿用旧 web/style.css 的纸感视觉）
-│   ├── public/
-│   ├── tests/              # ui_check.mjs（CDP UI 断言）、mock-api.mjs、fixtures/、screenshots/
+│   │   ├── components/
+│   │   │   ├── header/      # ChannelTabs / SortSegmented / MediaSegmented
+│   │   │   ├── gallery/     # ContextBar（搜索 / 作者 / 收藏上下文横幅）
+│   │   │   ├── detail/      # PhotoStage / VideoStage / ThumbStrip / MediaToolbar / InfoPanel / ZoomLayer + types
+│   │   │   └── …            # MastheadBar / DrawerNav / LightboxPane（详情浮层壳）/ MorphLayer / LevelBar / 卡片 / 骨架 / 状态块 / Toast / IconSprite
+│   │   ├── composables/     # useMasonry / useCleanup / useVideoHud
+│   │   ├── lib/             # masonry / reveal / scrollAnchor / morph / governance / flags / thumb / download / idb / dialog / format / url / apiDoc
+│   │   └── styles/          # tokens.css（单一真源）→ style.css → app.css → gallery-theme.css
+│   ├── public/              # 图标全家桶（icon-64.svg 母版 + PNG）、manifest.webmanifest、sw.js（cosgallery-images-v2）
+│   ├── tests/              # ui_check.mjs（CDP 基础断言组 56 条；--perf 追加 P1–P8 性能门禁）、perf_check.mjs（性能 B1–B13）、mock-api.mjs（默认新字段 / --legacy）、fixtures/、screenshots/、perf-out/
 │   ├── vite.config.ts       # dev/preview 把 /api 代理到 127.0.0.1:8973
 │   └── package.json
 ├── worker/                  # Cloudflare Worker + Hono + D1（生产 API）
@@ -301,18 +306,53 @@ if (provider === "skland") {
 | 关注点 | 方案 |
 |---|---|
 | 框架 | Vue 3 + Vite + TS + Pinia + Vue Router |
-| 数据 | 只调 `/api/*`；不直连上游；类型手写在 `src/api` |
-| 收藏 | **IndexedDB**（浏览器）；可按 provider/post 去重；支持导出 JSON（"收藏管理"） |
-| 设置 | **localStorage**，五项：默认游戏、默认来源、每页张数、图片来源（direct/proxy）、收藏管理 |
+| 视觉 | 方案 B「黄黑工业风」，暗色默认（`#000` + 酸黄 `#d8fa00`），亮色保留为 `[data-theme="light"]` 分支 |
+| 设计令牌 | `styles/tokens.css` 是**单一真源**（颜色 / 形状 / 字体 / 间距 / 动效 / 层级）；引入顺序 tokens → style → app → gallery-theme；其它文件只 `var()` 引用 |
+| 数据 | 只调 `/api/*`；不直连上游；类型手写在 `src/api`；`client.ts` 内存响应缓存（TTL 90s / LRU 120 条 / 同键 in-flight 去重 / 12s 超时，只缓存成功响应，`/api/health` 不缓存，`refresh=1` 跳读） |
+| 收藏 | **IndexedDB**（浏览器）；可按 provider/post 去重；支持导出 JSON（"收藏管理"）；记录级 `dirty` / `exportedAt` + 独立元信息键 `cosgallery:favorites-meta:v1`（`dirty` / `lastExportedAt` / `lastExportedCount`） |
+| 设置 | **localStorage** 键 `cosgallery:settings`，`version: 2`：`defaultProvider` / `defaultGame` / `pageSize` / `imageMode` / `theme` + `hideAi` / `blockedAuthors` / `autoplay` / `mediaFilter` / `sortSourceId`（v1 迁移见 `migrateSettings()`） |
+| 等级 XP | **独立 localStorage 键 `cosgallery:xp:v1`**（不写进 settings）：`level = 1 + floor(xp / 40)`、上限 60 级、6 档称号、每日上限 120、浏览去重上限 800 |
 | 路由 | **hash 模式**（`#/gallery`、`#/favorites`、`#/settings`）：静态托管零配置，刷新子路径不会 404 |
 | 收藏存储 | IndexedDB `cosgallery`：表 `favorites`（主键=图片 URL）+ `images`（图片 blob 尽力缓存） |
-| 设置存储 | localStorage 键 `cosgallery:settings`（defaultProvider / defaultGame / pageSize / imageMode） |
-| 样式 | 设计 token 演进自早期静态原型，现统一在 `frontend/src/styles/tokens.css`（Cos 写真展廊亮/暗双主题）+ 全局组件样式 |
+| 样式 | 见「设计令牌」；设置页分组用原生 `<details>/<summary>` 折叠 |
 | 图片 | 默认 `direct`；企业网/跨域受限时切 `proxy` 走 `/api/image` |
-| 下载 | 单图；米游社/库街区 blob，森空岛走中转（见 §6） |
-| 分页 | 游标：滚动到底 → 带 `next_cursor` 拉下一页；`has_more=false` 停止 |
+| 下载 | 单图；米游社/库街区 blob，森空岛走中转（见 §6）；**版权门禁**：`republish_authorization === 1` → 仅浏览、禁用保存，字段缺失按「未知」允许保存 |
+| 分页 | 游标：滚动到底 → 带 `next_cursor` 拉下一页；`has_more=false` 停止；治理过滤不推进游标 |
+| 内容治理 | `lib/governance.ts`：`hideAi`（只认 `is_ai === true`）与 `blockedAuthors`（比对 `author` / `author_info.nickname` / `author_info.uid`，去空白 + 小写）只对 `images` 做内存过滤，`rawImages` 保留服务端原始列表；横幅 / 状态行给出隐藏数量 |
+| 窗口化瀑布流 | `lib/masonry.ts`（高度估算 + 贪心最短列）+ `lib/reveal.ts`（IO 分组挂载，root `.scroll-area`，±1000px）+ `lib/scrollAnchor.ts`（instant 复位）+ `composables/useMasonry.ts`；**总组数 > 24 或 挂载带内组数 > 24** 才启用（`WINDOW_GROUP_THRESHOLD`；旧「单屏估算 PostCard > 24」在 1440×900 / 3 列下只有约 12 张、不可达，已弃用） |
+| 一镜到底 | `lib/morph.ts`（WAAPI 两层 transform、320 / 210ms、`fill: both`、连点复用、reduced-motion 短路、源卡距视口 <140px 直接 instant）+ `MorphLayer.vue`（Teleport to body、`--z-morph: 130`） |
+| 特性开关 | `lib/flags.ts`：`localStorage['cosgallery:flags']` < URL `?flags=`；`windowedMasonry` 已接入（false 回退旧行优先 Grid），`morph` / `perfOverlay` / `detailDrawer` 为预留开关（默认开） |
+| 详情浮层 | `LightboxPane.vue` 只保留状态机 + 双栏脊柱（桌面双栏、≤960px 右栏变底部抽屉）；`components/detail/*` 负责舞台 / 缩略条 / 工具栏 / 信息栏 / 缩放层；保留 `#lightbox` `#lbImg` `#lbTitle` `#lbCounter` `#lbOpen` |
+| 清理 | `composables/useCleanup.ts` 统一登记 rAF / 定时器 / AbortController / observer / 事件监听，卸载自动清；`window.__cosCleanupProbe` 供泄漏断言 |
 
 **为什么收藏/设置不放服务端**：公开站点没有账号，服务端收藏等于"给所有人一个共享收藏夹"；浏览器存储零成本、零隐私风险。
+
+### 7.1 性能策略（窗口化 / morph / 图片三档 / 缓存）
+
+| 层 | 做法 | 为什么 |
+|---|---|---|
+| 滚动模型 | `.scroll-area` 是唯一滚动容器（D2 已拍板，不改回 window 滚动）；页头是 flex 列的固定项，收起只做一次 `transform`，不改布局高度 | 页头收起不产生布局位移（实测首屏 CLS 0.0458 来自骨架 → 真卡替换，不是页头），也保住页面 / 导航定身断言 |
+| 窗口化 | 按「组」挂载（IntersectionObserver，root = `.scroll-area`，`rootMargin` 1000px），未挂载组用估算高度占位；**总组数 > 24 或 挂载带内组数 > 24** 才启用；列分片恒开 | 远景卡片不产生 DOM / 布局（34 帖 fixture：total 28 / mounted 9 / placeholder 19、DOM 640 节点，全量挂载 2,204）；Safari 无 `content-visibility`，窗口化必须独立成立 |
+| 滚动锚点 | 重排前后 `anchor()` / `restore()`，`scrollTop` 用 `instant` 复位 | 切源 / 排序 / 加载更多后视觉位置不跑偏 |
+| 一镜到底 | WAAPI 两层 transform（外层 `translate3d + scale`、内层 `<img>` 校正比例），正向 320ms / 回飞 210ms，`fill: both`，完成后 cancel 并移除 ghost | 不触发 layout，图片不变形；ghost 可被泄漏断言清点 |
+| 模糊层 | 卡片角标 / 序号改不透明实底（`--badge-bg`），滚动区 `backdrop-filter` 归零；仅桌面页头、灯箱（≥961px）、模态遮罩保留 | 基线实测：滚动掉帧主因是滚动区里几十个 `backdrop-filter` 层 |
+| 图片三档 | 网格走 `lib/thumb.ts` 缩略（主机白名单 + `x-oss-process`（`w_640,h_960` + `quality,q_60`）/ `@640w.webp`），详情 / 灯箱走原图，morph 用已解码的缩略图；卡片 `aspectRatio` 内联占位 + `is-loaded` 淡入 | 首屏字节降两个数量级（移动首屏 12 张 731,778 → 417,662 B）；固定比例避免布局抖动（首屏 CLS 0.0458 < 0.1） |
+| 网络缓存 | `client.ts`：TTL 90s / LRU 120 / in-flight 去重 / 12s 超时；SW：图片 cache-first（`cosgallery-images-v2`，≤600 条，无预缓存）；服务端 JSON 两级缓存见 §5 | 切源回看和刷新不再重复请求；图片字节仍不进服务端 |
+| 验收 | `frontend/tests/perf_check.mjs`：B1 帧率、B2 长任务、B4 CLS、B5 LCP、B6 DOM / 单屏 PostCard、B7 图片字节、B12 ghost / 动画 / 清理探针（`getAnimations()` 按「轮询等待归零、最多 2000ms，超时才算残留」判定，`--anim-settle` 可调）、B13 reduced-motion；`ui_check.mjs` 默认只跑基础断言组（51 + ΔN_base 5 = 56 条，`totals.matchesBaseline` 守卫），带 `--perf` 时子进程调用 `perf_check.mjs` 并按 P1–P8 归组计入（总 64 条） | 性能预算可回归，且不依赖手工 Lighthouse |
+
+**改造后实测（before → after，详见 `CHANGELOG.md` 的「性能（before / after）」表）**
+
+| 指标 | before | after |
+|---|---|---|
+| 首屏 index JS gz / CSS gz | 64,018 / 15,785 B | **80,250 / 22,840 B**（`LightboxPane` 拆成按需 chunk 12.49 KB gz，空闲预取；CSS 预算 ≤ 40 KB 达标） |
+| `.scroll-area` 内 `backdrop-filter` | 43（全文档 46） | **0**（全文档 2：`.masthead` blur(14px) + 未打开的 `.lightbox` blur(10px)） |
+| 窗口化 / DOM | 无窗口化，18 帖全量 2,204 节点 | 34 帖 fixture：`data-windowed=1`、total 28 / mounted 9 / placeholder 19、**640** 节点 |
+| 首屏 CLS / 加载更多 CLS | 0.0001 / 0.211 | **0.0458**（< 0.1 达标，主因骨架 → 真卡替换 0.0375）/ **0.2498**（其中 0.2109 是页脚固有位移、与 before 同源；新增 0.206 → 0.0388；列归属搬移 8/12 → 0/12） |
+| 缩略图字节 | 移动单图最大 135,648 B、桌面 58,983 B、移动首屏 12 张 731,778 B | **74,091 / 30,696 / 417,662 B**（OSS 加 `h_1.5w` + `quality,q_60`） |
+| 无限动画残留（B12） | 36 个（`is-loading` 扫光无限循环） | **1** 个（扫光改有限次、残留 0，剩下的是灯箱关闭过渡，1.2–2.0 s 自动归零）；reduced-motion 下 0 |
+| B1 滚动帧率 / B2 长任务 / B5 LCP | 8.6 fps / 33 条 >50ms / 8.5 s | **待空载复测**（采集时 loadavg 7–20，before 与 after 同负载交替测得基本持平，均未达预算） |
+
+> B1 / B2 / B5 受机器负载主导（`fps ∝ 1/loadavg`），本轮不下结论，需空载（loadavg < 2）重跑；其余指标不受负载影响。已知限制：默认 mock 只有 19 个 `post_id`、最多 18 组，默认路径永远到不了窗口化阈值 24（`data-windowed=0`）；特性开关只有 `windowedMasonry` 真正接入；桌面页头 / 灯箱 / 模态仍保留毛玻璃。
 
 ---
 
@@ -352,7 +392,7 @@ if (provider === "skland") {
 |---|---|
 | 后端 | `pytest` 契约测试：形状、错误码、缓存命中、SSRF 拒绝、限流（重构前基线 127 项） |
 | Worker | `vitest`：路由、缓存键、MD5/HMAC 签名向量、白名单、限流 |
-| 前端 | `vue-tsc --noEmit` + `tests/ui_check.mjs`（CDP 驱动 38 项断言，与框架无关） |
+| 前端 | `vue-tsc --noEmit` + `vitest` 单测（235 项）+ `tests/ui_check.mjs`（CDP 基础断言组 56 条，`--perf` 追加 P1–P8 性能门禁，总 64 条）+ `tests/perf_check.mjs`（性能 B1–B13） |
 | 文档 | API.md 与契约逐节对应；OpenAPI 由运行时生成，不手写 |
 | CI（建议） | ruff + pytest / tsc + vitest / vite build 三道闸门 |
 
@@ -390,27 +430,19 @@ if (provider === "skland") {
 - 缩略图 URL 由前端 `lib/thumb.ts` 按主机白名单追加 `x-oss-process=image/resize,w_640/format,webp`，不支持的主机原样返回；
 - 网格/收藏卡片走 `thumbUrl()`，**灯箱与下载仍走原图**，保证清晰度与下载质量；
 - 收藏的 IndexedDB 缓存只存**缩略图 blob**（约 30 KB），IDB 占用降两个数量级，原图仍可随时下载；
-- 屏外卡片加 `content-visibility: auto` + `contain-intrinsic-size`，跳过布局/绘制/解码。
+- 屏外卡片只把 `content-visibility: auto` + `contain-intrinsic-size` 当辅助（Safari 不支持，不能当唯一手段）；主力是 `lib/masonry.ts` 的按组挂载与估算高度占位（见下一节）。
 
 实测结果：米游社一页 **1.30 MB**、库街区 **1.27 MB**（优化前同量级约 50 MB / 60 MB）。
 
-## 附：画廊排版（行优先网格）
+## 附：画廊排版（列分片瀑布流 + 窗口化）
 
-早期实现用 CSS 多列（`columns: 3`）做瀑布流。多列是**列优先**填充：先填满第一列再填第二列，于是第一行显示的是 Post 01 / 09 / 16，而 Post 01 与 Post 02 上下相邻——阅读顺序不符合预期，窄屏还会退化成单列。
+早期实现用 CSS 多列（`columns: 3`）做瀑布流。多列是**列优先**填充：先填满第一列再填第二列，于是第一行显示的是 Post 01 / 09 / 16，而 Post 01 与 Post 02 上下相邻——阅读顺序不符合预期，窄屏还会退化成单列。之后改成 CSS Grid **行优先**（相邻帖子左右并排，但行末留白参差）。
 
-现改为 CSS Grid **行优先**：
+本轮（2026-12 → 2027-01 前端重构）改为 **JS 贪心最短列分片 + 窗口化**：
 
-```css
-.masonry--posts {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  column-gap: 32px;
-  row-gap: 28px;
-  align-items: start;   /* 卡片保持自身高度，不被拉伸 */
-  column-count: auto;   /* 覆盖 style.css 遗留的多列声明 */
-}
-```
-
-- ≥1200px 三列、≥640px 两列、<640px 仍两列（手机上也保持左右并排）；
-- `align-items: start` 让每张卡片按自身高度排版，行内底部允许参差（真正的瀑布流需要 JS 测高或 CSS `grid-template-rows: masonry`，后者尚未进入稳定版）；
-- `ui_check` 增加断言：Post 01 与 Post 02 必须同一行且 x 不同，防止回退成上下堆叠。
+- `lib/masonry.ts`：按列高估算（首图 4/5、第二张起 1/1、帖头 ≈96、标签 ≈28；gap 常量与 CSS 同源）把帖子放进当前最矮的列；`ResizeObserver` 实测高度回填覆盖估算值；卡片以 `aspectRatio` 内联占位，避免高度跳动；
+- `lib/reveal.ts` + `composables/useMasonry.ts`：按「组」挂载（IntersectionObserver，root = `.scroll-area`，`rootMargin: 1000px`），离开视口卸载并保留估算高度占位；**触发阈值为「总组数 > 24 或 挂载带内组数 > 24」**（`WINDOW_GROUP_THRESHOLD`），未过阈值时全量挂载（默认 mock 只有 19 个 `post_id`、最多 18 组 → 默认路径 `data-windowed=0`）；
+- `lib/scrollAnchor.ts`：切源 / 排序 / 筛选 / 分页前后取锚点，新布局落地后 `scrollTop` 以 `instant` 复位（不用 smooth，避免视觉被弹飞）；
+- 断点不变：≥1200px 三列、≥640px 两列、<640px 仍两列（手机上也保持左右并排）；
+- `content-visibility: auto` 只作辅助（Safari 未支持，窗口化必须独立成立）；
+- 旧路径保留：关闭特性开关 `windowedMasonry` 即回退行优先 Grid；`ui_check` 仍断言「相邻帖子左右并排」，`perf_check` 断言 B6（DOM 节点 < 6000、窗口化后 < 2000、单屏 PostCard ≤ 24）与 B1 / B4。

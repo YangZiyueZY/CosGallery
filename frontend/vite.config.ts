@@ -13,7 +13,9 @@ const proxy = {
 }
 
 export default defineConfig({
-  plugins: [vue()],
+  // 全仓组件均为 <script setup>（Composition API），无 Options API 用法：
+  // 关掉 Options API 支持可让 @vue/runtime-core 在构建期裁掉 applyOptions / data / methods 等分支。
+  plugins: [vue({ features: { optionsAPI: false } })],
   resolve: {
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) }
   },

@@ -1,97 +1,318 @@
 /* ==========================================================================
-   COS 档案 · Cos 写真展廊 — Design Tokens
-   白日写真（默认亮色）：奶油纸白 + 胭脂绯红 + 暖墨
-   夜间展廊（暗色）：暗房墨 + 低饱和绯红 + 暖白相纸字
+   COS 档案 · Cos 写真展廊 — 设计令牌（唯一真源 / Single Source of Truth）
+
+   视觉方案：B —— 黄黑工业风（暗色为默认视觉，酸黄 #d8fa00 为唯一强调色）
+   亮色（白日写真：奶油纸白 + 胭脂绯红）保留为 [data-theme="light"] 适配分支。
+
+   约定（后续所有样式文件必须遵守）：
+   1. 颜色 / 形状 / 字体 / 间距 / 动效 / 层级 **只在本文件定义**，
+      其他文件（style.css / app.css / gallery-theme.css / 组件）只允许 var() 引用。
+   2. 主题相关令牌（颜色、阴影、网点、纸纹）在「暗色」与「亮色」两段各写一份，
+      两段变量名必须一一对应；主题无关令牌只写在 §1 的 :root 里。
+   3. 禁止在组件里写死 #fff / #000 的网点或纸纹色，一律走 var(--dot-a) / var(--hatch)。
+   4. 媒体查询里的断点值无法用变量，集中在下方注释里登记（见 §7）。
+
+   引入顺序（见 src/main.ts）：tokens.css → style.css → app.css → gallery-theme.css
    ========================================================================== */
 
+/* ==========================================================================
+   §1 主题无关常量：字体 / 字号 / 间距 / 形状 / 动效 / 层级
+   ========================================================================== */
+:root {
+  /* ---------- 字体：零 webfont，全部系统字体栈（避免 FOIT / 额外请求） ---------- */
+  --sans: system-ui, -apple-system, "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  --condensed: Impact, "Arial Narrow", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Noto Sans Mono CJK SC", "Noto Color Emoji", "Segoe UI Emoji", "Apple Color Emoji", monospace;
+  --serif: "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", "STSong", Georgia, serif;
+
+  /* ---------- 字号 ---------- */
+  --fs-label-sm: 10px;
+  --fs-label: 11px;
+  --fs-meta: 13px;
+  --fs-body: 15px;
+  --fs-lg: 18px;
+  --fs-xl: 24px;
+  --fs-2xl: 32px;
+  --fs-title: clamp(26px, 2.4vw, 36px);
+
+  /* ---------- 间距阶梯 ---------- */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --s7: 48px;
+  --s8: 64px;
+  --s9: 96px;
+
+  /* ---------- 布局 ---------- */
+  --page-max: 1520px;
+  --gutter: clamp(20px, 3.2vw, 48px);
+  --masthead-h: 64px;
+  --gap-masonry: 16px;
+  --gap-masonry-sm: 10px;
+
+  /* ---------- 形状：非对称圆角 6px 20px 是全站签名 ---------- */
+  --r-sm: 8px;
+  --r-inner: 9px;
+  --r-card: 14px;
+  --r-lg: 22px;
+  --r-shell: 20px;
+  --r-card-asym: 6px 20px;
+  --r-avatar: 0 9px;
+  --r-avatar-lg: 0 12px;
+  --r-chip: 999px;
+  --r1: 6px;
+  --r2: 10px;
+
+  /* ---------- 斜切（标题 / 滑块指示） ---------- */
+  --skew-text: -10deg;
+  --skew-slider: -22deg;
+
+  /* ---------- 网点纹理：5px 平铺，两片错位 2.5px 叠放 ---------- */
+  --dot-light: radial-gradient(circle, rgba(255, 255, 255, .032) 0 .75px, transparent 1.65px);
+  --dot-dark: radial-gradient(circle, rgba(28, 24, 20, .055) 0 .75px, transparent 1.65px);
+  --dot-s: 5px;
+
+  /* ---------- 钥匙线宽度（颜色随主题） ---------- */
+  --keyline-w: 2px;
+
+  /* ---------- 常暗房（灯箱 / 视频舞台）：不随主题翻转，双主题同一套取值 ---------- */
+  --room-bg: #0B0A0C;
+  --room-ink: #F3EEE6;
+  --room-panel: #1A1A1A;
+  --room-accent: #d8fa00;
+
+  /* ---------- XP 进度条专用蓝渐变：与强调色区分语义，双主题同值 ---------- */
+  --xp-gradient: linear-gradient(90deg, #4A64FA 0%, #3F8AF2 28%, #30A5FA 55%, #14C6FD 100%);
+
+  /* ---------- 动效：时长 ---------- */
+  --dur-1: 140ms;          /* 按压 / 微交互 */
+  --dur-2: 180ms;          /* hover / 浮层内淡入 */
+  --dur-3: 220ms;          /* 常规 */
+  --dur-panel: 260ms;      /* 浮层打开 / 对话框弹出 / 上下文条 */
+  --dur-sheet: 280ms;      /* 移动抽屉 / 排序滑块 / 落位脉冲 */
+  --dur-slider: 340ms;     /* 频道滑动指示块 */
+  --dur-morph: 320ms;      /* 卡片 → 详情 morph 正向 */
+  --dur-morph-back: 210ms; /* 详情 → 卡片 回飞 */
+  --dur-enter: 460ms;      /* 卡片入场级联 */
+  --enter-step: 26ms;      /* 级联步进（上限 12 张） */
+  --dur: var(--dur-3);     /* 兼容旧引用 */
+  --dur-fast: var(--dur-1);/* 兼容旧引用 */
+
+  /* ---------- 动效：缓动 ---------- */
+  --ease-out: cubic-bezier(.16, 1, .3, 1);      /* 位移 / 尺寸主缓动 */
+  --ease-snappy: cubic-bezier(.2, .85, .3, 1);  /* 按压与短距离 */
+  --ease: cubic-bezier(.22, 1, .36, 1);         /* morph 正向（兼容旧引用） */
+  --ease-morph: var(--ease);
+  --ease-back: cubic-bezier(.32, 0, .22, 1);    /* 回飞 / 抽屉回弹 */
+  --ease-linear: linear;                        /* spinner / shimmer 循环 */
+
+  /* ---------- z-index 层级表（新代码一律用 var(--z-*)，禁止再写裸数字） ---------- */
+  --z-bg: 0;          /* 背景装饰层 */
+  --z-shell: 5;       /* 应用外壳 */
+  --z-main: 10;       /* 主内容 */
+  --z-context: 20;    /* 上下文横幅 */
+  --z-header: 40;     /* 吸顶页头 */
+  --z-fab: 45;        /* 返回顶部 FAB */
+  --z-overlay: 80;    /* 详情浮层 */
+  --z-drawer: 90;     /* 移动导航抽屉 */
+  --z-lightbox: 100;  /* 全屏灯箱 */
+  --z-dialog: 120;    /* 确认 / 设置对话框 */
+  --z-morph: 130;     /* morph 飞行层 */
+  --z-toast: 150;     /* toast */
+  --z-noscript: 200;  /* 无脚本兜底 */
+  /* 卡片内部层级：只相对卡片自身，不进全局层表 */
+  --z-card-meta: 1;   /* 视频角标等次要标签 */
+  --z-card-badge: 2;  /* 位次角标 / 移除按钮 */
+  --z-card-action: 3; /* 帖号角标 / 悬浮操作组 */
+}
+
+/* ==========================================================================
+   §2 暗色主视觉（方案 B 黄黑工业风）—— 默认主题
+   同时也是 [data-theme="dark"] 的取值，保证 JS 显式写 dark 时一致。
+   ========================================================================== */
 :root,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* ---------- 底色阶梯 ---------- */
+  --bg: #000000;          /* 页面底 */
+  --surface: #0f0f0f;     /* 内容 / 面板底（--bg-content） */
+  --surface-2: #090909;   /* 抬升 / 内凹 */
+  --surface-3: #1a1a1a;   /* 浮起层（卡片 hover / 菜单） */
+  --surface-head: #222222;/* 面板头 */
+  --chip-bg: #1b1b1b;     /* chip / 标签底 */
+  --photo-bg: #141414;    /* 卡片媒体区占位（--bg-card） */
+  --night: #000000;       /* 暗房底 */
+
+  /* ---------- 文字五档 ---------- */
+  --ink: #ffffff;
+  --ink-2: #e7e7e7;
+  --ink-3: #c8c8c8;
+  --muted: #989898;
+  --placeholder: #999999;
+
+  /* ---------- 线 ---------- */
+  --line: #2c2c2c;        /* 分隔线 */
+  --line-strong: #333333; /* 描边环 */
+  --line-card: #3b3b3b;   /* 卡片描边 */
+  --keyline: #000000;     /* 黑色钥匙线：只给浮层壳 / 按钮 / 对话框 / 强调框 */
+  --card-border-w: 2px;
+
+  /* ---------- 倒角高光：只能「更亮」，不能「更白」 ---------- */
+  --bevel-top: #454545;
+  --bevel-mid: #373737;
+
+  /* ---------- 强调色（酸黄）与透明度阶梯 ---------- */
+  --accent: #d8fa00;
+  --accent-hover: #e6ff2e;
+  --accent-ink: #d8fa00;
+  --accent-soft: rgba(216, 250, 0, .14);
+  --accent-10: rgba(216, 250, 0, .10);
+  --accent-15: rgba(216, 250, 0, .15);
+  --accent-22: rgba(216, 250, 0, .22);
+  --accent-38: rgba(216, 250, 0, .38);
+  --accent-55: rgba(216, 250, 0, .55);
+  --on-accent: #000000;
+
+  /* ---------- 语义色 ---------- */
+  --ok: #9fd300;
+  --danger: #e23b24;
+
+  /* ---------- 玻璃 / 遮罩 ---------- */
+  --glass-bg: rgba(0, 0, 0, .74);   /* 页头毛玻璃底（仅 ≥961px 启用模糊） */
+  --glass-solid: #000000;           /* 窄屏实底 */
+  --lb-scrim: rgba(0, 0, 0, .78);
+
+  /* ---------- 纹理：网点 / 纸纹 / 警条 ---------- */
+  --dot-a: var(--dot-light);
+  --hatch: repeating-linear-gradient(39.8deg, rgba(255, 255, 255, .045) 0 2px, transparent 2px 9px);
+  --hazard: repeating-linear-gradient(-55deg, var(--accent) 0 10px, #050505 10px 20px);
+
+  /* ---------- 压在图片上的角标：不透明底（禁用 backdrop-filter） ---------- */
+  --badge-bg: #141414;
+  --badge-ink: #ffffff;
+  --badge-line: rgba(255, 255, 255, .18);
+
+  /* ---------- 阴影：硬边为主，长投影只给浮层 ---------- */
+  --shadow-card: inset 1px 1px 0 var(--bevel-top), 0 8px 24px -14px rgba(0, 0, 0, .60);
+  --shadow-card-hover: inset 1px 1px 0 var(--bevel-top), 0 14px 36px -14px rgba(0, 0, 0, .72);
+  --shadow-float: 0 20px 52px -18px rgba(0, 0, 0, .72);
+  --panel-shadow: inset 1px 1px 0 var(--bevel-top), 0 0 0 2px var(--keyline), 0 14px 36px -16px rgba(0, 0, 0, .70);
+  --shadow-overlay: 0 32px 90px -10px rgba(0, 0, 0, .86);
+  --shimmer-highlight: rgba(255, 255, 255, .045);
+
+  /* ---------- 兼容 style.css / app.css 的旧变量名 ---------- */
+  --paper: var(--bg);
+  --paper-2: var(--surface);
+  --paper-3: var(--surface-2);
+  --text: var(--ink);
+  --text-2: var(--ink-2);
+}
+
+/* ==========================================================================
+   §3 亮色适配分支（白日写真：奶油纸白 + 胭脂绯红）
+   结构与 §2 一一对应，只换取值；组件 CSS 零分支。
+   ========================================================================== */
 [data-theme="light"] {
   color-scheme: light;
+
   --bg: #F5F1EA;
   --surface: #FCFAF5;
   --surface-2: #ECE5DA;
-  --glass-bg: rgba(252, 250, 245, .88);
+  --surface-3: #FFFFFF;
+  --surface-head: #EAE3D6;
+  --chip-bg: #EFE8DC;
+  --photo-bg: #EAE4DA;
+  --night: #0B0A0C;
+
   --ink: #1C1814;
   --ink-2: #4F463C;
+  --ink-3: #62584B;
   --muted: #6B6154;
   --placeholder: #7D7264;
+
   --line: #E3DBCF;
   --line-strong: #C4B8A6;
+  --line-card: #D8CFC0;
+  --keyline: #1C1814;      /* 亮色用墨色代替纯黑，避免页面变黑白漫画 */
+  --card-border-w: 1.5px;  /* 亮色描边减细 */
+
+  --bevel-top: rgba(255, 255, 255, .85);
+  --bevel-mid: rgba(255, 255, 255, .50);
+
   --accent: #B52B36;
   --accent-hover: #9B202B;
   --accent-ink: #8E1D27;
   --accent-soft: #F5E3E1;
+  --accent-10: rgba(181, 43, 54, .10);
+  --accent-15: rgba(181, 43, 54, .15);
+  --accent-22: rgba(181, 43, 54, .22);
+  --accent-38: rgba(181, 43, 54, .38);
+  --accent-55: rgba(181, 43, 54, .55);
   --on-accent: #FFFFFF;
+
   --ok: #2E6B4E;
   --danger: #C62828;
-  --photo-bg: #EAE4DA;
-  --night: #0B0A0C;
 
-  /* 兼容 style.css / app.css 的旧变量名 */
-  --paper: var(--bg);
-  --paper-2: var(--surface);
-  --paper-3: var(--surface-2);
-  --text: var(--ink);
-  --text-2: var(--ink-2);
+  --glass-bg: rgba(252, 250, 245, .88);
+  --glass-solid: #FCFAF5;
+  --lb-scrim: rgba(11, 10, 12, .72);
 
-  /* 形状 / 阴影 / 动效 */
-  --r-card: 14px;
-  --r-inner: 9px;
-  --r-chip: 999px;
-  --r1: 6px;
-  --r2: 10px;
+  --dot-a: var(--dot-dark);
+  --hatch: repeating-linear-gradient(39.8deg, rgba(28, 24, 20, .05) 0 2px, transparent 2px 9px);
+  --hazard: repeating-linear-gradient(-55deg, var(--accent) 0 10px, #1C1814 10px 20px);
+
+  --badge-bg: #FFFFFF;
+  --badge-ink: #1C1814;
+  --badge-line: rgba(28, 24, 20, .18);
+
   --shadow-card: 0 1px 2px rgba(28, 24, 20, .03), 0 6px 20px -12px rgba(28, 24, 20, .09);
   --shadow-card-hover: 0 12px 32px -14px rgba(28, 24, 20, .18), 0 3px 8px -4px rgba(28, 24, 20, .06);
   --shadow-float: 0 18px 48px -18px rgba(28, 24, 20, .22);
+  --panel-shadow: inset 1px 1px 0 var(--bevel-top), 0 0 0 2px var(--keyline), 0 8px 24px -14px rgba(28, 24, 20, .14);
+  --shadow-overlay: 0 24px 70px -20px rgba(28, 24, 20, .40);
   --shimmer-highlight: rgba(252, 250, 245, .85);
-  --lb-scrim: rgba(11, 10, 12, .72);
-
-  /* 字体与排版 */
-  --serif: "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", "STSong", Georgia, serif;
-  --sans: system-ui, -apple-system, "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
-  --fs-title: clamp(26px, 2.4vw, 36px);
-  --masthead-h: 64px;
-  --page-max: 1520px;
-  --gutter: clamp(20px, 3.2vw, 48px);
-  --dur: 220ms;
-  --dur-fast: 160ms;
-  --ease: cubic-bezier(.22, 1, .36, 1);
-}
-
-[data-theme="dark"] {
-  color-scheme: dark;
-  --bg: #121013;
-  --surface: #1B191E;
-  --surface-2: #27242B;
-  --glass-bg: rgba(27, 25, 30, .86);
-  --ink: #F3EEE6;
-  --ink-2: #CFC7BB;
-  --muted: #A89E91;
-  --placeholder: #9A9084;
-  --line: #2C2930;
-  --line-strong: #4A4550;
-  --accent: #E05260;
-  --accent-hover: #EA6976;
-  --accent-ink: #FF8E99;
-  --accent-soft: rgba(224, 82, 96, .15);
-  --on-accent: #160B0D;
-  --ok: #52B788;
-  --danger: #FF6B6B;
-  --photo-bg: #1E1C22;
-  --night: #0B0A0C;
 
   --paper: var(--bg);
   --paper-2: var(--surface);
   --paper-3: var(--surface-2);
   --text: var(--ink);
   --text-2: var(--ink-2);
-
-  --shadow-card: 0 1px 0 rgba(255, 255, 255, .025) inset, 0 8px 24px -14px rgba(0, 0, 0, .55);
-  --shadow-card-hover: 0 14px 36px -14px rgba(0, 0, 0, .65);
-  --shadow-float: 0 20px 52px -18px rgba(0, 0, 0, .65);
-  --shimmer-highlight: rgba(255, 255, 255, .045);
 }
 
+/* ==========================================================================
+   §7 断点登记（媒体查询里不能用变量，断点值硬编码但只登记在这里）
+   目标断点：961 / 960 / 720 / 600 / 480 / 374 / 360
+   现状：style.css 与 gallery-theme.css 仍在用 1199 / 1099 / 900 / 639，
+        迁移到目标断点由后续壳层 / 卡片任务统一处理，本文件只同步 header 高度。
+   ========================================================================== */
 @media (max-width: 900px) {
   :root { --masthead-h: 56px; }
+}
+
+/* ==========================================================================
+   §8 prefers-reduced-motion 全局兜底（令牌层，最先加载）
+   验收口径（perf_check B13）：reduce 下「运行中的 transform / opacity 动画数 = 0」，
+   而灯箱开 / 切 / 关、收藏等功能全部可用。
+
+   - 组件内已有的 reduce 分支（PhotoCard / PostCard / SkeletonGrid / ContextBar /
+     ChannelTabs / LightboxPane ...）继续保留：它们表达的是「具体该省掉什么」。
+   - 这里再兜一层 * / ::before / ::after，是为了覆盖任何漏写的动画与过渡
+     （hover 位移、浮层 opacity/visibility、滚动进度线、spinner 等）。
+   - 用 animation:none 而不是把时长压到 .01ms：后者仍会创建 CSSAnimation，
+     且在无限循环 / 状态反复变化时可能重新变成 running；none 直接不产生动画。
+   - 功能路径不依赖动画结束事件：morph 在 lib/morph.ts 里按 reduce 整段短路，
+     灯箱 / 收藏 / 筛选都只由状态驱动，关掉动效后仍可用。
+   ========================================================================== */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
 }

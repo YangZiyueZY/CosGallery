@@ -1,34 +1,131 @@
 #!/usr/bin/env node
 /**
- * UI 验收 v3（前端迁移到 Vue 3 后）：chromium headless + CDP，真实页面 + 真实 API。
+ * UI 验收 v4（前端重构后）：chromium headless + CDP，真实页面 + 真实 API。
  *
- * 覆盖（原 38 项里保留下来的部分，删掉 downloads / schedules 与 /api/config 相关断言）：
+ * 断言口径（R12 两段式）：基础组永久开 → total == 51 + ΔN_base(5) 且 failed 必须为 0；
+ * 性能组 P1–P8 走 --perf（默认关，未跑记 skipped、不计入 total）。
+ *
+ * 覆盖（v3 的 51 项里只改写因新布局失效的项，其余一律不动）：
  *   1. 三个页面 x 1440x900 / 390x844 截图（含灯箱、抽屉、筛选行滚动）；
  *   2. console error / 未捕获异常 / 失败请求 / 外链资源；
  *   3. documentElement.scrollWidth <= innerWidth（无横向溢出）；
  *   4. 导航定身：window.scrollY 恒 0、masthead 位置不变、滚动只发生在 .scroll-area；
- *   5. 画廊图片可解码；数量「全部」请求不带 count，卡片数 = feed images 数；
+ *   5. 画廊图片可解码；数量「全部」请求不带 count；组数语义见窗口化瀑布流（data-* 与 DOM 自洽）；
  *   6. 灯箱：打开 / 原图 / → 切换 / Esc 关闭 + 滚动锁；
  *   7. 390 抽屉：开关 / 3 个导航项 / 跳转自动关闭；筛选行可横向滚动；
  *   8. 设置项持久化（localStorage）与图片来源 direct/proxy 生效；
  *   9. 收藏（IndexedDB）：收藏一张 → 收藏页出现 → 移除 → 空状态。
  *
+ * ============================================================================
+ * T5-2 改动记录：每组都写清「为什么旧断言不再成立」，只换断言口径、不放宽语义；
+ * 上游反馈的 6 组问题对应 a) ~ f)，文内 `文件头 X)` 回指这里。
+ * ============================================================================
+ *
+ * a) `#feedGrid > .post-card` → 改为后代选择器 `#feedGrid .post-card`（并从 .mas-col 分列读取）
+ *    旧：帖子卡是 #feedGrid 的直接子节点。新：窗口化瀑布流结构是
+ *        `#feedGrid > .mas-col > .mas-cell > .post-card`（列分片 + 按组挂载），直接子选择器
+ *        一个都命不中 → 「相邻帖子左右并排」断言报错「帖子不足 2 个」（实测确认）。
+ *    注：`.masonry--posts > .post-card{margin-bottom:0}` 已无用（.post-card 自带 margin:0），
+ *        那是 CSS，不在本脚本里。
+ *
+ * b) `#kindTabs`（来源行）现在只装「非排序来源」
+ *    旧：热门 / 最新 与 日榜 / 周榜 / 月榜 / 搜索 同在 #kindTabs，读 `#kindTabs .tab.is-active`。
+ *    新：R6 裁决把 热门 / 最新 提升到头部 `SortSegmented`（`.sort-seg__btn.is-active` /
+ *        `[data-sort-id]`），#kindTabs 只剩其余来源 → 默认（热门）时 `#kindTabs .tab.is-active` 恒空，
+ *        `activeSourceTab` 系列会读到空串。
+ *    改：`activeSourceTab` 先读排序分段的 is-active 再回落来源行；新增 `sortIds / kindIds`；
+ *        加一条基础断言（排序项不得在来源行重复出现、默认活动排序 = hot）。
+ *
+ * c) 已挂载 `.post-card` 数可能 > 24（顶部兜底带）
+ *    旧（20-smoothness §5.2）：断言「屏内 PostCard 数 6–24」。
+ *    新：useMasonry 的挂载带 = 视口高 + 上下各 1000px 预挂载带（lib/reveal.ts），
+ *        单屏估算过阈值后还会整组多挂（composables/useMasonry.ts 的 mountedGroups 兜底）→
+ *        硬卡 ≤ 24 会把合法实现判红。
+ *    改：不卡 24；改断言 `#feedGrid` 的 data-mounted-groups / data-placeholder-groups /
+ *        data-total-groups / data-windowed 与真实 DOM 自洽（见下面的基础断言）。
+ *
+ * d) 「卡片数 = feed images 数」不再成立
+ *    旧：`.photo-card` 数 == feed images 数；「选 40 张时卡片数被截断为 40」。
+ *    新：只有已挂载的 PostCard 才渲染 `.photo-card`，且治理过滤还会再少几张 →
+ *        `.photo-card` 数是「已挂载组里的可见图片数」，既不是 feed images 数也不是 40
+ *        （实测：全部 26 vs 30、选 40 张时 36）。
+ *    改：语义换成组数，且期望值由脚本用 /api/feed 的数据独立算（不拿页面数字反推页面）：
+ *        · 选 N 张 → /api/feed 原始 images == N（截断语义仍在），页面总组数 == 这 N 张按
+ *          「治理过滤 + 按 post_id 分组」算出的可见帖数；
+ *        · 「全部」→ 请求仍不带 count；总组数同样独立核对；屏内已挂载 ≥ 6 组。
+ *
+ * e) 治理过滤会改数量（settings.hideAi 默认 true）
+ *    旧：fixture 没有 is_ai 字段，数量断言可以直接对 feed images 数。
+ *    新：tests/fixtures/feed-v2.json 含 is_ai=true 的帖（80003636，4 张图）与 2 条
+ *        republish_authorization=1 的帖（79870131 / 79950122）；hideAi 默认 true 会隐藏那 4 张，
+ *        首屏 30 张 → 26 张 / 12 组。--legacy 模式 fixture 没有这些字段，过滤不应生效（0 张隐藏）。
+ *    改：**不** seed localStorage 关掉 hideAi（那会放宽语义）；改为按 lib/governance.ts 的规则
+ *        在 Node 侧独立算期望组数（is_ai===true，图片层或所属帖层，缺失字段一律不隐藏），
+ *        并加一条基础断言核对三种情形：AI 帖被隐藏 / 缺 is_ai 字段不隐藏 / 禁止转载帖不被隐藏。
+ *
+ * f) 品牌资产换成 /icon-64.svg + icon-*.png + /manifest.webmanifest（旧 /favicon.svg 已删）
+ *    旧脚本没有图标断言，只有「外链资源」总断言（请求主机白名单）。
+ *    改：外链断言保持不动（og:image / twitter:image 是相对路径，不会产生外链请求）；
+ *        另加一条基础断言：icons / apple-touch-icon / manifest 全是站内相对路径、无 /favicon.svg、
+ *        manifest 可取且 start_url 为相对路径、og:image 解析后同源。
+ *
+ * g) 灯箱可能改成异步组件（App.vue 用 defineAsyncComponent 懒加载，首次点开才下 chunk）
+ *    旧：点开卡片后固定 sleep(1500) 再读 #lightbox —— 同步组件时够用。
+ *    新：异步挂载 + 首次解码，固定 sleep 在负载高时会读到「还没挂上」，误红。
+ *    改：换成轮询等待器（waitForLightboxOpen / Decoded / SrcChange / Closed），
+ *        **只放宽等待时间**，「打开 / 原图 / 已解码 / 标题计数原图链接 / 锁滚动 / → 切图 / Esc 关闭」
+ *        这些断言一条都没有放宽。
+ *
+ * ΔN_base = 5（永久开、计入 total）：品牌资产 / 排序-来源分段结构 / 治理过滤语义 /
+ *            窗口化瀑布流结构自洽 / 列内 DOM 顺序不变量。
+ *            被新布局打破的 3 条（相邻帖子并排、选 40 张截断、全部组数）是改写不是新增。
+ *
+ * --perf（默认关）：打开后起子进程跑 tests/perf_check.mjs（同一 --base），把它的
+ *   B1/B2/B4/B5/B6/B7/B12/B13 结果按 P1–P8 归组计入 total；未带 --perf 时 P1–P8 记 skipped、
+ *   不计入 total（report.json 的 skipped / perf 字段可查）。
+ *
  * 用法：
  *   node tests/ui_check.mjs --base http://127.0.0.1:4173
  *   node tests/ui_check.mjs --base http://127.0.0.1:4173 --api http://127.0.0.1:8974
  *   node tests/ui_check.mjs --base http://127.0.0.1:4173 --out tests/screenshots
+ *   node tests/ui_check.mjs --base http://127.0.0.1:4173 --perf        # 追加性能组 P1–P8
  * 退出码 0 = 全部通过。
  */
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const args = new Map();
-for (let i = 2; i < process.argv.length; i += 2) {
-  const key = process.argv[i].replace(/^--/, '');
-  args.set(key, process.argv[i + 1]);
+// 参数解析：`--key value` 与裸开关 `--flag`（如 --perf）两种写法都支持；
+// 旧写法只认成对参数，遇到 `--perf` 会把下一个参数当成它的值，从而吞掉 --base。
+for (let i = 2; i < process.argv.length; i += 1) {
+  const raw = process.argv[i];
+  if (!raw.startsWith('--')) continue;
+  const eq = raw.indexOf('=');
+  if (eq > 0) {
+    args.set(raw.slice(2, eq), raw.slice(eq + 1));
+    continue;
+  }
+  const key = raw.slice(2);
+  const next = process.argv[i + 1];
+  if (next === undefined || next.startsWith('--')) {
+    args.set(key, 'true');
+    continue;
+  }
+  args.set(key, next);
+  i += 1;
 }
+/** 开关取值：未出现 / 0 / false / no / off 都算关 */
+function flagOf(name) {
+  const value = args.get(name);
+  if (value === undefined) return false;
+  const text = String(value).trim().toLowerCase();
+  return !(text === '' || text === '0' || text === 'false' || text === 'no' || text === 'off');
+}
+/** 本脚本所在目录（性能组要起 tests/perf_check.mjs 子进程） */
+const TESTS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const BASE = (args.get('base') || 'http://127.0.0.1:4173').replace(/\/$/, '');
 /** 直连 API（默认走整站同源代理；给了 --api 就绕过站点，从后端取对照数据） */
 const API = (args.get('api') || BASE).replace(/\/$/, '');
@@ -54,6 +151,35 @@ const PROVIDER_IMAGE_HINTS = {
   kuro: 'kurobbs.com',
   bilibili: 'hdslb.com'
 };
+
+/* ------------------------------------------------------------------ */
+/* 断言口径与开关（R12 两段式；改动原因见文件头 T5-2 改动记录）           */
+/* ------------------------------------------------------------------ */
+/** v3 基线断言数（_plan/sections/40-roadmap.md §3.1 的 51 项） */
+const BASELINE_BASE_CHECKS = 51;
+/** 本轮新增的永久性基础断言数（文件头 ΔN_base 的 5 条） */
+const DELTA_BASE_CHECKS = 5;
+/** 写过 localStorage 之后、未被显式改过的治理默认值（stores/settings.ts DEFAULT_SETTINGS.hideAi） */
+const HIDE_AI_BY_DEFAULT = true;
+/** --perf 开关（默认关）：打开才跑性能组，未跑记 skipped、不计入 total */
+const PERF = flagOf('perf');
+/** 性能组 P1–P8 与 tests/perf_check.mjs 的 B 编号对应关系（20-smoothness §5.1） */
+const PERF_GROUPS = [
+  { id: 'P1', b: 'B1', label: 'perf 滚动帧率（5s rAF 采样：均值 ≥ 55fps、慢帧 ≤ 2）' },
+  { id: 'P2', b: 'B2', label: 'perf 长任务（首屏后 10s：无 > 200ms、> 50ms ≤ 3）' },
+  { id: 'P3', b: 'B4', label: 'perf CLS（首屏 < 0.1、交互后 < 0.05）' },
+  { id: 'P4', b: 'B5', label: 'perf LCP（本地 mock < 1.2s）' },
+  { id: 'P5', b: 'B6', label: 'perf DOM 节点数与单屏 PostCard 数' },
+  { id: 'P6', b: 'B7', label: 'perf 图片缩略策略与首屏字节' },
+  { id: 'P7', b: 'B12', label: 'perf 连开连关灯箱 20 次无残留' },
+  { id: 'P8', b: 'B13', label: 'perf reduced-motion 下可用且无动画' }
+];
+/** skipped 记录：不计入 total，写进 report.json 供人工核对 */
+const SKIPPED = [];
+function skip(name, reason) {
+  SKIPPED.push({ name, reason: reason === undefined ? '' : String(reason) });
+  console.log('[SKIP] ' + name + (reason ? ' :: ' + String(reason).slice(0, 200) : ''));
+}
 
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -118,9 +244,36 @@ async function fetchJson(url, init) {
   return { status: response.status, body };
 }
 
+/**
+ * 等调试端口空出来：上一轮 browser 刚被 kill 时端口可能还在监听，
+ * 新 chromium 会因为端口被占直接退出（表现为「20s 内未启动调试端口」）。
+ * 返回 true = 端口已空（连接被拒），false = 等到超时仍在监听。
+ */
+async function waitPortFree(timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      await fetchJson('http://127.0.0.1:' + PORT + '/json/version');
+    } catch {
+      return true;
+    }
+    await sleep(300);
+  }
+  return false;
+}
+
 async function launchChrome(profileDir) {
   const profile = profileDir || fs.mkdtempSync('/tmp/ui-check-chrome-');
-  const child = spawn(
+  // 低内存机器上 chromium 冷启动可能超过 20s：先等端口空出来，再给 40s，失败重试 3 次；
+  // 只是让「起浏览器」这步稳一点，断言一条没改。
+  const ATTEMPTS = 3;
+  const START_TIMEOUT = 40000;
+  let lastError = null;
+  for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
+    if (!(await waitPortFree(15000))) {
+      console.log('[warn] 调试端口 ' + PORT + ' 仍被占用（可能上一轮浏览器没退干净）');
+    }
+    const child = spawn(
     CHROME,
     [
       '--headless',
@@ -137,24 +290,65 @@ async function launchChrome(profileDir) {
     ],
     { stdio: ['ignore', 'ignore', 'pipe'] }
   );
-  child.stderr.on('data', () => {});
-  const deadline = Date.now() + 20000;
-  while (Date.now() < deadline) {
-    try {
-      const version = await fetchJson('http://127.0.0.1:' + PORT + '/json/version');
-      return { child, version: version.body };
-    } catch {
-      await sleep(200);
+    child.stderr.on('data', () => {});
+    const deadline = Date.now() + START_TIMEOUT;
+    while (Date.now() < deadline) {
+      try {
+        const version = await fetchJson('http://127.0.0.1:' + PORT + '/json/version');
+        return { child, version: version.body };
+      } catch {
+        await sleep(300);
+      }
     }
+    lastError = new Error(
+      'chromium 未能在 ' + Math.round(START_TIMEOUT / 1000) + 's 内启动调试端口（第 ' + (attempt + 1) + '/' + ATTEMPTS + ' 次）'
+    );
+    console.log('[warn] ' + lastError.message);
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      /* 已经退出 */
+    }
+    await sleep(2000);
   }
-  throw new Error('chromium 未能在 20s 内启动调试端口');
+  throw lastError || new Error('chromium 启动失败');
 }
 
 async function openPage() {
-  const target = await fetchJson('http://127.0.0.1:' + PORT + '/json/new?about:blank', {
-    method: 'PUT'
-  });
-  const ws = new WebSocket(target.body.webSocketDebuggerUrl);
+  // 内存紧张时 /json/new 偶尔拿不到可用目标（上一轮浏览器还没完全退出 / 调试端点还在初始化），
+  // 直接读 body.webSocketDebuggerUrl 会抛 Invalid URL。这里重试并退回 /json/list 里已有的页面目标；
+  // 只是让「取目标」这一步稳一点，断言一条没改。
+  let target = null;
+  for (let attempt = 0; attempt < 5 && !target; attempt += 1) {
+    const response = await fetchJson('http://127.0.0.1:' + PORT + '/json/new?about:blank', {
+      method: 'PUT'
+    }).catch((error) => ({ body: { error: String((error && error.message) || error) } }));
+    const body = response && response.body;
+    if (body && body.webSocketDebuggerUrl) {
+      target = body;
+      break;
+    }
+    console.log(
+      '[warn] /json/new 未返回可用目标（' +
+        String(body ? JSON.stringify(body) : 'no body').slice(0, 120) +
+        '），' +
+        (attempt + 1) +
+        '/5 次重试'
+    );
+    await sleep(1000);
+  }
+  if (!target) {
+    const list = await fetchJson('http://127.0.0.1:' + PORT + '/json/list').catch(() => ({ body: null }));
+    const pages = (Array.isArray(list.body) ? list.body : []).filter(
+      (item) => item && item.webSocketDebuggerUrl && item.type === 'page'
+    );
+    if (pages.length) {
+      target = pages[pages.length - 1];
+      console.log('[warn] /json/new 一直失败，改用 /json/list 里已有的页面目标');
+    }
+  }
+  if (!target) throw new Error('chromium 调试端点没有可用的页面目标（/json/new 与 /json/list 都失败）');
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => {
     ws.addEventListener('open', resolve, { once: true });
     ws.addEventListener('error', reject, { once: true });
@@ -181,6 +375,18 @@ async function closeBrowser(cdp, child) {
     /* 浏览器已退出 */
   }
   child.kill('SIGKILL');
+  // 等进程真的退出、调试端口真的释放，再开下一个会话：否则下一个 chromium 会因端口被占直接退出
+  await new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    child.once('exit', finish);
+    setTimeout(finish, 6000);
+  });
+  await waitPortFree(15000);
 }
 
 /** 换到 about:blank，尽快释放上一页已解码的 4K 原图（本机可用内存只有 ~1 GB） */
@@ -407,6 +613,30 @@ function pageMetrics() {
       .call(document.querySelectorAll('.stat__num'))
       .map((el) => (el.textContent || '').trim()),
     countsActive: activeCounts,
+    feedNote: text('#feedNote'),
+    /**
+     * 窗口化瀑布流的结构探针：#feedGrid 的 data-* 与真实 DOM。
+     * 数量语义断言改读这里（文件头 c / d / e），不再数 `.photo-card`。
+     */
+    grid: (function () {
+      const el = document.querySelector('#feedGrid');
+      if (!el) return null;
+      const num = function (name) {
+        const raw = el.getAttribute(name);
+        return raw === null || raw === '' ? null : Number(raw);
+      };
+      return {
+        totalGroups: num('data-total-groups'),
+        mountedGroups: num('data-mounted-groups'),
+        placeholderGroups: num('data-placeholder-groups'),
+        windowed: el.getAttribute('data-windowed'),
+        columns: num('data-columns'),
+        domPostCards: el.querySelectorAll('.post-card').length,
+        domCells: el.querySelectorAll('.mas-cell').length,
+        domPlaceholders: el.querySelectorAll('.mas-window__placeholder').length,
+        domColumns: el.querySelectorAll('.mas-col').length
+      };
+    })(),
     gameRow: scrollBox(document.querySelector('#gameTabs')),
     kindRow: scrollBox(document.querySelector('#kindTabs')),
     providerRow: scrollBox(document.querySelector('#providerTabs')),
@@ -425,9 +655,23 @@ function pageMetrics() {
       return el ? (el.textContent || '').trim() : '';
     })(),
     activeSourceTab: (function () {
+      // R6 裁决：热门 / 最新 已从来源行提升到头部排序分段（SortSegmented，文件头 b）；
+      // 先读排序分段的 is-active，读不到再回落来源行（日 / 周 / 月榜、搜索…）
+      const sortEl = document.querySelector('.sort-seg__btn.is-active');
+      if (sortEl) return (sortEl.textContent || '').trim();
       const el = document.querySelector('#kindTabs .tab.is-active');
       return el ? (el.textContent || '').trim() : '';
     })(),
+    /** 排序分段里的全部项 id（/api/meta 的 hot / latest） */
+    sortIds: Array.prototype.map.call(
+      document.querySelectorAll('.sort-seg__btn[data-sort-id]'),
+      (el) => el.getAttribute('data-sort-id')
+    ),
+    /** 来源行里的全部项 id（现在只剩非排序来源） */
+    kindIds: Array.prototype.map.call(
+      document.querySelectorAll('#kindTabs .tab[data-source]'),
+      (el) => el.getAttribute('data-source')
+    ),
     drawer: drawer
       ? {
           open: drawer.classList.contains('is-open'),
@@ -473,6 +717,79 @@ function navHoldProbe() {
   };
   area.scrollTop = 0;
   return { canScroll: maxScroll > 10, maxScroll, delta, before, after };
+}
+
+/** 品牌资产探针：head 里的 icon / apple-touch-icon / manifest / og:image（文件头 f） */
+function headAssets() {
+  const abs = (href) => {
+    try {
+      return new URL(href, location.href).href;
+    } catch {
+      return String(href || '');
+    }
+  };
+  const links = Array.prototype.map.call(document.querySelectorAll('link[rel]'), (el) => {
+    const href = el.getAttribute('href') || '';
+    return { rel: (el.getAttribute('rel') || '').toLowerCase(), href, abs: abs(href) };
+  });
+  const metas = Array.prototype.map.call(document.querySelectorAll('meta[property], meta[name]'), (el) => ({
+    key: (el.getAttribute('property') || el.getAttribute('name') || '').toLowerCase(),
+    content: el.getAttribute('content') || ''
+  }));
+  const og = metas.find((meta) => meta.key === 'og:image') || { content: '' };
+  const tw = metas.find((meta) => meta.key === 'twitter:image') || { content: '' };
+  return {
+    title: document.title,
+    icons: links.filter((link) => link.rel === 'icon' || link.rel === 'shortcut icon'),
+    apple: links.filter((link) => link.rel === 'apple-touch-icon'),
+    manifest: links.filter((link) => link.rel === 'manifest'),
+    faviconSvg: links.filter((link) => /favicon\.svg/.test(link.href)),
+    ogImage: og.content,
+    ogImageAbs: og.content ? abs(og.content) : '',
+    twitterImage: tw.content
+  };
+}
+
+/**
+ * 瀑布流 DOM 顺序探针：每列里已挂载的 .post-card（含 data-post 键与几何）。
+ * 窗口化后 `#feedGrid > .post-card` 不再成立（文件头 a），必须走 `.mas-col` 分列读取；
+ * windowedMasonry 开关关掉回退旧 Grid 时没有 .mas-col，用 flat 兜底。
+ */
+function readMasonryOrder() {
+  const grid = document.querySelector('#feedGrid');
+  if (!grid) return { columns: [], flat: [] };
+  const readCard = (el) => {
+    const box = el.getBoundingClientRect();
+    return {
+      key: el.getAttribute('data-post') || '',
+      x: Math.round(box.x),
+      y: Math.round(box.y),
+      h: Math.round(box.height)
+    };
+  };
+  const columns = Array.prototype.map.call(grid.querySelectorAll('.mas-col'), (col) =>
+    Array.prototype.map.call(col.querySelectorAll('.post-card'), readCard)
+  );
+  const flat = Array.prototype.map.call(grid.querySelectorAll('.post-card'), readCard);
+  return { columns, flat };
+}
+
+/** 排序分段 / 来源行各自的活动项（R6 裁决后的新位置，文件头 b） */
+function readSourceControls() {
+  const read = (el, attr) => ({
+    id: el.getAttribute(attr) || '',
+    active: el.classList.contains('is-active'),
+    label: (el.textContent || '').trim()
+  });
+  return {
+    sortBtns: Array.prototype.map.call(
+      document.querySelectorAll('.sort-seg__btn[data-sort-id]'),
+      (el) => read(el, 'data-sort-id')
+    ),
+    kindBtns: Array.prototype.map.call(document.querySelectorAll('#kindTabs .tab'), (el) =>
+      read(el, 'data-source')
+    )
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -581,16 +898,26 @@ async function setImagesBlocked(cdp, blocked) {
   console.log('[info] 图片请求 ' + (blocked ? '已屏蔽（纯 DOM 断言）' : '已放开（截图/解码断言）'));
 }
 
-/** 等卡片数变成期望值（切数量/切源时旧 DOM 还在，必须等新数据替换完） */
-async function waitForCardsExact(cdp, expected, timeoutMs = 25000) {
+/**
+ * 等「组数」变成期望值：切数量 / 切源时旧 DOM 还在，必须等新数据把 #feedGrid 的
+ * data-total-groups 换掉。
+ * 旧实现数 `.photo-card` 数量；窗口化后那个数只是「已挂载组里的可见图片数」，
+ * 既不是组数也不是 feed 图片数（文件头 d / e），故改成等 data-total-groups。
+ */
+async function waitForGroupsExact(cdp, expectedGroups, timeoutMs = 30000) {
   const deadline = Date.now() + timeoutMs;
   let metrics = null;
   while (Date.now() < deadline) {
     metrics = await evaluate(cdp, pageMetrics);
-    if (!metrics.boot && metrics.skeletons === 0 && metrics.cards === expected) {
+    if (
+      !metrics.boot &&
+      metrics.skeletons === 0 &&
+      metrics.grid &&
+      metrics.grid.totalGroups === expectedGroups
+    ) {
       await sleep(250);
       const again = await evaluate(cdp, pageMetrics);
-      if (again.cards === expected) return again;
+      if (again.grid && again.grid.totalGroups === expectedGroups) return again;
       metrics = again;
       continue;
     }
@@ -609,6 +936,62 @@ async function waitForCards(cdp, minCards = 1, timeoutMs = 25000) {
     await sleep(300);
   }
   return metrics;
+}
+
+/* ------------------------------------------------------------------ */
+/* 灯箱等待器（LightboxPane 可能被改成异步组件：首次点开要等一次 chunk 加载）*/
+/* 只放宽「等多久」，断言语义一条都没有放宽：仍然是打开 / 取原图 / 已解码 /   */
+/* 切图 / 关闭 / 锁滚动 那几条。                                          */
+/* ------------------------------------------------------------------ */
+/** 等灯箱进入打开态且主图 src 已写上（异步组件挂载 + 一帧落位） */
+async function waitForLightboxOpen(cdp, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  let metrics = null;
+  while (Date.now() < deadline) {
+    metrics = await evaluate(cdp, pageMetrics);
+    const lb = metrics.lightbox;
+    if (lb && lb.open === true && lb.img && lb.img.src) return metrics;
+    await sleep(200);
+  }
+  return metrics || (await evaluate(cdp, pageMetrics));
+}
+
+/** 等灯箱主图解码完成（naturalWidth > 0） */
+async function waitForLightboxDecoded(cdp, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  let metrics = null;
+  while (Date.now() < deadline) {
+    metrics = await evaluate(cdp, pageMetrics);
+    const lb = metrics.lightbox;
+    if (lb && lb.open === true && lb.img && lb.img.w > 0) return metrics;
+    await sleep(200);
+  }
+  return metrics || (await evaluate(cdp, pageMetrics));
+}
+
+/** 等灯箱主图换成另一张（按 → 切图） */
+async function waitForLightboxSrcChange(cdp, previousSrc, timeoutMs = 12000) {
+  const deadline = Date.now() + timeoutMs;
+  let metrics = null;
+  while (Date.now() < deadline) {
+    metrics = await evaluate(cdp, pageMetrics);
+    const lb = metrics.lightbox;
+    if (lb && lb.open === true && lb.img && lb.img.src && lb.img.src !== previousSrc) return metrics;
+    await sleep(200);
+  }
+  return metrics || (await evaluate(cdp, pageMetrics));
+}
+
+/** 等灯箱关闭（Esc） */
+async function waitForLightboxClosed(cdp, timeoutMs = 8000) {
+  const deadline = Date.now() + timeoutMs;
+  let metrics = null;
+  while (Date.now() < deadline) {
+    metrics = await evaluate(cdp, pageMetrics);
+    if (!metrics.lightbox || metrics.lightbox.open === false) return metrics;
+    await sleep(150);
+  }
+  return metrics || (await evaluate(cdp, pageMetrics));
 }
 
 async function evaluate(cdp, fn, ...params) {
@@ -853,7 +1236,11 @@ async function defaultQuery() {
   return { provider: provider.id, game: game.id, source: source.id };
 }
 
-async function feedImages(query) {
+/**
+ * 取 /api/feed 响应体；count 不传就是页面「全部」那条请求的形状。
+ * 期望组数在 Node 侧独立算（不拿页面自己的数字反过来断言页面）。
+ */
+async function feedBody(query, count) {
   const url =
     API +
     '/api/feed?provider=' +
@@ -861,9 +1248,115 @@ async function feedImages(query) {
     '&game=' +
     encodeURIComponent(query.game) +
     '&source=' +
-    encodeURIComponent(query.source);
+    encodeURIComponent(query.source) +
+    (count ? '&count=' + encodeURIComponent(String(count)) : '');
   const response = await fetchJson(url);
-  return ((response.body && response.body.images) || []).length;
+  return response.body && typeof response.body === 'object' ? response.body : {};
+}
+
+/**
+ * 期望清单：按前端的两条纯规则在 Node 侧独立算一遍（文件头 e）
+ *   1) lib/governance.ts 的 governanceHiddenReason（只开 hideAi、屏蔽名单为空）：
+ *      is_ai === true（图片层或所属帖层）即隐藏；字段缺失一律不隐藏（宁漏杀不错杀）；
+ *   2) stores/gallery.ts 的 createPostGroupMemo：按 post_id 分组（缺 post_id 用 url），
+ *      组顺序 = 首次出现顺序。
+ * 返回 rawImages / rawGroups / hiddenAiImages / visibleImages / groups / keys / hasAiField /
+ * restrictedRawImages（禁止转载的图，不应被隐藏）/ restrictedImages。
+ */
+function expectationOf(body, hideAi) {
+  const images = Array.isArray(body.images) ? body.images : [];
+  const posts = Array.isArray(body.posts) ? body.posts : [];
+  const postMap = new Map(posts.map((post) => [String(post.post_id), post]));
+  const isAi = (item) => !!item && item.is_ai === true;
+  const keyOf = (image) => (image.post_id ? String(image.post_id) : 'u:' + image.url);
+  const rawKeys = [];
+  const rawSeen = new Set();
+  for (const image of images) {
+    const key = keyOf(image);
+    if (!rawSeen.has(key)) {
+      rawSeen.add(key);
+      rawKeys.push(key);
+    }
+  }
+  const visible = images.filter(
+    (image) => !(hideAi && (isAi(image) || isAi(postMap.get(String(image.post_id)))))
+  );
+  const keys = [];
+  const seen = new Set();
+  for (const image of visible) {
+    const key = keyOf(image);
+    if (!seen.has(key)) {
+      seen.add(key);
+      keys.push(key);
+    }
+  }
+  const restricted = (image) => {
+    const post = postMap.get(String(image.post_id));
+    return !!post && !!post.copyright && post.copyright.republish_authorization === 1;
+  };
+  return {
+    rawImages: images.length,
+    rawGroups: rawKeys.length,
+    hiddenAiImages: images.length - visible.length,
+    visibleImages: visible.length,
+    groups: keys.length,
+    keys,
+    hasAiField:
+      images.some((image) => Object.prototype.hasOwnProperty.call(image, 'is_ai')) ||
+      posts.some((post) => Object.prototype.hasOwnProperty.call(post, 'is_ai')),
+    restrictedRawImages: images.filter(restricted).length,
+    restrictedImages: visible.filter(restricted).length
+  };
+}
+
+/** 列内 DOM 顺序必须是 feed 顺序的子序列（不重排）；返回违规说明数组（空 = 通过） */
+function columnOrderProblems(columns, keys) {
+  const index = new Map(keys.map((key, i) => [key, i]));
+  const problems = [];
+  for (let ci = 0; ci < columns.length; ci += 1) {
+    const column = columns[ci];
+    for (let i = 0; i < column.length; i += 1) {
+      const key = column[i].key;
+      if (!index.has(key)) {
+        problems.push('第 ' + (ci + 1) + ' 列出现了 feed 里没有的帖 ' + key);
+        continue;
+      }
+      if (i > 0 && index.get(column[i - 1].key) >= index.get(key)) {
+        problems.push('第 ' + (ci + 1) + ' 列顺序颠倒：' + column[i - 1].key + ' → ' + key);
+      }
+    }
+  }
+  return problems;
+}
+
+/** 在瀑布流顺序快照里按键找卡片（先分列，再退回 flat） */
+function findCard(order, key) {
+  for (const column of order.columns) {
+    const hit = column.find((card) => card.key === key);
+    if (hit) return hit;
+  }
+  return order.flat.find((card) => card.key === key) || null;
+}
+
+/** 起子进程并收集输出（--perf 跑 tests/perf_check.mjs 用） */
+function runNode(argv) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, argv, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (chunk) => {
+      out += String(chunk);
+    });
+    child.stderr.on('data', (chunk) => {
+      err += String(chunk);
+    });
+    child.on('error', (error) => {
+      resolve({ code: -1, tail: String((error && error.message) || error) });
+    });
+    child.on('close', (code) => {
+      resolve({ code: code === null ? -1 : code, tail: (out + '\n' + err).slice(-4000) });
+    });
+  });
 }
 
 async function waitDownloadFile(dir, before, timeoutMs) {
@@ -982,8 +1475,10 @@ async function downloadChecks(cdp) {
       if (card) card.click();
       return !!card;
     });
-    await sleep(1500);
-    const biliLb = (await evaluate(cdp, pageMetrics)).lightbox || {};
+    // 灯箱可能是异步组件（App.vue 用 defineAsyncComponent 懒加载）：轮询等它打开并写上主图 src，
+    // 只放宽等待时间；断言（hdslb 直链、不带 @ 缩放后缀）一条没改。
+    const biliState = await waitForLightboxOpen(cdp, 15000);
+    const biliLb = biliState.lightbox || {};
     const biliLbSrc = String((biliLb.img && biliLb.img.src) || '');
     check(
       'Bilibili 灯箱取原图（hdslb 直链，不带 @ 缩放后缀）',
@@ -992,7 +1487,7 @@ async function downloadChecks(cdp) {
     );
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-    await sleep(700);
+    await waitForLightboxClosed(cdp, 8000);
     before = new Set(fs.readdirSync(dir));
     const clickedBiliDl = await evaluate(cdp, function clickDownload() {
       const btn = document.querySelector('.photo-card__actions button[aria-label="下载"]');
@@ -1018,7 +1513,7 @@ async function downloadChecks(cdp) {
 
 
 async function interactionChecks(cdp) {
-  /* ---- 1) 数量「全部」：请求不带 count，张数与 feed 一致 ---- */
+  /* ---- 1) 数量「全部」：请求不带 count；组数语义 + 治理过滤 + 窗口化结构 ---- */
   // 纯 DOM 断言阶段：屏蔽图片下载，避免几十张 4K 原图同时解码拖垮渲染主线程
   setStage('count');
   await setImagesBlocked(cdp, true);
@@ -1027,7 +1522,89 @@ async function interactionChecks(cdp) {
   const query = await defaultQuery();
   await navigate(cdp, 'gallery', 'count');
   await waitForCards(cdp, 1);
-  const allImages = await feedImages(query);
+
+  /* ---- 1a) 品牌资产（基础断言，文件头 f）---- */
+  const assets = await evaluate(cdp, headAssets);
+  const manifestResponse = await fetchJson(BASE + '/manifest.webmanifest').catch(() => ({
+    status: 0,
+    body: null
+  }));
+  const brandProblems = [];
+  const relativeOnly = (href) =>
+    typeof href === 'string' && href.startsWith('/') && !href.startsWith('//');
+  for (const icon of assets.icons) {
+    if (!relativeOnly(icon.href)) brandProblems.push('icon 不是站内相对路径: ' + icon.href);
+  }
+  for (const apple of assets.apple) {
+    if (!relativeOnly(apple.href)) brandProblems.push('apple-touch-icon 不是站内相对路径: ' + apple.href);
+  }
+  if (assets.faviconSvg.length) brandProblems.push('旧 /favicon.svg 仍在 head 里（R5：已删除）');
+  if (!assets.icons.some((icon) => /\/icon-64\.svg$/.test(icon.href))) {
+    brandProblems.push('缺少 /icon-64.svg 图标母版');
+  }
+  for (const required of ['/icon-16.png', '/icon-32.png', '/icon-48.png']) {
+    if (!assets.icons.some((icon) => icon.href === required)) brandProblems.push('缺少 ' + required);
+  }
+  if (!assets.apple.some((link) => link.href === '/apple-touch-icon-180.png')) {
+    brandProblems.push('缺少 /apple-touch-icon-180.png');
+  }
+  if (!assets.manifest.some((link) => link.href === '/manifest.webmanifest')) {
+    brandProblems.push('缺少 /manifest.webmanifest');
+  }
+  const manifestBody =
+    manifestResponse.body && typeof manifestResponse.body === 'object' ? manifestResponse.body : null;
+  if (manifestResponse.status !== 200 || !manifestBody) {
+    brandProblems.push('manifest.webmanifest 取不到（HTTP ' + manifestResponse.status + '）');
+  } else {
+    if (manifestBody.start_url !== './') {
+      brandProblems.push('manifest.start_url 不是 ./：' + manifestBody.start_url);
+    }
+    if (!/COS 档案/.test(String(manifestBody.name || ''))) {
+      brandProblems.push('manifest.name 不是统一品牌名：' + manifestBody.name);
+    }
+    const manifestIcons = Array.isArray(manifestBody.icons) ? manifestBody.icons : [];
+    const manifestSizes = manifestIcons.map((icon) => String(icon.sizes || ''));
+    for (const required of ['192x192', '512x512']) {
+      if (!manifestSizes.includes(required)) brandProblems.push('manifest.icons 缺少 ' + required);
+    }
+    if (!manifestIcons.some((icon) => /icon-maskable-512\.png$/.test(String(icon.src || '')))) {
+      brandProblems.push('manifest.icons 缺少 maskable 512');
+    }
+  }
+  if (!assets.ogImage) brandProblems.push('缺少 og:image');
+  else if (!relativeOnly(assets.ogImage)) brandProblems.push('og:image 不是站内相对路径: ' + assets.ogImage);
+  if (assets.twitterImage && !relativeOnly(assets.twitterImage)) {
+    brandProblems.push('twitter:image 不是站内相对路径: ' + assets.twitterImage);
+  }
+  check(
+    '品牌资产（icon-64.svg + icon-*.png + manifest.webmanifest 全为站内相对路径、无 /favicon.svg）',
+    brandProblems.length === 0,
+    brandProblems.join(' || ') ||
+      JSON.stringify({
+        icons: assets.icons.map((icon) => icon.href),
+        manifest: assets.manifest.map((link) => link.href),
+        og: assets.ogImage
+      })
+  );
+
+  /* ---- 1b) 排序 / 来源分段的新位置（基础断言，文件头 b）---- */
+  const controls = await evaluate(cdp, readSourceControls);
+  const sortIds = controls.sortBtns.map((btn) => btn.id);
+  const kindIds = controls.kindBtns.map((btn) => btn.id);
+  const activeSorts = controls.sortBtns.filter((btn) => btn.active).map((btn) => btn.id);
+  check(
+    '排序分段承载「热门 / 最新」，来源行不再重复（#kindTabs 只剩其它来源）',
+    sortIds.includes('hot') &&
+      sortIds.includes('latest') &&
+      activeSorts.length === 1 &&
+      activeSorts[0] === 'hot' &&
+      !kindIds.includes('hot') &&
+      !kindIds.includes('latest'),
+    'sort=' +
+      JSON.stringify(controls.sortBtns.map((btn) => btn.id + (btn.active ? '*' : ''))) +
+      ' kind=' +
+      JSON.stringify(kindIds)
+  );
 
   // 再切到另一个固定张数（默认来自偏好 pageSize=20），验证 count 参数真的带上
   const activeCount = await evaluate(cdp, function readActiveCount() {
@@ -1046,20 +1623,45 @@ async function interactionChecks(cdp) {
     fixedTarget
   );
   const feedFixed = await waitFeedRequest(cdp, before, 12000);
-  const metricsFixed = await waitForCardsExact(cdp, fixedTarget, 25000);
+  // 期望组数在 Node 侧独立算（文件头 d）：count=N → 原始 N 张，再按「治理过滤 + post_id 分组」得可见帖数
+  const fixedExpect = expectationOf(await feedBody(query, fixedTarget), HIDE_AI_BY_DEFAULT);
+  const metricsFixed = await waitForGroupsExact(cdp, fixedExpect.groups, 30000);
   const parsedFixed = feedFixed ? new URL(feedFixed) : null;
   check(
     '选 ' + fixedTarget + ' 张时 /api/feed 带 count=' + fixedTarget + '（默认来自偏好 ' + activeCount + '）',
     clickedFixed && !!parsedFixed && parsedFixed.searchParams.get('count') === String(fixedTarget),
     feedFixed || '(未捕获到 feed 请求)'
   );
+  const fixedGrid = metricsFixed.grid || {};
   check(
-    '选 ' + fixedTarget + ' 张时卡片数被截断为 ' + fixedTarget,
-    metricsFixed.cards === fixedTarget,
-    'cards=' + metricsFixed.cards
+    '选 ' +
+      fixedTarget +
+      ' 张时截断为 ' +
+      fixedTarget +
+      ' 张（接口 ' +
+      fixedExpect.rawImages +
+      ' 张 → 可见 ' +
+      fixedExpect.visibleImages +
+      ' 张 / ' +
+      fixedExpect.groups +
+      ' 组，含治理过滤）',
+    clickedFixed &&
+      fixedExpect.rawImages === fixedTarget &&
+      !!metricsFixed.grid &&
+      fixedGrid.totalGroups === fixedExpect.groups &&
+      fixedGrid.mountedGroups + fixedGrid.placeholderGroups === fixedGrid.totalGroups &&
+      fixedGrid.mountedGroups >= 6,
+    'rawImages=' +
+      fixedExpect.rawImages +
+      ' visible=' +
+      fixedExpect.visibleImages +
+      ' hiddenAi=' +
+      fixedExpect.hiddenAiImages +
+      ' grid=' +
+      JSON.stringify(fixedGrid)
   );
 
-  // 再切回「全部」：请求必须不带 count，卡片数 = feed images 数
+  // 再切回「全部」：请求必须不带 count；组数语义 + 治理过滤 + 窗口化结构（文件头 d / e）
   before = bucket.feeds.length;
   const clickedAll = await evaluate(cdp, function clickAll() {
     const btn = document.querySelector('.counts__btn[data-count="all"]');
@@ -1067,35 +1669,190 @@ async function interactionChecks(cdp) {
     return !!btn;
   });
   const feedUrl = await waitFeedRequest(cdp, before, 12000);
-  const metrics = await waitForCardsExact(cdp, allImages, 30000);
+  const allBody = await feedBody(query);
+  const allExpect = expectationOf(allBody, HIDE_AI_BY_DEFAULT);
+  const metrics = await waitForGroupsExact(cdp, allExpect.groups, 30000);
   const parsed = feedUrl ? new URL(feedUrl) : null;
   check(
     '「全部」时 /api/feed 请求不带 count 参数',
     clickedAll && !!parsed && !parsed.searchParams.has('count'),
     feedUrl || '(未捕获到 feed 请求)'
   );
+  const allGrid = metrics.grid || {};
   check(
-    '「全部」时卡片数与 feed images 数一致（' + metrics.cards + ' / ' + allImages + '）',
-    metrics.cards === allImages && allImages > 0,
-    'cards=' + metrics.cards + ' feed.images=' + allImages + ' query=' + JSON.stringify(query)
+    '「全部」时组数语义（' +
+      (metrics.grid ? allGrid.totalGroups : '?') +
+      ' 组 / 首屏可见 ' +
+      allExpect.visibleImages +
+      ' 张 · 原始 ' +
+      allExpect.rawImages +
+      ' 张）',
+    clickedAll &&
+      !!metrics.grid &&
+      allGrid.totalGroups === allExpect.groups &&
+      allGrid.mountedGroups + allGrid.placeholderGroups === allGrid.totalGroups &&
+      allGrid.mountedGroups >= 6,
+    'grid=' +
+      JSON.stringify(allGrid) +
+      ' expect=' +
+      JSON.stringify({
+        groups: allExpect.groups,
+        visible: allExpect.visibleImages,
+        raw: allExpect.rawImages,
+        hiddenAi: allExpect.hiddenAiImages
+      }) +
+      ' query=' +
+      JSON.stringify(query)
   );
 
-  /* ---- 2b) 排版：相邻帖子必须左右并排（行优先），不能上下堆叠 ---- */
-  const rowLayout = await evaluate(cdp, function readRowLayout() {
-    const cards = [...document.querySelectorAll('#feedGrid > .post-card')].slice(0, 2);
-    if (cards.length < 2) return { ok: false, reason: '帖子不足 2 个' };
-    const first = cards[0].getBoundingClientRect();
-    const second = cards[1].getBoundingClientRect();
-    return {
-      ok: Math.abs(first.y - second.y) < 4 && second.x > first.x + 10,
-      first: [Math.round(first.x), Math.round(first.y)],
-      second: [Math.round(second.x), Math.round(second.y)]
-    };
-  });
+  /* ---- 1c) 窗口化瀑布流结构自洽（基础断言，文件头 c / d）---- */
+  const structureProblems = [];
+  if (!metrics.grid) {
+    structureProblems.push('#feedGrid 不存在（画廊停在了空态 / 骨架态？）');
+  } else {
+    if (allGrid.mountedGroups + allGrid.placeholderGroups !== allGrid.totalGroups) {
+      structureProblems.push(
+        '已挂载 + 占位 ≠ 总组数（' +
+          allGrid.mountedGroups +
+          ' + ' +
+          allGrid.placeholderGroups +
+          ' vs ' +
+          allGrid.totalGroups +
+          '）'
+      );
+    }
+    if (allGrid.domPostCards !== allGrid.mountedGroups) {
+      structureProblems.push(
+        'DOM .post-card 数 ≠ data-mounted-groups（' +
+          allGrid.domPostCards +
+          ' vs ' +
+          allGrid.mountedGroups +
+          '）'
+      );
+    }
+    if (allGrid.domCells !== allGrid.totalGroups) {
+      structureProblems.push(
+        'DOM .mas-cell 数 ≠ data-total-groups（' +
+          allGrid.domCells +
+          ' vs ' +
+          allGrid.totalGroups +
+          '）'
+      );
+    }
+    if (allGrid.domPlaceholders !== allGrid.placeholderGroups) {
+      structureProblems.push(
+        'DOM 占位数 ≠ data-placeholder-groups（' +
+          allGrid.domPlaceholders +
+          ' vs ' +
+          allGrid.placeholderGroups +
+          '）'
+      );
+    }
+    if (allGrid.domColumns !== allGrid.columns) {
+      structureProblems.push(
+        'DOM 列数 ≠ data-columns（' + allGrid.domColumns + ' vs ' + allGrid.columns + '）'
+      );
+    }
+    if (allGrid.windowed !== '0' && allGrid.windowed !== '1') {
+      structureProblems.push('data-windowed 不是 0/1：' + allGrid.windowed);
+    }
+    // 未开窗口化 = 全量挂载且没有占位；开了才允许占位（阈值见 lib/masonry.ts）
+    if (allGrid.windowed === '0' && allGrid.placeholderGroups !== 0) {
+      structureProblems.push('未开窗口化却有占位（placeholder=' + allGrid.placeholderGroups + '）');
+    }
+    if (allGrid.windowed === '0' && allGrid.mountedGroups !== allGrid.totalGroups) {
+      structureProblems.push(
+        '未开窗口化却有未挂载的组（mounted=' + allGrid.mountedGroups + ' / total=' + allGrid.totalGroups + '）'
+      );
+    }
+  }
+  check(
+    '窗口化瀑布流结构自洽（已挂载 + 占位 = 总组数，data-* 与 DOM 一致）',
+    structureProblems.length === 0,
+    structureProblems.join(' || ') || JSON.stringify(allGrid)
+  );
+
+  /* ---- 1d) 治理过滤语义（基础断言，文件头 e）---- */
+  const allowAiExpect = expectationOf(allBody, false);
+  const governanceProblems = [];
+  if (!metrics.grid) {
+    governanceProblems.push('#feedGrid 不存在');
+  } else {
+    if (allGrid.totalGroups !== allExpect.groups) {
+      governanceProblems.push(
+        '总组数 ' +
+          allGrid.totalGroups +
+          ' ≠ hideAi=true 的 ' +
+          allExpect.groups +
+          '（hideAi=false 应为 ' +
+          allowAiExpect.groups +
+          '）'
+      );
+    }
+    if (!allExpect.hasAiField && allExpect.hiddenAiImages !== 0) {
+      governanceProblems.push('接口没给 is_ai 字段却隐藏了 ' + allExpect.hiddenAiImages + ' 张');
+    }
+    if (allExpect.hasAiField && allExpect.hiddenAiImages === 0) {
+      governanceProblems.push(
+        '接口带 is_ai 字段但首屏没有被隐藏的 AI 图（fixture 应含 80003636 的 4 张）'
+      );
+    }
+    if (allExpect.restrictedRawImages !== allExpect.restrictedImages) {
+      governanceProblems.push(
+        '禁止转载（republish_authorization=1）的图被误隐藏：' +
+          allExpect.restrictedRawImages +
+          ' → ' +
+          allExpect.restrictedImages
+      );
+    }
+  }
+  check(
+    '治理过滤语义（hideAi 默认开：AI 帖隐藏 / 缺 is_ai 字段不隐藏 / 禁止转载帖不被过滤）',
+    governanceProblems.length === 0,
+    governanceProblems.join(' || ') ||
+      JSON.stringify({
+        hasAiField: allExpect.hasAiField,
+        hiddenAi: allExpect.hiddenAiImages,
+        restricted: allExpect.restrictedRawImages,
+        groups: allExpect.groups,
+        rawGroups: allExpect.rawGroups
+      })
+  );
+
+  /* ---- 2a) 列内 DOM 顺序 = feed 顺序（基础断言，文件头 a / d）---- */
+  const masonryOrder = await evaluate(cdp, readMasonryOrder);
+  const columnsForOrder = masonryOrder.columns.length ? masonryOrder.columns : [masonryOrder.flat];
+  const orderProblems = columnOrderProblems(columnsForOrder, allExpect.keys);
+  check(
+    '已挂载帖子在列内保持 feed 顺序（DOM 顺序 = 列内 feed 顺序，不重排）',
+    !!metrics.grid && orderProblems.length === 0 && masonryOrder.flat.length === allGrid.mountedGroups,
+    orderProblems.join(' || ') ||
+      JSON.stringify({
+        columns: masonryOrder.columns.map((column) => column.map((card) => card.key)),
+        mounted: masonryOrder.flat.length
+      })
+  );
+
+  /* ---- 2b) 排版：feed 前两帖落在不同列顶部（左右并排），不能上下堆叠 ---- */
+  const firstPost = findCard(masonryOrder, allExpect.keys[0]);
+  const secondPost = findCard(masonryOrder, allExpect.keys[1]);
+  const multiCol = masonryOrder.columns.length > 1;
+  const pairOk =
+    !!firstPost &&
+    !!secondPost &&
+    (multiCol
+      ? Math.abs(firstPost.x - secondPost.x) > 10 && Math.abs(firstPost.y - secondPost.y) <= 8
+      : secondPost.y > firstPost.y + 10);
   check(
     '相邻帖子（Post 01 / Post 02）左右并排而非上下堆叠',
-    rowLayout.ok === true,
-    JSON.stringify(rowLayout)
+    pairOk,
+    JSON.stringify({
+      multiCol,
+      columns: masonryOrder.columns.length,
+      keys: [allExpect.keys[0], allExpect.keys[1]],
+      first: firstPost,
+      second: secondPost
+    })
   );
 
   /* ---- 3) 灯箱（1440）：需要真实解码，放开图片 ---- */
@@ -1113,8 +1870,8 @@ async function interactionChecks(cdp) {
     card.click();
     return true;
   });
-  await sleep(1500);
-  const lbState = await evaluate(cdp, pageMetrics);
+  // 灯箱若被改成异步组件，首次点开要等一次 chunk 加载：轮询等打开态（只放宽超时，不改断言）
+  const lbState = await waitForLightboxOpen(cdp, 15000);
   const lb = lbState.lightbox || {};
   const lbSrc = (lb.img && lb.img.src) || '';
   check('画廊点击卡片打开灯箱', opened && lb.open === true && lb.aria === 'false', JSON.stringify({ open: lb.open, aria: lb.aria }));
@@ -1134,15 +1891,17 @@ async function interactionChecks(cdp) {
     !!lbSrc && !/x-oss-process/.test(lbSrc) && stripThumb(lbSrc) === stripThumb(cardSrc),
     'lightbox=' + lbSrc.slice(0, 90) + ' card=' + cardSrc.slice(0, 90)
   );
-  check('灯箱图片已解码（naturalWidth>0）', !!(lb.img && lb.img.w > 0), 'naturalWidth=' + (lb.img ? lb.img.w : 0));
-  check('灯箱含标题 / 计数 / 原图链接', !!lb.title && /\d+\s*\/\s*\d+/.test(lb.counter || '') && !!lb.openHref, JSON.stringify({ title: lb.title, counter: lb.counter }));
-  check('灯箱打开时锁住 .scroll-area', lbState.scrollLocked === true, String(lbState.scrollLocked));
+  // 解码与信息栏可能比「打开」晚一帧出现（异步组件 + 淡入），单独等一次再断言
+  const decodedState = await waitForLightboxDecoded(cdp, 15000);
+  const decoded = decodedState.lightbox || {};
+  check('灯箱图片已解码（naturalWidth>0）', !!(decoded.img && decoded.img.w > 0), 'naturalWidth=' + (decoded.img ? decoded.img.w : 0));
+  check('灯箱含标题 / 计数 / 原图链接', !!decoded.title && /\d+\s*\/\s*\d+/.test(decoded.counter || '') && !!decoded.openHref, JSON.stringify({ title: decoded.title, counter: decoded.counter }));
+  check('灯箱打开时锁住 .scroll-area', decodedState.scrollLocked === true, String(decodedState.scrollLocked));
   await screenshot(cdp, 'lightbox-1440x900');
 
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39 });
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39 });
-  await sleep(1200);
-  const afterNext = await evaluate(cdp, pageMetrics);
+  const afterNext = await waitForLightboxSrcChange(cdp, lbSrc, 12000);
   check(
     '按 → 切换到下一张',
     !!afterNext.lightbox && afterNext.lightbox.img && afterNext.lightbox.img.src !== lbSrc,
@@ -1151,8 +1910,7 @@ async function interactionChecks(cdp) {
 
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-  await sleep(600);
-  const closed = await evaluate(cdp, pageMetrics);
+  const closed = await waitForLightboxClosed(cdp, 8000);
   check(
     '按 Esc 关闭灯箱并解锁滚动',
     closed.lightbox && closed.lightbox.open === false && closed.lightbox.aria === 'true' && closed.scrollLocked === false,
@@ -1544,6 +2302,99 @@ async function interactionChecks(cdp) {
 /* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
+/* ------------------------------------------------------------------ */
+/* 性能组（--perf）：起子进程跑 tests/perf_check.mjs，把 B1..B13 归组成 P1–P8  */
+/* ------------------------------------------------------------------ */
+
+/** 按 B 编号前缀取 perf_check 的断言（B5 的 id 就是 'B5'，没有后缀） */
+function perfItems(checks, code) {
+  return checks.filter((item) => {
+    const id = String(item.id || '');
+    return id === code || id.startsWith(code + '-');
+  });
+}
+
+/**
+ * 性能组门禁：子进程跑 perf_check（同一 --base），读它写出的 perf-*.json，
+ * 按 P1..P8 归组登记成 check（计入 total）；某组在 perf_check 里全 skipped 时本组也记 skipped。
+ * 未带 --perf 时本函数不会被调用（见 main 的 else 分支）。
+ */
+async function runPerfGate() {
+  const perfOut = path.join(OUT, 'perf');
+  fs.mkdirSync(perfOut, { recursive: true });
+  const started = Date.now();
+  console.log('[info] --perf：起子进程跑 tests/perf_check.mjs（base=' + BASE + '，out=' + perfOut + '）');
+  const result = await runNode([
+    path.join(TESTS_DIR, 'perf_check.mjs'),
+    '--base',
+    BASE,
+    '--out',
+    perfOut,
+    '--port',
+    String(PORT + 3),
+    '--chrome',
+    CHROME
+  ]);
+  const files = fs.existsSync(perfOut)
+    ? fs.readdirSync(perfOut).filter((name) => /^perf-.*\.json$/.test(name)).sort()
+    : [];
+  const newest = files.length ? path.join(perfOut, files[files.length - 1]) : '';
+  let report = null;
+  if (newest) {
+    try {
+      report = JSON.parse(fs.readFileSync(newest, 'utf8'));
+    } catch {
+      report = null;
+    }
+  }
+  const recorded = [];
+  const base = {
+    enabled: true,
+    ran: true,
+    skipped: false,
+    reportFile: newest,
+    exitCode: result.code,
+    durationMs: Date.now() - started,
+    checks: recorded
+  };
+  if (!report || !Array.isArray(report.checks)) {
+    // 要开性能门禁却拿不到报告：按失败记，不能静默跳过
+    for (const group of PERF_GROUPS) {
+      check(
+        group.id + ' ' + group.label,
+        false,
+        'perf_check 未能产出报告（exit=' + result.code + '）：' + String(result.tail || '').slice(-200)
+      );
+      recorded.push(group.id);
+    }
+    return { ...base, summary: null };
+  }
+  for (const group of PERF_GROUPS) {
+    const items = perfItems(report.checks, group.b);
+    const failed = items.filter((item) => item.status === 'fail');
+    const passed = items.filter((item) => item.status === 'pass');
+    if (!items.length || (passed.length === 0 && failed.length === 0)) {
+      skip(group.id + ' ' + group.label, 'perf_check 里这一组全部 skipped');
+      continue;
+    }
+    const detail = items
+      .map((item) => {
+        const id = String(item.id || '').replace(/^B\d+-?/, '');
+        return (
+          (id || item.id) +
+          (item.status === 'fail' ? '=' + item.actual + '（限 ' + item.limit + '）' : '')
+        );
+      })
+      .join(' ');
+    check(group.id + ' ' + group.label, failed.length === 0, detail.slice(0, 240));
+    recorded.push(group.id);
+  }
+  return { ...base, summary: report.summary || null, perfReport: newest };
+}
+
+/* ------------------------------------------------------------------ */
+/* main                                                                */
+/* ------------------------------------------------------------------ */
 async function main() {
   const health = await fetchJson(API + '/api/health').catch(() => ({ status: 0 }));
   check('API 可用（' + API + '/api/health）', health.status === 200, 'HTTP ' + health.status);
@@ -1582,14 +2433,48 @@ async function main() {
     await closeBrowser(cdp, sessionB.child);
   }
 
+  // 性能组（--perf，默认关）：等浏览器会话都关掉再起子进程，避免两个 chromium 抢内存
+  let perf;
+  if (PERF) {
+    perf = await runPerfGate();
+  } else {
+    for (const group of PERF_GROUPS) {
+      skip(group.id + ' ' + group.label, '未带 --perf：性能组默认不跑，记 skipped 且不计入 total');
+    }
+    perf = {
+      enabled: false,
+      ran: false,
+      skipped: true,
+      note: '未带 --perf：P1–P8 记 skipped、不计入 total',
+      checks: []
+    };
+  }
+
   const failed = CHECKS.filter((item) => !item.ok);
+  const perfRecorded = Array.isArray(perf.checks) ? perf.checks.length : 0;
+  const baseChecks = CHECKS.length - perfRecorded;
+  const expectedBase = BASELINE_BASE_CHECKS + DELTA_BASE_CHECKS;
+  const totals = {
+    base: baseChecks,
+    expectedBase,
+    deltaBaseChecks: DELTA_BASE_CHECKS,
+    perf: perfRecorded,
+    total: CHECKS.length,
+    skipped: SKIPPED.length,
+    matchesBaseline: baseChecks === expectedBase
+  };
   const report = {
+    tool: 'ui_check',
+    baselineVersion: 'ui_check-v4',
     base: BASE,
     api: API,
     out: OUT,
     generatedAt: new Date().toISOString(),
     total: CHECKS.length,
     failed: failed.length,
+    totals,
+    skipped: SKIPPED,
+    perf,
     diagnostics,
     checks: CHECKS,
     pages: pages.map((page) => ({
@@ -1610,7 +2495,9 @@ async function main() {
         images: page.metrics.images.length,
         emptyStates: page.metrics.emptyStates,
         stats: page.metrics.stats,
-        countsActive: page.metrics.countsActive
+        countsActive: page.metrics.countsActive,
+        // 窗口化瀑布流的组数口径（数量断言的唯一依据，见文件头 c / d）
+        grid: page.metrics.grid
       },
       navHold: page.hold
     })),
@@ -1619,7 +2506,29 @@ async function main() {
   fs.writeFileSync(path.join(OUT, 'report.json'), JSON.stringify(report, null, 2));
 
   console.log('\n截图目录：' + OUT + '（report.json 含完整指标）');
+  console.log(
+    '断言：基础组 ' +
+      baseChecks +
+      ' 条（51 + ΔN_base ' +
+      DELTA_BASE_CHECKS +
+      ' = ' +
+      expectedBase +
+      '）' +
+      (perfRecorded ? ' · 性能组 ' + perfRecorded + ' 条' : ' · 性能组 0 条（未带 --perf）') +
+      (SKIPPED.length ? ' · skipped ' + SKIPPED.length + ' 条（不计入 total）' : '')
+  );
   console.log('结果：' + (CHECKS.length - failed.length) + '/' + CHECKS.length + ' 通过');
+  if (baseChecks !== expectedBase) {
+    console.log(
+      '基线条数不符：基础组应为 ' +
+        expectedBase +
+        ' 条（51 + ΔN_base ' +
+        DELTA_BASE_CHECKS +
+        '），实际 ' +
+        baseChecks +
+        ' 条 —— 改动断言集合必须同步更新文件头的 ΔN_base 说明'
+    );
+  }
   if (failed.length) {
     console.log('失败项：');
     for (const item of failed) console.log('  - ' + item.name + ' :: ' + item.detail);
@@ -1627,7 +2536,7 @@ async function main() {
   if (diagnostics.length) {
     console.log('超时诊断：' + JSON.stringify(diagnostics));
   }
-  process.exit(failed.length === 0 ? 0 : 1);
+  process.exit(failed.length === 0 && baseChecks === expectedBase ? 0 : 1);
 }
 
 main().catch((error) => {

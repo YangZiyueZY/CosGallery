@@ -29,6 +29,8 @@ class GameSpec:
     name: str
     aliases: tuple[str, ...]
     sources: tuple[SourceSpec, ...]
+    #: 该游戏下的分区 / 频道枚举（B 档兼容加字段，/api/meta 的 games[].channels）；无则空
+    channels: tuple["ChannelSpec", ...] = ()
 
     def source(self, source_id: str) -> SourceSpec | None:
         for item in self.sources:
@@ -45,6 +47,21 @@ class GameSpec:
         if key == self.id.lower() or key == self.name.lower():
             return True
         return any(key == alias.lower() for alias in self.aliases)
+
+
+@dataclass(frozen=True, slots=True)
+class ChannelSpec:
+    """一个分区 / 频道枚举项（G-01，B 档兼容加字段）。
+
+    例如米游社各游戏下的 COS 版块（forum）：`id` 为上游分区 id（数字型原样保留），
+    `name` 为展示名。/api/meta 输出时映射为 {"id","label","name"}（label 与 name 同值）。
+    """
+
+    id: int | str
+    name: str
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"id": self.id, "label": self.name, "name": self.name}
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,6 +229,130 @@ def make_video_detail(
     }
 
 
+# ---------------------------------------------------------------------------
+# B 档「兼容加字段」构造器（G-01 / G-05 / G-06 / G-08 / G-09）
+# 约定：全部可选；拿不到字段时返回 None，调用方不写入该键（缺失 = 未知，
+# 不要当成 0 / false / 可转载）。旧字段与既有键集合在无新数据时完全不变。
+# ---------------------------------------------------------------------------
+def _bool_or_none(value: Any) -> bool | None:
+    """把上游 0/1、"0"/"1"/"true"/"false"、bool 归一化为 bool；无法判定返回 None（未知）。"""
+
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in {"1", "true", "yes"}:
+            return True
+        if text in {"0", "false", "no"}:
+            return False
+    return None
+
+
+def ai_flag(ai_content_type: Any) -> bool | None:
+    """米游社 ai_content_type → is_ai：缺失/空串 = 未知（None）；NONE = false；其它非空值 = true。"""
+
+    if not isinstance(ai_content_type, str):
+        return None
+    text = ai_content_type.strip()
+    if not text:
+        return None
+    return text.upper() != "AI_CONTENT_TYPE_NONE"
+
+
+def make_author_info(
+    *,
+    uid: Any = None,
+    nickname: Any = None,
+    avatar: Any = None,
+    introduce: Any = None,
+    certification: Any = None,
+    level: Any = None,
+) -> dict[str, Any] | None:
+    """构造作者档案摘要（author_info）。
+
+    只有拿到「昵称之外」的档案字段（uid / avatar / introduce / certification / level 任一）
+    才返回对象：昵称始终在既有的 `author` 字符串里，单有昵称不重复输出。
+    """
+
+    info: dict[str, Any] = {}
+    for key, value in (
+        ("uid", uid),
+        ("avatar", avatar),
+        ("introduce", introduce),
+        ("certification", certification),
+    ):
+        if value is None or isinstance(value, bool):
+            continue
+        text = str(value).strip()
+        if text:
+            info[key] = text
+    level_number = _int_or_none(level)
+    if level_number is not None:
+        info["level"] = level_number
+    if not info:
+        return None
+    nick = nickname.strip() if isinstance(nickname, str) else ""
+    if nick:
+        info["nickname"] = nick
+    return info
+
+
+def make_copyright(
+    *, is_original: Any = None, republish_authorization: Any = None
+) -> dict[str, Any] | None:
+    """构造版权 / 转载授权标记（copyright）。
+
+    is_original 归一化为布尔；republish_authorization 保留整数（1 = 禁止转载 / FORBIDDEN）。
+    """
+
+    data: dict[str, Any] = {}
+    original = _bool_or_none(is_original)
+    if original is not None:
+        data["is_original"] = original
+    authorization = _int_or_none(republish_authorization)
+    if authorization is not None:
+        data["republish_authorization"] = authorization
+    return data or None
+
+
+def make_forum(*, forum_id: Any = None, name: Any = None) -> dict[str, Any] | None:
+    """构造分区对象（forum）：{id, name}，缺哪项就不给哪项。"""
+
+    data: dict[str, Any] = {}
+    if forum_id is not None and not isinstance(forum_id, bool):
+        number = _int_or_none(forum_id)
+        if number is not None:
+            data["id"] = number
+        else:
+            text = str(forum_id).strip()
+            if text:
+                data["id"] = text
+    label = name.strip() if isinstance(name, str) else ""
+    if label:
+        data["name"] = label
+    return data or None
+
+
+def make_feed_stats(
+    *, likes: Any = None, bookmarks: Any = None, comments: Any = None, views: Any = None
+) -> dict[str, Any] | None:
+    """feed 帖子的互动统计（stats）：只给拿到的项，缺项不补 0。"""
+
+    data: dict[str, Any] = {}
+    for key, value in (
+        ("likes", likes),
+        ("bookmarks", bookmarks),
+        ("comments", comments),
+        ("views", views),
+    ):
+        number = _int_or_none(value)
+        if number is not None:
+            data[key] = number
+    return data or None
+
+
 def make_post(
     *,
     provider: str,
@@ -226,20 +367,27 @@ def make_post(
     video: dict[str, Any] | None = None,
     tags: list[str] | None = None,
     text: Any = "",
+    author_info: dict[str, Any] | None = None,
+    copyright_info: dict[str, Any] | None = None,
+    is_ai: bool | None = None,
+    stats: dict[str, Any] | None = None,
+    forum: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """构造 feed 里的一条帖子（契约 §4.3 的 posts[] 元素）。
 
     post_type：0=普通图文帖，2=视频帖（库街区 / 米游社 / X 会上报）；
     video：视频帖的 {"id","cover","width","height"}，非视频帖为 None；
     tags：帖子标签/话题/hashtag（前端二步筛选用，无则空数组）；
-    text：帖子正文纯文本（前端关键词匹配用，无则空串）。
+    text：帖子正文纯文本（前端关键词匹配用，无则空串）；
+    author_info / copyright / is_ai / stats / forum：B 档兼容加字段，None 时**不写入该键**
+    （缺失 = 未知；见各构造器的说明）。
     """
 
     pid = str(post_id or "").strip()
     cover_url = cover.strip() if isinstance(cover, str) else ""
     if not cover_url and images:
         cover_url = images[0]["url"]
-    return {
+    post: dict[str, Any] = {
         "post_id": pid,
         "provider": provider,
         "post_url": post_url,
@@ -254,6 +402,17 @@ def make_post(
         "tags": clean_tags(tags),
         "text": text.strip() if isinstance(text, str) else "",
     }
+    if author_info is not None:
+        post["author_info"] = author_info
+    if copyright_info is not None:
+        post["copyright"] = copyright_info
+    if is_ai is not None:
+        post["is_ai"] = bool(is_ai)
+    if stats is not None:
+        post["stats"] = stats
+    if forum is not None:
+        post["forum"] = forum
+    return post
 
 
 def make_content(
@@ -290,12 +449,18 @@ def make_detail(
     stats: dict[str, Any] | None = None,
     video: dict[str, Any] | None = None,
     tags: list[str] | None = None,
+    author_info: dict[str, Any] | None = None,
+    copyright_info: dict[str, Any] | None = None,
+    is_ai: bool | None = None,
+    forum: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """构造单帖详情（契约 §4.4）。
 
     video 非空时：详情多一个 video 字段，并在 content 末尾追加一个
     {"type":"video", ...} 块（url 取不到时为空串，前端回退到封面 + 原帖链接）。
-    tags 与 feed 的 tags 同源（前端二步筛选用，无则空数组）。
+    tags 与 feed 的 tags 同源（前端二步筛选用，无则空数组）；
+    author_info / copyright / is_ai / forum：B 档兼容加字段，None 时不写入该键；
+    stats.bookmarks：仅当上游给到收藏数时才多这一项（缺项不补 0）。
     """
 
     raw_stats = stats or {}
@@ -312,7 +477,15 @@ def make_detail(
                 "duration": video_obj.get("duration"),
             }
         )
-    return {
+    stats_payload: dict[str, Any] = {
+        "likes": _int_or_none(raw_stats.get("likes")) or 0,
+        "comments": _int_or_none(raw_stats.get("comments")) or 0,
+        "views": _int_or_none(raw_stats.get("views")) or 0,
+    }
+    bookmarks = _int_or_none(raw_stats.get("bookmarks"))
+    if bookmarks is not None:
+        stats_payload["bookmarks"] = bookmarks
+    detail: dict[str, Any] = {
         "post_id": str(post_id or "").strip(),
         "provider": provider,
         "post_url": post_url,
@@ -323,12 +496,17 @@ def make_detail(
         "images": images,
         "video": video_obj,
         "tags": clean_tags(tags),
-        "stats": {
-            "likes": _int_or_none(raw_stats.get("likes")) or 0,
-            "comments": _int_or_none(raw_stats.get("comments")) or 0,
-            "views": _int_or_none(raw_stats.get("views")) or 0,
-        },
+        "stats": stats_payload,
     }
+    if author_info is not None:
+        detail["author_info"] = author_info
+    if copyright_info is not None:
+        detail["copyright"] = copyright_info
+    if is_ai is not None:
+        detail["is_ai"] = bool(is_ai)
+    if forum is not None:
+        detail["forum"] = forum
+    return detail
 
 
 def flatten_images(

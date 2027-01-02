@@ -19,9 +19,20 @@ async def test_meta_shape(api):
     response = await api.client.get("/api/meta")
     assert response.status_code == 200
     body = response.json()
-    assert set(body) == {"app", "version", "api_version", "providers", "limits"}
+    assert set(body) == {"app", "version", "api_version", "providers", "limits", "channels"}
     assert body["api_version"] == "1"
     assert body["limits"] == {"max_count": 500, "default_count": None}
+    # v1.7 兼容加字段：根级 channels 为静态分区表（当前仅米游社透出），附带 provider / game 归属
+    assert [item["provider"] for item in body["channels"]] == ["miyoushe"] * 5
+    assert {
+        (item["game"], item["id"], item["label"]) for item in body["channels"]
+    } == {
+        ("原神", 49, "COS"),
+        ("崩坏3", 4, "同人图"),
+        ("星穹铁道", 62, "COS"),
+        ("大别野", 47, "COS"),
+        ("绝区零", 65, "COS"),
+    }
 
     providers = {item["id"]: item for item in body["providers"]}
     assert list(providers) == [
@@ -86,6 +97,15 @@ async def test_meta_shape(api):
     genshin = providers["miyoushe"]["games"][0]
     assert genshin["name"] == "原神"
     assert "OP" in genshin["aliases"]
+    # 游戏级 channels：只给有分区枚举的游戏（当前仅米游社 5 个游戏）
+    assert genshin["channels"] == [{"id": 49, "label": "COS", "name": "COS"}]
+    assert all("channels" in game for game in providers["miyoushe"]["games"])
+    assert all(
+        "channels" not in game
+        for provider_id, provider in providers.items()
+        if provider_id != "miyoushe"
+        for game in provider["games"]
+    )
     source_ids = [source["id"] for source in genshin["sources"]]
     assert source_ids == ["hot", "latest", "daily", "weekly", "monthly", "search"]
     assert all({"id", "label"} <= set(source) for source in genshin["sources"])

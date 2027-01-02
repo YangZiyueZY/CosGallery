@@ -500,6 +500,138 @@ describe("MiyousheProvider.fetchPost", () => {
   });
 });
 
+// ---------------------------------------------------------------------------
+// B 档兼容加字段（v1.7）：author_info / copyright / is_ai / stats / forum
+// ---------------------------------------------------------------------------
+
+const COMPAT_USER = {
+  uid: "274632377",
+  nickname: "白昼泠泠",
+  avatar: "",
+  avatar_url: "https://upload-bbs.miyoushe.com/avatar.jpg",
+  introduce: "自费为爱发电，禁转载",
+  certification: { type: 2, label: "Coser" },
+  level_exp: { level: 16, exp: 77565 }
+};
+
+const COMPAT_FEED_SAMPLE = {
+  retcode: 0,
+  message: "OK",
+  data: {
+    last_id: "1798781046",
+    is_last: false,
+    list: [
+      {
+        post: {
+          post_id: 80656228,
+          subject: "羊年当然是发甘雨啦",
+          content: "大家新年快乐",
+          cover: "https://upload-bbs.miyoushe.com/cover.jpg",
+          created_at: 1798781046,
+          images: ["https://upload-bbs.miyoushe.com/a.jpg"],
+          f_forum_id: 49,
+          is_original: 1,
+          republish_authorization: 2,
+          ai_content_type: "AI_CONTENT_TYPE_NONE"
+        },
+        forum: { id: 49, name: "COS" },
+        user: COMPAT_USER,
+        stat: { view_num: 1304, reply_num: 68, like_num: 331, bookmark_num: 36 },
+        topics: [{ name: "Cosplay" }]
+      }
+    ]
+  }
+};
+
+describe("MiyousheProvider B 档兼容加字段", () => {
+  it("分区枚举（channels）为静态表", () => {
+    expect(MIYOUSHE_GAMES[0]!.channels).toEqual([{ id: 49, label: "COS", name: "COS" }]);
+    expect(MIYOUSHE_GAMES[1]!.channels).toEqual([{ id: 4, label: "同人图", name: "同人图" }]);
+    expect(MIYOUSHE_GAMES[2]!.channels).toEqual([{ id: 62, label: "COS", name: "COS" }]);
+    expect(MIYOUSHE_GAMES[3]!.channels).toEqual([{ id: 47, label: "COS", name: "COS" }]);
+    expect(MIYOUSHE_GAMES[4]!.channels).toEqual([{ id: 65, label: "COS", name: "COS" }]);
+  });
+
+  it("feed 帖子透出 author_info / copyright / is_ai / stats / forum", async () => {
+    const { ctx } = makeContext(COMPAT_FEED_SAMPLE);
+    const page = await new MiyousheProvider().fetchFeed(ctx, query("hot"));
+    const post = page.posts[0]!;
+    expect(post.author).toBe("白昼泠泠");
+    expect(post.author_info).toEqual({
+      uid: "274632377",
+      avatar: "https://upload-bbs.miyoushe.com/avatar.jpg",
+      introduce: "自费为爱发电，禁转载",
+      certification: "Coser",
+      level: 16,
+      nickname: "白昼泠泠"
+    });
+    expect(post.copyright).toEqual({ is_original: true, republish_authorization: 2 });
+    expect(post.is_ai).toBe(false);
+    expect(post.stats).toEqual({ likes: 331, bookmarks: 36, comments: 68, views: 1304 });
+    expect(post.forum).toEqual({ id: 49, name: "COS" });
+  });
+
+  it("上游没有新字段时不写这些键（缺失 = 未知）", async () => {
+    const { ctx } = makeContext(FEED_SAMPLE);
+    const page = await new MiyousheProvider().fetchFeed(ctx, query("hot"));
+    const post = page.posts[0]!;
+    expect(post.author_info).toBeUndefined();
+    expect(post.copyright).toBeUndefined();
+    expect(post.is_ai).toBeUndefined();
+    expect(post.stats).toBeUndefined();
+    expect(post.forum).toBeUndefined();
+    expect("author_info" in post).toBe(false);
+    expect("stats" in post).toBe(false);
+  });
+
+  it("ai_content_type 映射：NONE=false，其它非空=true，缺失=未知", async () => {
+    const none = makeContext(COMPAT_FEED_SAMPLE);
+    const nonePost = (await new MiyousheProvider().fetchFeed(none.ctx, query("hot"))).posts[0]!;
+    expect(nonePost.is_ai).toBe(false);
+
+    const aiSample = structuredClone(COMPAT_FEED_SAMPLE);
+    aiSample.data.list[0]!.post.ai_content_type = "AI_CONTENT_TYPE_AI";
+    const ai = makeContext(aiSample);
+    const aiPost = (await new MiyousheProvider().fetchFeed(ai.ctx, query("hot"))).posts[0]!;
+    expect(aiPost.is_ai).toBe(true);
+
+    const missingSample = structuredClone(COMPAT_FEED_SAMPLE);
+    delete (missingSample.data.list[0]!.post as Record<string, unknown>).ai_content_type;
+    const missing = makeContext(missingSample);
+    const missingPost = (await new MiyousheProvider().fetchFeed(missing.ctx, query("hot"))).posts[0]!;
+    expect(missingPost.is_ai).toBeUndefined();
+    expect("is_ai" in missingPost).toBe(false);
+  });
+
+  it("详情透出 bookmarks 与档案字段，stats 仍保留三项", async () => {
+    const sample = structuredClone(DETAIL_SAMPLE) as unknown as {
+      data: { post: Record<string, unknown> };
+    };
+    const outer = sample.data.post;
+    const post = outer.post as Record<string, unknown>;
+    post.is_original = 1;
+    post.republish_authorization = 1;
+    post.ai_content_type = "AI_CONTENT_TYPE_AI";
+    outer.forum = { id: 49, name: "COS" };
+    outer.user = COMPAT_USER;
+    outer.stat = { like_num: 12, reply_num: 3, view_num: 4567, bookmark_num: 88 };
+    const { ctx } = makeContext(sample);
+    const detail = await new MiyousheProvider().fetchPost(ctx, "80093960");
+    expect(detail!.stats).toEqual({ likes: 12, comments: 3, views: 4567, bookmarks: 88 });
+    expect(detail!.author_info).toEqual({
+      uid: "274632377",
+      avatar: "https://upload-bbs.miyoushe.com/avatar.jpg",
+      introduce: "自费为爱发电，禁转载",
+      certification: "Coser",
+      level: 16,
+      nickname: "白昼泠泠"
+    });
+    expect(detail!.copyright).toEqual({ is_original: true, republish_authorization: 1 });
+    expect(detail!.is_ai).toBe(true);
+    expect(detail!.forum).toEqual({ id: 49, name: "COS" });
+  });
+});
+
 
 // ---------------------------------------------------------------------------
 // 二步筛选 keywords

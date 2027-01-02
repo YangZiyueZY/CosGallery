@@ -3,8 +3,14 @@
  * 只拦截图片 GET 请求（/api/image 与常见图片 CDN 的 .jpg/.jpeg/.png/.webp/.gif/.avif/.bmp），
  * 使用 Cache Storage 做 cache-first：滚动回看/刷新时命中本地缓存，不再重复下载。
  * 只缓存完整 200 响应（含跨域 opaque 响应）；不缓存视频、JSON、HTML 与 206 分片。
+ *
+ * 版本记录：
+ *   v1 —— 图片缓存首版。
+ *   v2 —— 品牌资产换新（图标文件名全部换新、删除旧 /favicon.svg），缓存版本号随之上调，
+ *         旧版本缓存在 activate 阶段统一清理。本 SW 没有预缓存清单（只按图片请求实时入缓存），
+ *         因此旧 favicon 不会被预缓存；LRU / 字节统计等策略调整不在本版范围内。
  */
-const CACHE_NAME = 'cosgallery-images-v1'
+const CACHE_NAME = 'cosgallery-images-v2'
 const MAX_ENTRIES = 600
 const IMAGE_PATH_RE = /\.(jpe?g|png|webp|gif|avif|bmp)(?:$|\?)/i
 
@@ -32,6 +38,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
+      // 清理旧版本图片缓存（如 cosgallery-images-v1），保证 v2 品牌资产/图标请求不吃旧缓存
       const keys = await caches.keys()
       await Promise.all(keys.filter((name) => name.startsWith('cosgallery-images-') && name !== CACHE_NAME).map((name) => caches.delete(name)))
       await self.clients.claim()

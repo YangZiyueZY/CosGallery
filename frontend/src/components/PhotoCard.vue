@@ -1,6 +1,16 @@
+<script lang="ts">
+/**
+ * 模块级去重：同一张图只播一次入场级联。
+ * 窗口化瀑布流会卸载/重挂载卡片，若每次挂载都播动画会非常吵，也浪费合成帧。
+ */
+const enteredKeys = new Set<string>()
+const MAX_ENTERED = 600
+</script>
+
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { safeHttpUrl } from '@/lib/url'
+import { MAX_CARD_ASPECT, MIN_CARD_ASPECT } from '@/lib/masonry'
 
 const props = withDefaults(
   defineProps<{
@@ -24,6 +34,13 @@ const props = withDefaults(
     postUrl?: string
     /** 视频帖封面：角标「视频」 */
     video?: boolean
+    /** 原图宽高（FeedImage.width / height）：挂载前就写死 aspectRatio，避免 CLS */
+    width?: number | null
+    height?: number | null
+    /** 加载策略：默认 lazy（首屏想抢 LCP 可由父组件传 eager） */
+    loading?: 'lazy' | 'eager'
+    /** 入场级联位次（仅非帖内卡片使用；延迟上限 12 档） */
+    enterIndex?: number
   }>(),
   {
     originalUrl: '',
@@ -37,7 +54,11 @@ const props = withDefaults(
     faved: false,
     meta: '',
     postUrl: '',
-    video: false
+    video: false,
+    width: null,
+    height: null,
+    loading: 'lazy',
+    enterIndex: 0
   }
 )
 
@@ -50,19 +71,63 @@ const emit = defineEmits<{
 
 const broken = ref(false)
 const loaded = ref(false)
+const imgEl = ref<HTMLImageElement | null>(null)
 const isLoading = computed(() => !loaded.value && !broken.value)
+
+/**
+ * 缓存命中时 load 事件可能根本不触发 → 卡片会一直停在 opacity: 0。
+ * 因此挂载后与每次换源后都同步检查 complete && naturalWidth > 0。
+ */
+function syncLoadedFromCache(): void {
+  const el = imgEl.value
+  if (!el) return
+  if (el.complete && el.naturalWidth > 0) {
+    loaded.value = true
+    broken.value = false
+  }
+}
 
 watch(
   () => props.src,
-  () => {
+  async () => {
     broken.value = false
     loaded.value = false
+    // 等新 src 落到 DOM 上再判断是否已经命中缓存
+    await nextTick()
+    syncLoadedFromCache()
   }
 )
+
+onMounted(() => {
+  syncLoadedFromCache()
+})
 
 function onImgLoad(): void {
   loaded.value = true
   broken.value = false
+}
+
+/** 挂载前就写死的媒体比例：宽高缺失时返回空对象，退回 CSS 里的固定比 */
+const aspectStyle = computed<{ aspectRatio?: string }>(() => {
+  const w = Number(props.width)
+  const h = Number(props.height)
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return {}
+  // 与瀑布流估算保持同一夹取区间，防止极端长图把卡片拉爆
+  const ratio = Math.min(MAX_CARD_ASPECT, Math.max(MIN_CARD_ASPECT, w / h))
+  return { aspectRatio: String(ratio) }
+})
+
+/* ---- 入场级联：只用 transform / opacity，同一 src 只播一次 ---- */
+const playEnter = ref(false)
+if (!props.inPost && props.src && !enteredKeys.has(props.src)) {
+  if (enteredKeys.size >= MAX_ENTERED) enteredKeys.clear()
+  enteredKeys.add(props.src)
+  playEnter.value = true
+}
+const enterStep = computed(() => Math.min(Math.max(props.enterIndex, 0), 12))
+function onEnterEnd(event: AnimationEvent): void {
+  // animationend 会冒泡：只处理卡片自身那一次
+  if (event.target === event.currentTarget) playEnter.value = false
 }
 
 const postLink = computed(() => safeHttpUrl(props.postUrl))
@@ -76,11 +141,18 @@ function onOpen(): void {
 <template>
   <article
     class="photo-card"
-    :class="{ 'photo-card--in-post': inPost }"
+    :class="{ 'photo-card--in-post': inPost, 'is-entering': playEnter }"
+    :data-url="originalUrl || src"
+    :style="playEnter ? { '--enter-i': enterStep } : undefined"
     @click="onOpen"
+    @animationend="onEnterEnd"
   >
     <div class="photo-card__frame">
-      <div class="photo-card__media" :class="{ 'is-loaded': loaded && !broken, 'is-loading': isLoading }">
+      <div
+        class="photo-card__media"
+        :class="{ 'is-loaded': loaded && !broken, 'is-loading': isLoading }"
+        :style="aspectStyle"
+      >
         <button
           class="photo-card__open"
           type="button"
@@ -89,9 +161,11 @@ function onOpen(): void {
         >
           <img
             v-if="!broken"
+            ref="imgEl"
+            class="photo-card__img"
             :src="src"
             :alt="title"
-            loading="lazy"
+            :loading="loading"
             decoding="async"
             referrerpolicy="no-referrer"
             @error="broken = true; loaded = false"
@@ -142,7 +216,7 @@ function onOpen(): void {
           </button>
           <button
             v-else
-            class="act"
+            class="act act--fav"
             :class="{ 'is-on': faved }"
             type="button"
             :aria-label="faved ? '取消收藏' : '收藏'"
@@ -178,3 +252,148 @@ function onOpen(): void {
     </div>
   </article>
 </template>
+
+<style scoped>
+/* ==========================================================================
+   方案 B 卡片视觉（PhotoCard）
+   - 非对称圆角 6px 20px + 硬描边 + 1px 倒角高光（全部走 tokens.css 的令牌）
+   - hover 只在 (hover:hover) and (pointer:fine)；:active 缩放只在 (pointer:coarse)
+   - 角标一律不透明底（--badge-bg），绝不使用 backdrop-filter
+   - 图片淡入与扫光只用 opacity / transform（合成层）
+   ========================================================================== */
+
+/* 相纸卡（收藏页 / 单图）；帖内卡片由 PostCard 负责描边，这里不碰 */
+.photo-card:not(.photo-card--in-post) .photo-card__frame {
+  border-radius: var(--r-card-asym);
+  border: var(--card-border-w) solid var(--line-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  /* 只过渡 transform（合成层）；border-color / box-shadow 直接换值，避免 hover 逐帧重绘 */
+  transition: transform var(--dur-3) var(--ease-out);
+  contain: layout style;
+}
+
+/* ---- 图片：aspectRatio 占位（内联）+ is-loaded 淡入 ---- */
+.photo-card .photo-card__media .photo-card__img {
+  opacity: 0;
+  transform: scale(1.035);
+  transition: opacity var(--dur-3) var(--ease-out), transform 440ms var(--ease-out);
+}
+.photo-card .photo-card__media.is-loaded .photo-card__img {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* ---- 加载中的扫光：合成层友好（transform），不再让 background-position 循环跑 ----
+   iteration-count 必须是**有限值**（3 次 ≈ 4.2s）：
+   - 首屏外 + loading=lazy 的卡片不会触发加载，is-loading 会长期成立；
+     无限循环会让它们一直占着 running 的 CSSAnimation（B12 实测 35+ 个残留）。
+   - 有限次：真在加载的卡片仍能看到扫光；未加载 / 慢网卡片静置后自动收尾，
+     fill-mode 默认 none → 动画结束后不再出现在 document.getAnimations()。
+   - 图片 is-loaded（或加载失败）时 class 移除 → ::after 整条规则不再命中，元素级扫光消失；
+     卡片被窗口化卸载时伪元素随组件一起消失，不会留在文档里。
+   - prefers-reduced-motion 下由 tokens.css §8 全局兜底 + 下方组件级规则关成 none。 */
+.photo-card__media.is-loading {
+  animation: none;
+  background: var(--photo-bg);
+}
+.photo-card__media.is-loading::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 32%, var(--shimmer-highlight) 50%, transparent 68%);
+  transform: translateX(-100%);
+  animation: cos-media-sweep 1.4s var(--ease-linear) 3;
+  pointer-events: none;
+}
+@keyframes cos-media-sweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+
+/* ---- 角标：不透明底 + 等宽数字 ---- */
+.photo-card__seq,
+.photo-card__no,
+.photo-card__video {
+  color: var(--badge-ink);
+  background: var(--badge-bg);
+  border: 1px solid var(--badge-line);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.photo-card__seq,
+.photo-card__no {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- 收藏按钮：心形视觉 15px，命中区 44×44（伪元素扩热区，不放大视觉尺寸）---- */
+/* 按钮 34px、44px 热区各向外扩 6px → 行间距放到 10px，相邻按钮的热区不重叠、不误触 */
+.photo-card .photo-card__actions { gap: 10px; }
+.photo-card__actions .act--fav {
+  position: relative;
+}
+.photo-card__actions .act--fav > .ic {
+  width: 15px;
+  height: 15px;
+}
+.photo-card__actions .act--fav::after {
+  content: "";
+  position: absolute;
+  /* 按钮 34px（含 1px 描边 → padding box 32px）：-6px 正好补到 44×44 */
+  inset: -6px;
+  border-radius: var(--r-chip);
+}
+
+/* ---- hover 只给鼠标设备 ---- */
+@media (hover: hover) and (pointer: fine) {
+  .photo-card:not(.photo-card--in-post):hover .photo-card__frame {
+    transform: translateY(-4px);
+    border-color: var(--accent);
+    box-shadow: var(--shadow-card-hover);
+  }
+  .photo-card:hover .photo-card__media .photo-card__img {
+    transform: scale(1.045);
+  }
+}
+
+/* ---- 触屏：清掉粘滞 hover 的位移与放大（覆盖全局未包媒体的 hover 规则）---- */
+@media (hover: none), (pointer: coarse) {
+  .photo-card:not(.photo-card--in-post):hover .photo-card__frame {
+    transform: none;
+    border-color: var(--line-card);
+    box-shadow: var(--shadow-card);
+  }
+  .photo-card.photo-card:hover .photo-card__media .photo-card__img {
+    transform: scale(1);
+  }
+}
+
+/* ---- 触屏按压反馈：只在 pointer:coarse ---- */
+@media (pointer: coarse) {
+  .photo-card:active .photo-card__media .photo-card__img {
+    transform: scale(.985);
+    transition-duration: var(--dur-1);
+  }
+}
+
+/* ---- 入场级联：只用 transform / opacity，延迟由 --enter-i 限制在 12 档 ---- */
+.photo-card.is-entering {
+  animation: cos-photo-enter var(--dur-enter) var(--ease-out) both;
+  animation-delay: calc(var(--enter-step) * var(--enter-i, 0));
+}
+@keyframes cos-photo-enter {
+  from { opacity: 0; transform: translateY(12px) scale(.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .photo-card .photo-card__media .photo-card__img,
+  .photo-card .photo-card__media.is-loaded .photo-card__img {
+    transition: none;
+    transform: none;
+  }
+  .photo-card__media.is-loading::after { animation: none; opacity: 0; }
+  .photo-card.is-entering { animation: none; }
+}
+</style>

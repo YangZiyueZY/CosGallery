@@ -1,7 +1,15 @@
 /** provider 注册表 + /api/meta 载荷构建。 */
 
 import { CacheApiStringCache, LayeredStringCache, MemoryStringCache, type StringCache } from "../lib/stringcache";
-import type { FeedPage, GameDescriptor, PostDetail, Provider, ProviderContext } from "./base";
+import type {
+  ChannelDescriptor,
+  FeedPage,
+  GameDescriptor,
+  PostDetail,
+  Provider,
+  ProviderContext,
+  RootChannelDescriptor
+} from "./base";
 import { HoyolabProvider } from "./hoyolab";
 import { KuroProvider } from "./kuro";
 import { MiyousheProvider } from "./miyoushe";
@@ -82,6 +90,8 @@ export interface MetaGame {
   name: string;
   aliases: string[];
   sources: { id: string; label: string }[];
+  /** 该游戏下的分区 / 频道枚举（B 档兼容加字段；无则省略）。 */
+  channels?: ChannelDescriptor[];
 }
 
 export interface MetaProvider {
@@ -96,12 +106,15 @@ export interface MetaPayload {
   api_version: string;
   providers: MetaProvider[];
   limits: { max_count: number; default_count: number | null };
+  /** 全量分区 / 频道枚举（B 档兼容加字段；静态表，附带 provider / game 归属）。 */
+  channels: RootChannelDescriptor[];
 }
 
 export function buildMetaPayload(
   providers: Provider[],
   options: { app?: string; version?: string; apiVersion?: string } = {}
 ): MetaPayload {
+  const channels: RootChannelDescriptor[] = [];
   return {
     app: options.app ?? "Cos 画廊",
     version: options.version ?? "1.0.0",
@@ -109,14 +122,25 @@ export function buildMetaPayload(
     providers: providers.map((provider) => ({
       id: provider.id,
       name: provider.name,
-      games: provider.games.map((game) => ({
-        id: game.id,
-        name: game.name,
-        aliases: [...game.aliases],
-        sources: game.sources.map((source) => ({ id: source.id, label: source.label }))
-      }))
+      games: provider.games.map((game) => {
+        const entry: MetaGame = {
+          id: game.id,
+          name: game.name,
+          aliases: [...game.aliases],
+          sources: game.sources.map((source) => ({ id: source.id, label: source.label }))
+        };
+        const gameChannels = game.channels ?? [];
+        if (gameChannels.length > 0) {
+          entry.channels = gameChannels.map((channel) => ({ ...channel }));
+          for (const channel of gameChannels) {
+            channels.push({ ...channel, provider: provider.id, game: game.id });
+          }
+        }
+        return entry;
+      })
     })),
-    limits: { max_count: MAX_COUNT, default_count: null }
+    limits: { max_count: MAX_COUNT, default_count: null },
+    channels
   };
 }
 

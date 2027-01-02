@@ -415,13 +415,20 @@ class AppContext:
         return self.providers.get(key)
 
     def meta_payload(self) -> dict[str, Any]:
-        """按契约 §4.2 生成 /api/meta 响应。"""
+        """按契约 §4.2 生成 /api/meta 响应（含 B 档兼容加字段 channels）。
+
+        channels 是静态表（来自各 provider 的 GameSpec.channels，不发额外上游请求）：
+        根级给全量平铺（附带 provider / game 便于归属），games[].channels 给该游戏自己的。
+        没有分区枚举的游戏不输出 channels 键（前端按缺失降级）。
+        """
 
         providers: list[dict[str, Any]] = []
+        root_channels: list[dict[str, Any]] = []
         for provider in self.providers.values():
             meta = provider.list_meta()
-            games = [
-                {
+            games: list[dict[str, Any]] = []
+            for game in meta.games:
+                entry: dict[str, Any] = {
                     "id": game.id,
                     "name": game.name,
                     "aliases": list(game.aliases),
@@ -429,8 +436,14 @@ class AppContext:
                         {"id": source.id, "label": source.label} for source in game.sources
                     ],
                 }
-                for game in meta.games
-            ]
+                channels = [channel.as_dict() for channel in game.channels]
+                if channels:
+                    entry["channels"] = channels
+                    root_channels.extend(
+                        {**channel, "provider": meta.id, "game": game.id}
+                        for channel in channels
+                    )
+                games.append(entry)
             providers.append({"id": meta.id, "name": meta.name, "games": games})
         return {
             "app": APP_NAME,
@@ -438,6 +451,7 @@ class AppContext:
             "api_version": API_VERSION,
             "providers": providers,
             "limits": {"max_count": MAX_COUNT, "default_count": None},
+            "channels": root_channels,
         }
 
     async def meta(self, *, refresh: bool = False) -> CacheResult:

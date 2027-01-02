@@ -13,20 +13,29 @@ import { timeoutSignal } from "../lib/http";
 import { filterPostsByKeywords, joinQuery, normalizeKeywords } from "../lib/keywords";
 import { toUnixSeconds } from "../lib/time";
 import {
+  aiFlagOf,
   asNumber,
   asString,
   extractTopicNames,
   gameSupportsSource,
   isRecord,
+  toAuthorInfo,
+  toCopyright,
+  toFeedStats,
+  toForum,
   toDimension,
   toImageRefs,
+  type AuthorInfo,
   type ContentBlock,
+  type FeedStats,
   type FeedPage,
   type FeedPost,
   type FeedQuery,
   type GameDescriptor,
   type ImageRef,
+  type PostCopyright,
   type PostDetail,
+  type PostForum,
   type PostVideo,
   type Provider,
   type ProviderContext,
@@ -80,13 +89,16 @@ function buildSources(withImageRank: boolean): SourceDescriptor[] {
   return sources;
 }
 
-/** 米游社五个游戏分区（顺序与 /api/meta 暴露顺序一致）。 */
+/**
+ * 米游社五个游戏分区（顺序与 /api/meta 暴露顺序一致）。
+ * channels 为每个游戏的静态版块表（2027-01-02 实测上游 forum.name：崩坏3 forum 4 为「同人图」）。
+ */
 export const MIYOUSHE_GAMES: MiyousheGame[] = [
-  { id: "原神", name: "原神", aliases: ["OP", "欧泡", "原", "圆"], gids: 2, forumId: 49, slug: "ys", sources: buildSources(true) },
-  { id: "崩坏3", name: "崩坏3", aliases: ["崩崩崩", "崩三", "崩坏3rd"], gids: 1, forumId: 4, slug: "bh3", sources: buildSources(true) },
-  { id: "星穹铁道", name: "星穹铁道", aliases: ["星穹", "崩铁", "铁道", "星铁"], gids: 6, forumId: 62, slug: "sr", sources: buildSources(false) },
-  { id: "大别野", name: "大别野", aliases: ["DBY"], gids: 5, forumId: 47, slug: "dby", sources: buildSources(true) },
-  { id: "绝区零", name: "绝区零", aliases: ["绝零", "绝区", "0"], gids: 8, forumId: 65, slug: "zzz", sources: buildSources(false) }
+  { id: "原神", name: "原神", aliases: ["OP", "欧泡", "原", "圆"], gids: 2, forumId: 49, slug: "ys", sources: buildSources(true), channels: [channelOf(49, "COS")] },
+  { id: "崩坏3", name: "崩坏3", aliases: ["崩崩崩", "崩三", "崩坏3rd"], gids: 1, forumId: 4, slug: "bh3", sources: buildSources(true), channels: [channelOf(4, "同人图")] },
+  { id: "星穹铁道", name: "星穹铁道", aliases: ["星穹", "崩铁", "铁道", "星铁"], gids: 6, forumId: 62, slug: "sr", sources: buildSources(false), channels: [channelOf(62, "COS")] },
+  { id: "大别野", name: "大别野", aliases: ["DBY"], gids: 5, forumId: 47, slug: "dby", sources: buildSources(true), channels: [channelOf(47, "COS")] },
+  { id: "绝区零", name: "绝区零", aliases: ["绝零", "绝区", "0"], gids: 8, forumId: 65, slug: "zzz", sources: buildSources(false), channels: [channelOf(65, "COS")] }
 ];
 
 const FORUM_TO_SLUG = new Map<number, string>(MIYOUSHE_GAMES.map((game) => [game.forumId, game.slug]));
@@ -255,6 +267,7 @@ export class MiyousheProvider implements Provider {
     const postId = String(asNumber(post.post_id, 0));
     if (!postId || postId === "0") return null;
     const user = isRecord(item.user) ? item.user : {};
+    const extras = compatExtras(item, post);
     const common = {
       post_id: postId,
       provider: this.id,
@@ -263,7 +276,8 @@ export class MiyousheProvider implements Provider {
       author: asString(user.nickname),
       created_at: toUnixSeconds(post.created_at),
       tags: extractTopicNames(item, post),
-      text: extractText(post.content)
+      text: extractText(post.content),
+      ...extras
     };
 
     const vod = findVod(item, post);
@@ -318,6 +332,18 @@ export class MiyousheProvider implements Provider {
       comments: asNumber(stat.reply_num, 0),
       views: asNumber(stat.view_num, 0)
     };
+    const bookmarks = toIntOrNull(stat.bookmark_num);
+    const extras = compatExtras(outer, post);
+    const detailExtras: {
+      author_info?: AuthorInfo;
+      copyright?: PostCopyright;
+      is_ai?: boolean;
+      forum?: PostForum;
+    } = {};
+    if (extras.author_info) detailExtras.author_info = extras.author_info;
+    if (extras.copyright) detailExtras.copyright = extras.copyright;
+    if (extras.is_ai !== undefined) detailExtras.is_ai = extras.is_ai;
+    if (extras.forum) detailExtras.forum = extras.forum;
 
     const vod = findVod(outer, post);
     if (isVideoPost(vod, outer, post)) {
@@ -355,9 +381,10 @@ export class MiyousheProvider implements Provider {
         content,
         // 视频帖的封面只作为 video.cover / 播放器封面，不再混进 images（避免被当普通图）。
         images: [],
-        stats,
+        stats: bookmarks === null ? stats : { ...stats, bookmarks },
         video,
-        tags
+        tags,
+        ...detailExtras
       };
     }
 
@@ -380,9 +407,10 @@ export class MiyousheProvider implements Provider {
       created_at: toUnixSeconds(post.created_at),
       content,
       images,
-      stats,
+      stats: bookmarks === null ? stats : { ...stats, bookmarks },
       video: null,
-      tags
+      tags,
+      ...detailExtras
     };
   }
 }
@@ -513,4 +541,99 @@ function extractText(raw: unknown): string {
 
 export function miyousheProvider(): Provider {
   return new MiyousheProvider();
+}
+
+function channelOf(id: number, name: string): { id: number; label: string; name: string } {
+  return { id, label: name, name };
+}
+
+// ---------------------------------------------------------------------------
+// B 档兼容加字段（G-01 / G-05 / G-06 / G-08 / G-09）：只透出上游已有的字段
+// ---------------------------------------------------------------------------
+function compatExtras(
+  container: Record<string, unknown>,
+  post: Record<string, unknown>
+): {
+  author_info?: AuthorInfo;
+  copyright?: PostCopyright;
+  is_ai?: boolean;
+  forum?: PostForum;
+  stats?: FeedStats;
+} {
+  const extras: {
+    author_info?: AuthorInfo;
+    copyright?: PostCopyright;
+    is_ai?: boolean;
+    forum?: PostForum;
+    stats?: FeedStats;
+  } = {};
+  const authorInfo = authorInfoOf(container.user);
+  if (authorInfo) extras.author_info = authorInfo;
+  const copyright = toCopyright({
+    is_original: post.is_original,
+    republish_authorization: post.republish_authorization
+  });
+  if (copyright) extras.copyright = copyright;
+  const isAi = aiFlagOf(post.ai_content_type);
+  if (isAi !== null) extras.is_ai = isAi;
+  const forum = forumOf(container.forum, post.f_forum_id);
+  if (forum) extras.forum = forum;
+  const stats = feedStatsOf(container.stat);
+  if (stats) extras.stats = stats;
+  return extras;
+}
+
+function authorInfoOf(user: unknown): AuthorInfo | null {
+  if (!isRecord(user)) return null;
+  const levelExp = isRecord(user.level_exp) ? user.level_exp : null;
+  return toAuthorInfo({
+    uid: user.uid,
+    nickname: user.nickname,
+    avatar: asString(user.avatar_url).trim() || asString(user.avatar).trim(),
+    introduce: user.introduce,
+    certification: certificationLabel(user),
+    level: levelExp?.level ?? user.level
+  });
+}
+
+function certificationLabel(user: Record<string, unknown>): string {
+  const raw = user.certification;
+  if (isRecord(raw)) {
+    const label = asString(raw.label).trim();
+    if (label) return label;
+  }
+  const list = Array.isArray(user.certifications) ? user.certifications : [];
+  for (const entry of list) {
+    if (!isRecord(entry)) continue;
+    const label = asString(entry.label).trim() || asString(entry.name).trim();
+    if (label) return label;
+  }
+  return "";
+}
+
+function forumOf(forum: unknown, fallbackId: unknown): PostForum | null {
+  if (isRecord(forum)) {
+    const data = toForum({ id: forum.id ?? fallbackId, name: forum.name });
+    if (data) return data;
+  }
+  return toForum({ id: fallbackId });
+}
+
+function feedStatsOf(stat: unknown): FeedStats | null {
+  if (!isRecord(stat)) return null;
+  return toFeedStats({
+    likes: stat.like_num,
+    bookmarks: stat.bookmark_num,
+    comments: stat.reply_num,
+    views: stat.view_num
+  });
+}
+
+function toIntOrNull(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) && value >= 0 ? Math.trunc(value) : null;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) && parsed >= 0 ? Math.trunc(parsed) : null;
+  }
+  return null;
 }

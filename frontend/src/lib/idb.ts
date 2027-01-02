@@ -2,6 +2,9 @@
  * 收藏落浏览器：IndexedDB 库 `cosgallery`
  *   - 表 `favorites`：收藏记录（主键 = 图片 URL）
  *   - 表 `images`：图片 blob 尽力缓存（被浏览器驱逐后回落到远程 URL）
+ *
+ * 兼容护栏（30-features §5.1）：库名、`IDB_VERSION`、两张表与 `keyPath` 本轮一律不动；
+ * 记录结构只允许「加可选字段」（IndexedDB 值无 schema，不需要升级版本）。
  */
 
 export const IDB_NAME = 'cosgallery'
@@ -24,6 +27,10 @@ export interface FavoriteRecord {
   created_at: number
   width: number | null
   height: number | null
+  /** 待导出标记（v2 新增，可选）：自上次导出后新增/改动；老记录缺失视为待导出 */
+  dirty?: boolean
+  /** 上次导出时间（毫秒时间戳，v2 新增，可选）：null / 缺失 = 从未导出 */
+  exportedAt?: number | null
 }
 
 export interface CachedImageRecord {
@@ -156,6 +163,24 @@ export async function listFavorites(): Promise<FavoriteRecord[]> {
 
 export async function putFavorite(record: FavoriteRecord): Promise<void> {
   await withStore<IDBValidKey>(STORE_FAVORITES, 'readwrite', (store) => store.put(record))
+}
+
+/**
+ * 批量写入收藏（单事务）：导出后批量落盘 dirty / exportedAt 用，
+ * 避免逐条开事务；空数组直接返回。
+ */
+export async function putFavorites(records: FavoriteRecord[]): Promise<void> {
+  if (!records.length) return
+  const db = await openDb()
+  const tx = db.transaction(STORE_FAVORITES, 'readwrite')
+  const done = new Promise<void>((resolve, reject) => {
+    tx.oncomplete = () => resolve()
+    tx.onabort = () => reject(tx.error ?? new Error('IndexedDB 事务中断'))
+    tx.onerror = () => reject(tx.error ?? new Error('IndexedDB 事务失败'))
+  })
+  const store = tx.objectStore(STORE_FAVORITES)
+  for (const record of records) store.put(record)
+  await done
 }
 
 export async function deleteFavorite(key: string): Promise<void> {

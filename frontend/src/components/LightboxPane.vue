@@ -1,156 +1,70 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { apiUrl, fetchPost } from '@/api'
 import { imageUrlFor, thumbUrlFor } from '@/api/client'
 import type { PostDetailResponse } from '@/api'
 import type { ViewerItem } from '@/stores/viewer'
 import { useFavoritesStore } from '@/stores/favorites'
+import { useProfileStore } from '@/stores/profile'
 import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
 import { useViewerStore } from '@/stores/viewer'
-import { downloadImage } from '@/lib/download'
+import { downloadBlockedReason, downloadImage } from '@/lib/download'
+import { fitRect, isRectVisible, normalizeRect, runMorph } from '@/lib/morph'
+import type { MorphRect, MorphResult } from '@/lib/morph'
 import { safeHttpUrl } from '@/lib/url'
 import { useDialogA11y } from '@/lib/dialog'
+import { useCleanup } from '@/composables/useCleanup'
+import PhotoStage from './detail/PhotoStage.vue'
+import VideoStage from './detail/VideoStage.vue'
+import ThumbStrip from './detail/ThumbStrip.vue'
+import MediaToolbar from './detail/MediaToolbar.vue'
+import InfoPanel from './detail/InfoPanel.vue'
+import ZoomLayer from './detail/ZoomLayer.vue'
+import type { MoreWorkItem } from './detail/types'
 
+/**
+ * LightboxPane —— 详情浮层壳（方案 B）
+ *
+ * 只做编排，不做具体渲染：
+ *   - 浮层容器 + 顶栏（#lbCrumb / #lbClose）+ 双栏骨架（桌面 1.62fr / .86fr；≤960 信息栏变 62% 底部抽屉）；
+ *   - 状态机：详情拉取 / 视频直链解析 / 自动连播 / 收藏 / 保存（含授权门禁）/ 灯箱缩放；
+ *   - 键盘：←/→ 切帧（capture 阶段接管，视频就绪时让给 VideoStage 做快进快退）、Esc 由 useDialogA11y 管；
+ *   - 手势：媒体区左右滑动切帧、抽屉抓手下滑收起；
+ *   - 对外契约不变：App.vue 直接挂 <LightboxPane />，无 props / 无曝光 emits；
+ *     原有 id 全部保留：#lightbox #lbImg #lbTitle #lbCounter #lbOpen #lbClose #lbPrev #lbNext #lbStage #lbCrumb #lbFav #lbDl #lbPost #lbVideo。
+ *
+ * 数据流：viewer store 是唯一入口；detail/* 子组件一律显式 props 收窄依赖，不各自订阅 store。
+ */
 const viewer = useViewerStore()
 const settings = useSettingsStore()
 const favorites = useFavoritesStore()
+const profile = useProfileStore()
 const toast = useToastStore()
+const cleanup = useCleanup()
 
-const broken = ref(false)
+const rootEl = ref<HTMLElement | null>(null)
 const busy = ref(false)
-
-/** 视频帧：详情里拿到的直链（mp4 或 m3u8）；空串 = 还没拿到 / 上游解析失败 */
-const videoSrc = ref('')
-const videoLoading = ref(false)
-const videoFailed = ref(false)
-const videoEl = ref<HTMLVideoElement | null>(null)
-let videoController: AbortController | null = null
+/** ≤960：作品信息抽屉是否展开（桌面端始终展开，由 CSS 决定） */
+const infoOpen = ref(false)
+/** 全屏看图灯箱（点主图进入） */
+const zoomed = ref(false)
 
 /** 视频直链必须经本站 /api/video 中转的 provider（上游要求 Referer / 拒绝跨源直连） */
 const VIDEO_RELAY_PROVIDERS: ReadonlySet<string> = new Set(['qq', 'weibo'])
 
-/** 只有转码出 HLS 的视频帖会给 m3u8（约两成），Chrome 需要 hls.js 才能播 */
-const isHls = computed(() => /\.m3u8(?:$|\?)/i.test(videoSrc.value))
-
-interface HlsLike {
-  destroy(): void
-  loadSource(url: string): void
-  attachMedia(el: HTMLVideoElement): void
-  on(event: string, callback: (event: string, data: { fatal?: boolean }) => void): void
-}
-let hlsPlayer: HlsLike | null = null
-let attachSeq = 0
-
-function destroyHls(): void {
-  const player = hlsPlayer
-  hlsPlayer = null
-  if (!player) return
-  try {
-    player.destroy()
-  } catch {
-    /* 已销毁 / 未初始化完成，忽略 */
-  }
-}
-
-/** 按直链类型挂播放源：mp4 直接给 <video>，m3u8 优先原生 HLS，否则懒加载 hls.js */
-async function attachVideoSource(): Promise<void> {
-  const token = ++attachSeq
-  const el = videoEl.value
-  const url = videoSrc.value
-  if (!el || !url) return
-  destroyHls()
-  if (!isHls.value) {
-    el.src = url
-    void el.play().catch(() => undefined)
-    return
-  }
-  if (el.canPlayType('application/vnd.apple.mpegurl')) {
-    el.src = url
-    void el.play().catch(() => undefined)
-    return
-  }
-  try {
-    const { default: Hls } = await import('hls.js')
-    // 在途懒加载期间切帧 / 关灯箱 / 换源：代次、url 或元素任一不匹配则直接丢弃
-    if (token !== attachSeq || videoSrc.value !== url || videoEl.value !== el) return
-    if (!Hls.isSupported()) {
-      el.src = url
-      return
-    }
-    destroyHls()
-    const player = new Hls({ enableWorker: true }) as unknown as HlsLike
-    if (token !== attachSeq || videoSrc.value !== url || videoEl.value !== el) {
-      try {
-        player.destroy()
-      } catch {
-        /* 忽略 */
-      }
-      return
-    }
-    hlsPlayer = player
-    player.on(Hls.Events.ERROR, (_event, data) => {
-      if (data?.fatal) {
-        destroyHls()
-        onVideoError()
-      }
-    })
-    player.on(Hls.Events.MANIFEST_PARSED, () => {
-      if (token !== attachSeq || videoSrc.value !== url) return
-      if (el) void el.play().catch(() => undefined)
-    })
-    player.loadSource(url)
-    player.attachMedia(el)
-  } catch {
-    if (token === attachSeq && videoSrc.value === url) onVideoError()
-  }
-}
-
-watch([videoSrc, videoEl], () => {
-  void nextTick(attachVideoSource)
-}, { flush: 'post' })
-
-// ---------------------------------------------------------------------------
-// 自绘播放器：不依赖浏览器默认 controls，外观跟站点「纸 / 墨 / 等宽标签」一致
-// ---------------------------------------------------------------------------
-const playerEl = ref<HTMLDivElement | null>(null)
-const progressEl = ref<HTMLDivElement | null>(null)
-const volumeEl = ref<HTMLDivElement | null>(null)
-
-const playing = ref(false)
-const ended = ref(false)
-const buffering = ref(false)
-const currentTime = ref(0)
-const duration = ref(0)
-const bufferedEnd = ref(0)
-const muted = ref(false)
-const volume = ref(1)
-const scrubbing = ref(false)
-const scrubTime = ref(0)
-const controlsVisible = ref(true)
-const isFullscreen = ref(false)
-
-let hideTimer = 0
-
-const displayTime = computed(() => (scrubbing.value ? scrubTime.value : currentTime.value))
-const progressRatio = computed(() => {
-  const total = duration.value
-  if (!Number.isFinite(total) || total <= 0) return 0
-  return Math.min(1, Math.max(0, displayTime.value / total))
-})
-const bufferedRatio = computed(() => {
-  const total = duration.value
-  if (!Number.isFinite(total) || total <= 0) return 0
-  return Math.min(1, Math.max(0, bufferedEnd.value / total))
-})
-const volumeRatio = computed(() => (muted.value ? 0 : Math.min(1, Math.max(0, volume.value))))
-const timeLabel = computed(() => formatTime(displayTime.value))
-const durationLabel = computed(() => formatTime(duration.value))
-const progressAria = computed(() => `${Math.round(displayTime.value)} 秒，共 ${Math.round(duration.value)} 秒`)
-const progressPercent = computed(() => `${(progressRatio.value * 100).toFixed(2)}%`)
-const bufferedPercent = computed(() => `${(bufferedRatio.value * 100).toFixed(2)}%`)
-const volumePercent = computed(() => `${(volumeRatio.value * 100).toFixed(2)}%`)
-const volumeLabel = computed(() => (muted.value || volume.value === 0 ? '取消静音（M）' : '静音（M）'))
+const item = computed<ViewerItem | null>(() => viewer.current)
+const isVideo = computed(() => Boolean(item.value?.video_id))
+const imgSrc = computed(() =>
+  item.value ? imageUrlFor(item.value.url, item.value.provider, settings.imageMode) : ''
+)
+/** 氛围底图：160w 缩略（只在 ≥961px 画，低清 + 小半径 blur） */
+const ambientSrc = computed(() =>
+  item.value ? thumbUrlFor(item.value.url, item.value.provider, settings.imageMode, 160) : ''
+)
+const faved = computed(() => (item.value ? favorites.has(item.value.url) : false))
+const postLink = computed(() => safeHttpUrl(item.value?.post_url))
+const openImageLink = computed(() => safeHttpUrl(item.value?.url))
 const metaLabel = computed(() => {
   const target = item.value
   if (!target) return '—'
@@ -158,316 +72,58 @@ const metaLabel = computed(() => {
   if (target.author) bits.push(target.author)
   if (isVideo.value) {
     bits.push('视频')
-    if (duration.value > 0) bits.push(formatTime(duration.value))
+    if (videoDuration.value > 0) bits.push(formatClock(videoDuration.value))
   } else {
-    bits.push(`第 ${target.index} / ${target.total} 张`)
+    bits.push('第 ' + target.index + ' / ' + target.total + ' 张')
   }
   return bits.join(' · ')
 })
 
-function pad2(value: number): string {
-  return String(value).padStart(2, '0')
-}
+/* ------------------------------------------------------------------ */
+/* 详情数据：进浮层即拉一次（正文 / 话题 / 互动数 / 版权 / 作者档案）    */
+/* ------------------------------------------------------------------ */
+const detail = ref<PostDetailResponse | null>(null)
+const detailLoading = ref(false)
+const detailFailed = ref(false)
+let detailSeq = 0
 
-/** 秒 -> mm:ss（超过一小时带 h:mm:ss） */
-function formatTime(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds <= 0) return '00:00'
-  const total = Math.floor(seconds)
-  const hours = Math.floor(total / 3600)
-  const minutes = Math.floor((total % 3600) / 60)
-  const rest = total % 60
-  return hours > 0 ? `${hours}:${pad2(minutes)}:${pad2(rest)}` : `${pad2(minutes)}:${pad2(rest)}`
-}
-
-function revealControls(): void {
-  controlsVisible.value = true
-  window.clearTimeout(hideTimer)
-  if (playing.value && !scrubbing.value) {
-    hideTimer = window.setTimeout(() => {
-      if (playing.value && !scrubbing.value) controlsVisible.value = false
-    }, 2400)
-  }
-}
-
-function hideControlsSoon(): void {
-  if (playing.value && !scrubbing.value) controlsVisible.value = false
-}
-
-async function togglePlay(): Promise<void> {
-  const el = videoEl.value
-  if (!el || videoFailed.value) return
-  revealControls()
-  if (el.paused) {
-    if (el.ended || ended.value) {
-      el.currentTime = 0
-    }
-    ended.value = false
-    try {
-      await el.play()
-    } catch {
-      /* 自动播放被拦：保留播放按钮，用户再点一次即可 */
-    }
-  } else {
-    el.pause()
-  }
-}
-
-function toggleMute(): void {
-  const el = videoEl.value
-  if (!el) return
-  el.muted = !el.muted
-  revealControls()
-}
-
-function toggleFullscreen(): void {
-  const target = playerEl.value
-  if (!target) return
-  if (document.fullscreenElement) {
-    void document.exitFullscreen().catch(() => undefined)
-  } else {
-    void target.requestFullscreen?.().catch(() => undefined)
-  }
-}
-
-function syncFullscreen(): void {
-  isFullscreen.value = Boolean(document.fullscreenElement)
-}
-
-function onFullscreenChange(): void {
-  syncFullscreen()
-  if (isFullscreen.value) revealControls()
-}
-
-/** 指针在轨道上的比例（0~1），同时处理触摸拖拽 */
-function ratioOf(event: PointerEvent, el: HTMLElement | null): number {
-  if (!el) return 0
-  const rect = el.getBoundingClientRect()
-  if (rect.width <= 0) return 0
-  return Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
-}
-
-function onScrubStart(event: PointerEvent): void {
-  if (!duration.value) return
-  scrubbing.value = true
-  scrubTime.value = ratioOf(event, progressEl.value) * duration.value
-  ;(event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId)
-  revealControls()
-}
-
-function onScrubMove(event: PointerEvent): void {
-  if (!scrubbing.value) return
-  scrubTime.value = ratioOf(event, progressEl.value) * duration.value
-}
-
-function onScrubEnd(): void {
-  if (!scrubbing.value) return
-  const target = scrubTime.value
-  scrubbing.value = false
-  const el = videoEl.value
-  if (el && Number.isFinite(target)) {
-    try {
-      el.currentTime = target
-    } catch {
-      /* 直播流 / 流未就绪时忽略 */
-    }
-  }
-  currentTime.value = target
-  revealControls()
-}
-
-function seekBy(delta: number): void {
-  const el = videoEl.value
-  if (!el) return
-  const total = Number.isFinite(el.duration) ? el.duration : duration.value
-  if (!Number.isFinite(total) || total <= 0) return
-  const next = Math.min(total, Math.max(0, el.currentTime + delta))
-  el.currentTime = next
-  currentTime.value = next
-  revealControls()
-}
-
-function onProgressKeydown(event: KeyboardEvent): void {
-  if (event.key === 'ArrowLeft') {
-    event.preventDefault()
-    event.stopPropagation()
-    seekBy(-5)
-  } else if (event.key === 'ArrowRight') {
-    event.preventDefault()
-    event.stopPropagation()
-    seekBy(5)
-  } else if (event.key === 'Home') {
-    event.preventDefault()
-    seekBy(-duration.value)
-  } else if (event.key === 'End') {
-    event.preventDefault()
-    seekBy(duration.value)
-  }
-}
-
-function onVolumeStart(event: PointerEvent): void {
-  const el = videoEl.value
-  if (!el) return
-  const next = ratioOf(event, volumeEl.value)
-  el.volume = next
-  el.muted = next === 0
-  ;(event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId)
-}
-
-function onVolumeMove(event: PointerEvent): void {
-  const el = videoEl.value
-  if (!el || !volumeEl.value) return
-  if ((event.buttons & 1) === 0) return
-  el.volume = ratioOf(event, volumeEl.value)
-  el.muted = el.volume === 0
-}
-
-function onVolumeKeydown(event: KeyboardEvent): void {
-  const el = videoEl.value
-  if (!el) return
-  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-    event.preventDefault()
-    event.stopPropagation()
-    const delta = event.key === 'ArrowLeft' ? -0.1 : 0.1
-    el.volume = Math.min(1, Math.max(0, el.volume + delta))
-    el.muted = el.volume === 0
-  }
-}
-
-function onLoadedMetadata(): void {
-  const el = videoEl.value
-  if (!el) return
-  duration.value = Number.isFinite(el.duration) ? el.duration : 0
-  volume.value = el.volume
-  muted.value = el.muted
-  bufferedEnd.value = el.buffered.length ? el.buffered.end(el.buffered.length - 1) : 0
-}
-
-function onDurationChange(): void {
-  const el = videoEl.value
-  if (!el) return
-  duration.value = Number.isFinite(el.duration) ? el.duration : 0
-}
-
-function onTimeUpdate(): void {
-  if (scrubbing.value) return
-  const el = videoEl.value
-  if (!el) return
-  currentTime.value = el.currentTime
-}
-
-function onProgress(): void {
-  const el = videoEl.value
-  if (!el || !el.buffered.length) return
-  bufferedEnd.value = el.buffered.end(el.buffered.length - 1)
-}
-
-function onPlay(): void {
-  playing.value = true
-  ended.value = false
-  buffering.value = false
-  revealControls()
-}
-
-function onPause(): void {
-  playing.value = false
-  buffering.value = false
-  controlsVisible.value = true
-  window.clearTimeout(hideTimer)
-}
-
-function onWaiting(): void {
-  buffering.value = true
-}
-
-function onPlaying(): void {
-  buffering.value = false
-  playing.value = true
-}
-
-function onEnded(): void {
-  playing.value = false
-  ended.value = true
-  controlsVisible.value = true
-}
-
-function onVolumeChange(): void {
-  const el = videoEl.value
-  if (!el) return
-  volume.value = el.volume
-  muted.value = el.muted
-}
-
-/** 视频帧下接管键盘：空格播放/暂停、←/→ 快退快进、M 静音、F 全屏；焦点在交互控件上时不抢键 */
-function onPlayerKeydown(event: KeyboardEvent): void {
-  if (!viewer.open || !isVideo.value || !videoSrc.value || videoFailed.value) return
-  const target = event.target as Element | null
-  if (
-    target &&
-    typeof target.closest === 'function' &&
-    target.closest('button, a, input, textarea, select, [contenteditable="true"], [role="slider"]')
-  ) {
-    return
-  }
-  if (event.metaKey || event.ctrlKey || event.altKey) return
-  if (event.key === ' ' || event.key === 'k' || event.key === 'K') {
-    event.preventDefault()
-    event.stopImmediatePropagation()
-    void togglePlay()
-  } else if (event.key === 'ArrowLeft') {
-    event.preventDefault()
-    event.stopImmediatePropagation()
-    seekBy(-5)
-  } else if (event.key === 'ArrowRight') {
-    event.preventDefault()
-    event.stopImmediatePropagation()
-    seekBy(5)
-  } else if (event.key === 'm' || event.key === 'M') {
-    event.preventDefault()
-    toggleMute()
-  } else if (event.key === 'f' || event.key === 'F') {
-    event.preventDefault()
-    toggleFullscreen()
-  }
-}
-
-onMounted(() => {
-  window.addEventListener('keydown', onPlayerKeydown)
-  document.addEventListener('fullscreenchange', onFullscreenChange)
-})
-
-onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onPlayerKeydown)
-  document.removeEventListener('fullscreenchange', onFullscreenChange)
-  if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined)
-})
-
-const item = computed(() => viewer.current)
-const imgSrc = computed(() =>
-  item.value ? imageUrlFor(item.value.url, item.value.provider, settings.imageMode) : ''
+const postKey = computed(() =>
+  item.value ? item.value.provider + '|' + item.value.post_id : ''
 )
-const faved = computed(() => (item.value ? favorites.has(item.value.url) : false))
-/** 视频帖的封面帧：feed 里 video_id 非空（老接口没有该字段 → 一律按图片处理） */
-const isVideo = computed(() => Boolean(item.value?.video_id))
-/** 帧标识：切帧 / 换帖 / 开关灯箱都会变，用它驱动视频请求的建立与中止 */
-const frameKey = computed(() => {
-  const current = item.value
-  if (!current) return ''
-  return [current.provider, current.post_id, current.video_id ?? '', current.url].join('|')
-})
 
-watch(imgSrc, () => {
-  broken.value = false
-})
+async function loadDetail(): Promise<void> {
+  const target = item.value
+  if (!viewer.open || !target) return
+  const seq = ++detailSeq
+  detailLoading.value = true
+  detailFailed.value = false
+  try {
+    const response = await fetchPost(target.post_id, target.provider)
+    if (seq !== detailSeq) return
+    detail.value = response
+  } catch {
+    if (seq !== detailSeq) return
+    detailFailed.value = true
+  } finally {
+    if (seq === detailSeq) detailLoading.value = false
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 视频直链解析（详情里取 url；qq / weibo 走 /api/video 中转）          */
+/* ------------------------------------------------------------------ */
+const videoError = ref(false)
+const videoDuration = ref(0)
 
 function asText(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
 /** 详情里取播放直链：优先 detail.video.url，其次 content 里的 video 块 */
-function pickVideoUrl(detail: PostDetailResponse): string {
-  const direct = asText(detail.video?.url)
+function pickVideoUrl(response: PostDetailResponse): string {
+  const direct = asText(response.video?.url)
   if (direct) return direct
-  for (const block of detail.content ?? []) {
+  for (const block of response.content ?? []) {
     if (block.type === 'video') {
       const url = asText(block.url)
       if (url) return url
@@ -476,95 +132,141 @@ function pickVideoUrl(detail: PostDetailResponse): string {
   return ''
 }
 
-/** 中止在途请求并清空播放源（切帧 / 关闭灯箱 / 卸载时调用，避免旧视频继续播） */
-function stopVideo(): void {
-  attachSeq += 1
-  videoController?.abort()
-  videoController = null
-  destroyHls()
-  const el = videoEl.value
-  if (el) {
-    el.pause()
-    el.removeAttribute('src')
-    el.load()
-  }
-  videoSrc.value = ''
-  videoLoading.value = false
-  videoFailed.value = false
-  playing.value = false
-  ended.value = false
-  buffering.value = false
-  currentTime.value = 0
-  duration.value = 0
-  bufferedEnd.value = 0
-  scrubbing.value = false
-  controlsVisible.value = true
-  window.clearTimeout(hideTimer)
-}
+const videoDirect = computed(() => {
+  if (!isVideo.value || !detail.value || !item.value) return ''
+  const url = pickVideoUrl(detail.value)
+  if (!url) return ''
+  // QQ 视频 CDN 对第三方 Referer/跨源直连返回 404；微博 f.video.weibocdn.com 必须带
+  // Referer: https://weibo.com/ 且无 ACAO。两者都走本站 /api/video 去 Referer + Range 流式中转。
+  return VIDEO_RELAY_PROVIDERS.has(item.value.provider) ? apiUrl('/api/video', { url }) : url
+})
 
-/** 懒加载详情取直链：先显示封面 + 「视频加载中…」，拿到 url 再切到 <video> */
-async function loadVideo(target: ViewerItem): Promise<void> {
-  videoController?.abort()
-  const controller = new AbortController()
-  videoController = controller
-  videoSrc.value = ''
-  videoFailed.value = false
-  videoLoading.value = true
-  try {
-    const detail = await fetchPost(target.post_id, target.provider, controller.signal)
-    if (controller.signal.aborted) return
-    const url = pickVideoUrl(detail)
-    if (url) {
-      // QQ 视频 CDN 对第三方 Referer/跨源直连返回 404；微博 f.video.weibocdn.com 必须带
-      // Referer: https://weibo.com/ 且无 ACAO。两者都走本站 /api/video 去 Referer + Range 流式中转。
-      videoSrc.value = VIDEO_RELAY_PROVIDERS.has(target.provider)
-        ? apiUrl('/api/video', { url })
-        : url
-    }
-    else videoFailed.value = true
-  } catch (cause) {
-    if (controller.signal.aborted) return
-    if (cause instanceof DOMException && cause.name === 'AbortError') return
-    videoFailed.value = true
-  } finally {
-    if (videoController === controller) videoLoading.value = false
-  }
-}
+/** 只有转码出 HLS 的视频帖会给 m3u8；HLS 流不提供直接下载 */
+const isHls = computed(() => /\.m3u8(?:$|\?)/i.test(videoDirect.value))
+const videoFailed = computed(() => {
+  if (!isVideo.value) return false
+  if (videoError.value || detailFailed.value) return true
+  return detail.value !== null && !videoDirect.value
+})
+const videoLoading = computed(() => isVideo.value && !videoFailed.value && !videoDirect.value)
 
-/** 直链 403 / 断流等：退回封面图，并给出打开原帖的提示 */
 function onVideoError(): void {
-  videoSrc.value = ''
-  videoFailed.value = true
-  videoLoading.value = false
+  videoError.value = true
 }
 
+function onVideoDuration(seconds: number): void {
+  videoDuration.value = Number.isFinite(seconds) ? seconds : 0
+}
+
+/**
+ * 打开浮层 / 换帖：清掉上一帖的详情与视频状态，再拉一次详情。
+ * 注意：这个 watch 是 immediate 的，必须放在 detail / videoError / videoDuration 声明之后，
+ * 否则立即执行的回调会踩到 const 的暂时性死区。
+ */
 watch(
-  frameKey,
+  [postKey, () => viewer.open],
   () => {
-    stopVideo()
-    broken.value = false
-    const target = item.value
-    if (viewer.open && target?.video_id) void loadVideo(target)
+    detailSeq += 1
+    detail.value = null
+    detailFailed.value = false
+    detailLoading.value = false
+    videoError.value = false
+    videoDuration.value = 0
+    if (viewer.open && item.value) void loadDetail()
   },
   { immediate: true }
 )
 
-watch(
-  () => viewer.open,
-  (open) => {
-    if (!open) {
-      stopVideo()
-      return
-    }
-    const target = item.value
-    if (target?.video_id && !videoSrc.value && !videoLoading.value && !videoFailed.value) {
-      void loadVideo(target)
-    }
+/* ------------------------------------------------------------------ */
+/* 授权门禁（缺失 = unknown = 允许；restricted 才禁用保存）             */
+/* ------------------------------------------------------------------ */
+const blockedReason = computed(() =>
+  downloadBlockedReason({ copyright: detail.value?.copyright ?? null })
+)
+const downloadBlocked = computed(() => blockedReason.value !== '')
+
+/* ------------------------------------------------------------------ */
+/* 自动连播：图片 2000ms 推进；视频播完（ended）进下一帧                  */
+/* ------------------------------------------------------------------ */
+const AUTOPLAY_MS = 2000
+let autoplayTimer = 0
+let lastFrameNotified = -1
+
+/** reduced-motion 下不自动轮播（用户手动开启也不推进，避免低配机动画抖动） */
+function reduceMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  )
+}
+
+function clearAutoplay(): void {
+  if (autoplayTimer) {
+    cleanup.clearTimeout(autoplayTimer)
+    autoplayTimer = 0
   }
+}
+
+/** 预取下一帧的原图，避免连播切换时白屏（待机不预取，只有在排程时才做） */
+function preloadNext(): void {
+  const next = viewer.items[viewer.index + 1]
+  if (!next) return
+  const preload = new Image()
+  preload.src = imageUrlFor(next.url, next.provider, settings.imageMode)
+}
+
+function scheduleAutoplay(): void {
+  clearAutoplay()
+  if (!viewer.open || settings.autoplay !== true) return
+  if (isVideo.value || reduceMotion()) return
+  const total = viewer.items.length
+  if (total <= 1) return
+  if (viewer.index >= total - 1) {
+    // 最后一帧停下；只在刚踩到最后一帧时提示一次
+    if (lastFrameNotified !== viewer.index) {
+      lastFrameNotified = viewer.index
+      toast.push('已到最后一帧')
+    }
+    return
+  }
+  lastFrameNotified = -1
+  autoplayTimer = cleanup.timeout(() => {
+    autoplayTimer = 0
+    preloadNext()
+    viewer.step(1)
+  }, AUTOPLAY_MS)
+}
+
+watch(
+  [() => viewer.open, () => viewer.index, () => settings.autoplay, isVideo],
+  scheduleAutoplay
 )
 
-onBeforeUnmount(stopVideo)
+/** 视频播完：开了连播就进下一帧（图片帧由定时器推进） */
+function onVideoEnd(): void {
+  if (!viewer.open || settings.autoplay !== true) return
+  if (viewer.items.length <= 1) return
+  if (viewer.index >= viewer.items.length - 1) {
+    if (lastFrameNotified !== viewer.index) {
+      lastFrameNotified = viewer.index
+      toast.push('已到最后一帧')
+    }
+    return
+  }
+  viewer.step(1)
+}
 
+function toggleAutoplay(): void {
+  const next = settings.autoplay !== true
+  settings.save({ autoplay: next })
+  toast.push(next ? '自动连播已开启' : '自动连播已关闭')
+  scheduleAutoplay()
+}
+
+/* ------------------------------------------------------------------ */
+/* 收藏 / 保存                                                         */
+/* ------------------------------------------------------------------ */
 async function toggleFavorite(): Promise<void> {
   const target = item.value
   if (!target) return
@@ -587,47 +289,10 @@ async function toggleFavorite(): Promise<void> {
       height: target.height
     })
     toast.push(added ? '已收藏' : '已在收藏中')
+    // 收藏成功 +3 XP（同一帖子全局只计一次，重复调用无副作用）
+    if (added && target.post_id) awardFavoriteOnce(target.post_id)
   } catch {
     toast.push('操作失败：存储不可用或空间不足', 'error')
-  }
-}
-
-const lightboxRoot = ref<HTMLElement | null>(null)
-useDialogA11y(computed(() => viewer.open), lightboxRoot, () => viewer.close())
-const postLink = computed(() => safeHttpUrl(item.value?.post_url))
-const openImageLink = computed(() => safeHttpUrl(item.value?.url))
-
-interface FilmFrame {
-  key: string
-  index: number
-  src: string
-  active: boolean
-}
-
-const filmstrip = computed<FilmFrame[]>(() => {
-  const current = item.value
-  if (!current || viewer.items.length < 2) return []
-  const all = viewer.items.map((entry, index) => ({ entry, index }))
-  const samePost = all.filter(
-    (row) => row.entry.post_id === current.post_id && row.entry.provider === current.provider
-  )
-  const chosen = samePost.length > 1 ? samePost : all
-  return chosen.slice(0, 48).map(({ entry, index }) => ({
-    key: entry.url + '#' + index,
-    index,
-    src: thumbUrlFor(entry.url, entry.provider, settings.imageMode, 160),
-    active: index === viewer.index
-  }))
-})
-
-function jumpToFrame(globalIndex: number): void {
-  if (globalIndex !== viewer.index) viewer.step(globalIndex - viewer.index)
-}
-
-function onLightboxBackdropClick(event: MouseEvent): void {
-  const target = event.target as HTMLElement | null
-  if (target && (target.classList.contains('lightbox') || target.classList.contains('lb__stage') || target.classList.contains('lb__figure'))) {
-    viewer.close()
   }
 }
 
@@ -635,10 +300,12 @@ async function download(): Promise<void> {
   const target = item.value
   if (!target || busy.value) return
   // 视频帧且直链已就绪 → 下载 mp4；直链还没到 / 解析失败时回落到封面图
-  const url = isVideo.value && videoSrc.value ? videoSrc.value : target.url
+  const url = isVideo.value && videoDirect.value ? videoDirect.value : target.url
   busy.value = true
   try {
-    const mode = await downloadImage(url, target.provider)
+    const mode = await downloadImage(url, target.provider, {
+      copyright: detail.value?.copyright ?? null
+    })
     toast.push(mode === 'relay' ? '已交给服务端中转下载' : '已开始下载')
   } catch (cause) {
     toast.push(cause instanceof Error ? cause.message : '下载失败', 'error')
@@ -646,243 +313,986 @@ async function download(): Promise<void> {
     busy.value = false
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* 等级 XP 埋点（幂等：同一帖子只计一次；任何异常都不许影响浏览/收藏）      */
+/* ------------------------------------------------------------------ */
+/** 浏览一帖 +1（详情每次打开都调；去重与每日封顶都在 store 里） */
+function awardViewOnce(): void {
+  try {
+    const target = item.value
+    if (!target || !target.post_id) return
+    profile.awardView(target.post_id)
+  } catch {
+    /* 埋点失败静默：不影响打开 */
+  }
+}
+
+/** 收藏一帖 +3（取消收藏不扣分，由 store 的 seen 去重兜底） */
+function awardFavoriteOnce(postId: string): void {
+  try {
+    if (!postId) return
+    profile.awardFavorite(postId)
+  } catch {
+    /* 埋点失败静默：不影响收藏 */
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 一镜到底（morph）：卡片 → 详情 → 关闭回飞                            */
+/*                                                                      */
+/* 契约（lib/morph.ts）：ghost 由 lib 建在 MorphLayer 飞行层里；本组件     */
+/* 只负责「首尾遮挡」三段态 —— 飞行前给源卡片加 is-morph-source、浮层加     */
+/* is-morphing，落位后移除并给目标（#lbImg）加 is-landed。                 */
+/* 红线：所有 morph 代码 try/catch 包住 —— 动画失败必须静默退回普通打开，   */
+/* 绝不允许因为动画让「点开详情 / 关闭详情 / 收藏」这些主路径失败。         */
+/* ------------------------------------------------------------------ */
+/** 源卡片允许在视口外多少 px（再多就 instant 打开，不飞） */
+const MORPH_VIEW_MARGIN = 140
+/** 落位脉冲时长（与 PhotoStage 的 cos-lb-land 同值） */
+const LANDED_PULSE_MS = 320
+
+/** 飞行中浮层加 is-morphing（主图 visibility:hidden，避免与 ghost 重影） */
+const morphing = ref(false)
+/** 落位脉冲：给 #lbImg 加 is-landed */
+const landed = ref(false)
+/** 整段短路（reduced-motion / 参数无效 / 无 WAAPI）→ 改走 160ms 纯淡入 */
+const instantFade = ref(false)
+/** 事件票：连开连关时把上一次异步回调作废，避免两端状态互相踩 */
+let morphTicket = 0
+let landedTimer = 0
+
+/** 飞行层容器：MorphLayer 已把容器登记给 lib；这里优先显式传，取不到交给 lib 兜底 */
+function morphHost(): HTMLElement | null {
+  try {
+    return document.querySelector<HTMLElement>('[data-morph-layer]')
+  } catch {
+    return null
+  }
+}
+
+/** 源卡片与 ghost 共用的缩略图（就是卡片上已解码的那张，首帧即有像素） */
+function morphThumb(target: ViewerItem): string {
+  return thumbUrlFor(target.url, target.provider, settings.imageMode)
+}
+
+/** 图片真实宽高比（width / height）；缺字段或非法值返回 null */
+function morphAspect(target: ViewerItem): number | null {
+  const w = target.width
+  const h = target.height
+  if (typeof w !== 'number' || typeof h !== 'number') return null
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return null
+  return w / h
+}
+
+/** 在源帖子卡里取「被点的那张图」的媒体框（找不到就退回首图 / 整个媒体区） */
+function pickMediaInCard(card: HTMLElement, target: ViewerItem): HTMLElement | null {
+  const photos = Array.from(card.querySelectorAll<HTMLElement>('.photo-card'))
+  const hit = photos.find((el) => el.getAttribute('data-url') === target.url)
+  const chosen = hit ?? photos[0] ?? null
+  const media = chosen?.querySelector<HTMLElement>('.photo-card__media') ?? null
+  if (media) return media
+  return card.querySelector<HTMLElement>('.post-card__media')
+}
+
+/**
+ * 源卡片媒体元素：优先 .mas-cell 里的 .post-card（data-post 匹配当前帖），
+ * 再退到收藏页 / 非窗口化时的 .photo-card[data-url]；都找不到返回 null（→ 普通打开）。
+ */
+function findSourceMedia(target: ViewerItem): HTMLElement | null {
+  try {
+    const key = String(target.post_id ?? '')
+    if (key) {
+      const cards = Array.from(
+        document.querySelectorAll<HTMLElement>('.mas-cell .post-card, #feedGrid .post-card')
+      )
+      const card = cards.find((el) => el.getAttribute('data-post') === key) ?? null
+      if (card) {
+        const media = pickMediaInCard(card, target)
+        if (media) return media
+      }
+    }
+    const photo = Array.from(document.querySelectorAll<HTMLElement>('.photo-card[data-url]')).find(
+      (el) => el.getAttribute('data-url') === target.url
+    )
+    return photo?.querySelector<HTMLElement>('.photo-card__media') ?? null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 浮层打开瞬间 .lb__shell 还在 scale(.96) → none 的过渡里，量到的矩形会偏小。
+ * 以 shell 中心为缩放原点（scale 不移动中心）把当前矩形还原成「落位后」的矩形，
+ * 否则 ghost 落点会在最后一帧跳一下。
+ */
+function unscaleByShell(rect: MorphRect): MorphRect {
+  const shell = rootEl.value?.querySelector<HTMLElement>('.lb__shell')
+  if (!shell) return rect
+  let scale = 1
+  try {
+    const transform = getComputedStyle(shell).transform
+    if (transform && transform.startsWith('matrix(')) {
+      const parts = transform.slice(7, -1).split(',').map((value) => parseFloat(value))
+      const sx = parts[0]
+      const sy = parts[3]
+      if (Number.isFinite(sx) && Number.isFinite(sy) && Math.abs(sx - sy) < 0.01 && sx > 0.5 && sx < 1) {
+        scale = sx
+      }
+    }
+  } catch {
+    scale = 1
+  }
+  if (scale === 1) return rect
+  const shellRect = shell.getBoundingClientRect()
+  const cx = shellRect.left + shellRect.width / 2
+  const cy = shellRect.top + shellRect.height / 2
+  return {
+    left: cx + (rect.left - cx) / scale,
+    top: cy + (rect.top - cy) / scale,
+    width: rect.width / scale,
+    height: rect.height / scale
+  }
+}
+
+/** 详情主图（#lbImg）的落位矩形：优先实测，退化到 .lb__figure 按图片比例 contain 推算 */
+function detailTargetRect(target: ViewerItem): MorphRect | null {
+  const img = rootEl.value?.querySelector<HTMLImageElement>('#lbImg')
+  if (!img) return null
+  let rect: MorphRect | null = null
+  const imageRect = normalizeRect(img.getBoundingClientRect())
+  if (imageRect && img.naturalWidth > 0) {
+    rect = imageRect
+  } else {
+    const aspect = morphAspect(target)
+    if (!aspect) return null
+    const figure = img.closest<HTMLElement>('.lb__figure') ?? img.parentElement
+    const box = figure ? normalizeRect(figure.getBoundingClientRect()) : null
+    rect = box ? fitRect(box, aspect) : null
+  }
+  if (!rect) return null
+  return unscaleByShell(rect)
+}
+
+/** 飞行前隐藏源卡片媒体（同时加在 .photo-card 与媒体元素上）；返回撤销函数 */
+function markMorphSource(media: HTMLElement): () => void {
+  const card = media.closest<HTMLElement>('.photo-card')
+  try {
+    card?.classList.add('is-morph-source')
+    media.classList.add('is-morph-source')
+  } catch {
+    /* 忽略 */
+  }
+  return () => {
+    try {
+      card?.classList.remove('is-morph-source')
+      media.classList.remove('is-morph-source')
+    } catch {
+      /* 忽略 */
+    }
+  }
+}
+
+/** 落位脉冲：给目标加 is-landed，过一会儿摘掉 */
+function pulseLanded(): void {
+  try {
+    landed.value = true
+    if (landedTimer) cleanup.clearTimeout(landedTimer)
+    landedTimer = cleanup.timeout(() => {
+      landedTimer = 0
+      landed.value = false
+    }, LANDED_PULSE_MS)
+  } catch {
+    /* 忽略 */
+  }
+}
+
+/**
+ * 打开详情时的一镜到底：
+ * 先量源卡片矩形（此时还没改打开态）→ 视口判定（140px 容差）→ 等浮层落到打开态再量落点
+ * → 飞行前加 is-morph-source / is-morphing → runMorph(forward) →
+ * instant 走 160ms 纯淡入，completed 给目标加 is-landed。
+ */
+async function playOpenMorph(ticket: number): Promise<void> {
+  let release: (() => void) | null = null
+  try {
+    const target = item.value
+    // 视频帖走封面，不做 morph（#lbImg 不存在，落点无从谈起）
+    if (!target || isVideo.value) return
+    const media = findSourceMedia(target)
+    if (!media) return
+    const fromRect = normalizeRect(media.getBoundingClientRect())
+    if (!fromRect || !isRectVisible(fromRect, MORPH_VIEW_MARGIN)) return
+    const imageSrc = morphThumb(target)
+    if (!imageSrc) return
+
+    // 等浮层落到打开态：#lbImg 的 src 是这一帧才写上的
+    await nextTick()
+    if (ticket !== morphTicket || !viewer.open) return
+    const toRect = detailTargetRect(target)
+    if (!toRect) return
+
+    release = markMorphSource(media)
+    morphing.value = true
+    const result: MorphResult = await runMorph({
+      fromRect,
+      toRect,
+      imageSrc,
+      // 源卡片是 cover 裁切（可见区域 = 整个媒体框）→ 不做等比收拢；
+      // 详情主图是 contain 呈现 → 传真实宽高比收成图片可见区域
+      fromAspect: null,
+      toAspect: morphAspect(target),
+      direction: 'forward',
+      host: morphHost()
+    })
+    if (ticket !== morphTicket) return
+    if (result.instant) {
+      // reduced-motion / 参数无效 / 无 WAAPI：整段短路，改走 160ms 纯淡入
+      instantFade.value = true
+      return
+    }
+    if (result.completed) pulseLanded()
+  } catch {
+    /* 动画失败：静默退回普通打开（浮层本来就已打开，不需要补救） */
+  } finally {
+    if (ticket === morphTicket) {
+      morphing.value = false
+      release?.()
+    }
+  }
+}
+
+/**
+ * 关闭详情时的回飞（direction: 'back'）：
+ * 起点 = 当前详情主图矩形，落点 = 源卡片媒体矩形；源卡片可能已被窗口化卸载 → 找不到就静默跳过。
+ */
+async function playCloseMorph(ticket: number): Promise<void> {
+  let release: (() => void) | null = null
+  try {
+    const target = item.value
+    if (!target || isVideo.value) return
+    const img = rootEl.value?.querySelector<HTMLImageElement>('#lbImg')
+    if (!img) return
+    const fromRect = normalizeRect(img.getBoundingClientRect())
+    if (!fromRect || !isRectVisible(fromRect, MORPH_VIEW_MARGIN)) return
+    const media = findSourceMedia(target)
+    if (!media) return
+    const toRect = normalizeRect(media.getBoundingClientRect())
+    if (!toRect) return
+    const imageSrc = morphThumb(target)
+    if (!imageSrc) return
+
+    release = markMorphSource(media)
+    morphing.value = true
+    await runMorph({
+      fromRect,
+      toRect,
+      imageSrc,
+      fromAspect: null,
+      toAspect: null,
+      direction: 'back',
+      host: morphHost()
+    })
+  } catch {
+    /* 动画失败：静默按普通关闭收场 */
+  } finally {
+    if (ticket === morphTicket) {
+      morphing.value = false
+      release?.()
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 同作者更多作品（零额外请求：只在当前 viewer.items 里取）              */
+/* ------------------------------------------------------------------ */
+const moreWorks = computed<MoreWorkItem[]>(() => {
+  const current = item.value
+  if (!current) return []
+  const out: MoreWorkItem[] = []
+  const seen = new Set<string>()
+  for (let i = 0; i < viewer.items.length; i += 1) {
+    const entry = viewer.items[i]
+    if (entry.post_id === current.post_id && entry.provider === current.provider) continue
+    if (entry.provider !== current.provider || entry.author !== current.author) continue
+    if (seen.has(entry.post_id)) continue
+    seen.add(entry.post_id)
+    out.push({
+      key: entry.post_id + '#' + i,
+      index: i,
+      title: entry.title || '未命名作品',
+      thumb: thumbUrlFor(entry.url, entry.provider, settings.imageMode, 160),
+      author: entry.author
+    })
+    if (out.length >= 6) break
+  }
+  return out
+})
+
+/* ------------------------------------------------------------------ */
+/* 关闭 / 焦点                                                         */
+/* ------------------------------------------------------------------ */
+const dialogOpen = computed(() => viewer.open)
+
+function closeZoom(): void {
+  zoomed.value = false
+}
+
+function closeAll(): void {
+  zoomed.value = false
+  viewer.close()
+}
+
+/** Esc（useDialogA11y）先关全屏灯箱，再关详情浮层 */
+function onDialogClose(): void {
+  if (zoomed.value) {
+    closeZoom()
+    return
+  }
+  viewer.close()
+}
+
+useDialogA11y(dialogOpen, rootEl, onDialogClose)
+
+function onScrimClick(event: MouseEvent): void {
+  if (event.target === rootEl.value) closeAll()
+}
+
+function onFrames(index: number): void {
+  if (index !== viewer.index) viewer.step(index - viewer.index)
+}
+
+function onMoreWork(index: number): void {
+  if (index !== viewer.index) viewer.step(index - viewer.index)
+}
+
+/**
+ * 打开 / 关闭的总入口：自动连播与抽屉复位之外，接上 XP 埋点与一镜到底。
+ * morph 只在「首次打开 / 真正关闭」时跑（换帧不飞），且整段被 play* 内部 try/catch 兜住。
+ */
+watch(
+  () => viewer.open,
+  (open, wasOpen) => {
+    const ticket = ++morphTicket
+    landed.value = false
+    if (landedTimer) {
+      cleanup.clearTimeout(landedTimer)
+      landedTimer = 0
+    }
+    if (!open) {
+      clearAutoplay()
+      zoomed.value = false
+      infoOpen.value = false
+      instantFade.value = false
+      if (wasOpen) void playCloseMorph(ticket)
+      return
+    }
+    instantFade.value = false
+    awardViewOnce()
+    void playOpenMorph(ticket)
+  }
+)
+
+/* ------------------------------------------------------------------ */
+/* 键盘：←/→ 切帧（capture 阶段接管，避免和 App 的全局键位重复切两次）    */
+/* 视频直链就绪时让路：由 VideoStage 在冒泡阶段 stopImmediatePropagation  */
+/* 做快进快退，App.vue 的全局 ←/→ 也就不会再触发。                       */
+/* ------------------------------------------------------------------ */
+function onShellKeydown(event: KeyboardEvent): void {
+  if (!viewer.open) return
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+  if (event.metaKey || event.ctrlKey || event.altKey) return
+  if (isVideo.value && videoDirect.value && !videoFailed.value) return
+  const target = event.target as Element | null
+  if (target && typeof target.closest === 'function') {
+    if (target.closest('input, textarea, select, [contenteditable="true"], [role="slider"]')) return
+  }
+  event.preventDefault()
+  event.stopImmediatePropagation()
+  viewer.step(event.key === 'ArrowRight' ? 1 : -1)
+}
+
+/* ------------------------------------------------------------------ */
+/* 手势：媒体区左右滑动切帧；抽屉抓手下滑收起（touch-action 在 CSS 里关）  */
+/* ------------------------------------------------------------------ */
+const SWIPE_THRESHOLD = 48
+const dragX = ref(0)
+const dragging = ref(false)
+let dragPointer = -1
+let dragStartX = 0
+let dragStartY = 0
+let dragAxis: '' | 'x' | 'y' = ''
+
+/** pointerdown 落在这类元素上时不启动舞台拖拽（白名单式判断） */
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  const el = target as Element | null
+  if (!el || typeof el.closest !== 'function') return false
+  return Boolean(
+    el.closest(
+      '#detailThumbStrip, #videoHud, #detailMediaToolbar, #detailDrawer, button, a, input, textarea, select, [role="slider"], [contenteditable="true"]'
+    )
+  )
+}
+
+function onMediaPointerDown(event: PointerEvent): void {
+  if (!viewer.open || event.pointerType === 'mouse') return
+  if (isInteractiveTarget(event.target)) return
+  dragPointer = event.pointerId
+  dragStartX = event.clientX
+  dragStartY = event.clientY
+  dragAxis = ''
+  dragging.value = false
+  dragX.value = 0
+}
+
+function onMediaPointerMove(event: PointerEvent): void {
+  if (event.pointerId !== dragPointer) return
+  const dx = event.clientX - dragStartX
+  const dy = event.clientY - dragStartY
+  if (!dragAxis) {
+    if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return
+    dragAxis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y'
+    if (dragAxis !== 'x') {
+      // 纵向不接管：留给抽屉 / 页面自己处理
+      dragPointer = -1
+      return
+    }
+    dragging.value = true
+  }
+  dragX.value = dx
+}
+
+function onMediaPointerEnd(event: PointerEvent): void {
+  if (event.pointerId !== dragPointer) return
+  const dx = dragX.value
+  const moved = dragging.value
+  dragPointer = -1
+  dragging.value = false
+  dragX.value = 0
+  if (!moved) return
+  if (Math.abs(dx) >= SWIPE_THRESHOLD) viewer.step(dx < 0 ? 1 : -1)
+}
+
+/* 抽屉抓手：下滑收起（≤960） */
+const DRAWER_DISMISS = 72
+const drawerDrag = ref(0)
+const drawerDragging = ref(false)
+let drawerPointer = -1
+let drawerStartY = 0
+let drawerMoved = false
+
+function onHandlePointerDown(event: PointerEvent): void {
+  if (event.pointerType === 'mouse') return
+  drawerPointer = event.pointerId
+  drawerStartY = event.clientY
+  drawerMoved = false
+  drawerDragging.value = true
+  drawerDrag.value = 0
+  ;(event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId)
+}
+
+function onHandlePointerMove(event: PointerEvent): void {
+  if (event.pointerId !== drawerPointer) return
+  const dy = Math.max(0, event.clientY - drawerStartY)
+  if (dy > 6) drawerMoved = true
+  drawerDrag.value = dy
+}
+
+function onHandlePointerEnd(event: PointerEvent): void {
+  if (event.pointerId !== drawerPointer) return
+  const dy = drawerDrag.value
+  drawerPointer = -1
+  drawerDragging.value = false
+  drawerDrag.value = 0
+  if (dy >= DRAWER_DISMISS) infoOpen.value = false
+}
+
+/** 抓手点击（无拖动）时切换抽屉 */
+function onHandleClick(): void {
+  if (drawerMoved) {
+    drawerMoved = false
+    return
+  }
+  infoOpen.value = !infoOpen.value
+}
+
+function toggleInfo(): void {
+  infoOpen.value = !infoOpen.value
+}
+
+const mediaStyle = computed(() =>
+  dragX.value ? { transform: 'translateX(' + Math.round(dragX.value * 0.5) + 'px)' } : undefined
+)
+const drawerStyle = computed(() =>
+  drawerDragging.value ? { transform: 'translateY(' + Math.round(drawerDrag.value) + 'px)' } : undefined
+)
+
+/* ------------------------------------------------------------------ */
+/* 工具                                                                */
+/* ------------------------------------------------------------------ */
+function pad2(value: number): string {
+  return String(value).padStart(2, '0')
+}
+
+function formatClock(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '00:00'
+  const total = Math.floor(seconds)
+  const minutes = Math.floor(total / 60)
+  const rest = total % 60
+  return pad2(minutes) + ':' + pad2(rest)
+}
+
+/* 键盘监听：capture 阶段挂 window（先于 App 的冒泡监听），卸载时由 useCleanup 摘掉 */
+cleanup.on(window, 'keydown', onShellKeydown as EventListener, true)
 </script>
 
 <template>
   <div
-    ref="lightboxRoot"
+    ref="rootEl"
     class="lightbox"
     id="lightbox"
-    :class="{ 'is-open': viewer.open }"
+    :class="{
+      'is-open': viewer.open,
+      'is-info-open': infoOpen,
+      'is-zoomed': zoomed,
+      'is-morphing': morphing
+    }"
     role="dialog"
     aria-modal="true"
     :aria-label="isVideo ? '视频查看器' : '图片查看器'"
+    :aria-labelledby="item?.title ? 'lbTitle' : undefined"
     :aria-hidden="viewer.open ? 'false' : 'true'"
     :inert="!viewer.open"
-    @click="onLightboxBackdropClick"
+    @click="onScrimClick"
   >
-    <div class="lb__top">
-      <p class="lb__crumb mono">
-        <span id="lbCounter">{{ viewer.counter }}</span>
-        <span class="lb__sep">/</span>
-        <span id="lbCrumb">{{ item?.crumb || '—' }}</span>
-      </p>
-      <button class="lb__icon-btn" id="lbClose" type="button" aria-label="关闭（Esc）" @click="viewer.close">
-        <svg class="ic"><use href="#i-x" /></svg>
-      </button>
-    </div>
-    <div class="lb__stage" id="lbStage">
-      <button class="lb__nav lb__nav--prev" id="lbPrev" type="button" aria-label="上一张（←）" @click="viewer.step(-1)">
-        <svg class="ic"><use href="#i-chevron-left" /></svg>
-      </button>
-      <figure class="lb__figure">
-        <div
-          v-if="isVideo && videoSrc"
-          ref="playerEl"
-          class="lb__player"
-          :class="{ 'is-idle': !controlsVisible, 'is-fullscreen': isFullscreen }"
-          @pointermove="revealControls"
-          @pointerleave="hideControlsSoon"
-          @focusin="revealControls"
+    <div class="lb__shell">
+      <!-- 顶栏：面包屑 + 关闭（关闭后焦点由 useDialogA11y 还给源卡片） -->
+      <header class="lb__top">
+        <p class="lb__crumb mono">
+          <span class="lb__crumb-tag" aria-hidden="true">作品</span>
+          <span id="lbCrumb">{{ item?.crumb || '—' }}</span>
+        </p>
+        <button
+          class="lb__icon-btn"
+          id="lbClose"
+          type="button"
+          aria-label="关闭（Esc）"
+          data-dialog-initial-focus
+          @click="closeAll"
         >
-          <video
-            ref="videoEl"
-            class="lb__video"
-            id="lbVideo"
-            playsinline
-            autoplay
-            preload="metadata"
-            referrerpolicy="no-referrer"
+          <svg class="ic" aria-hidden="true"><use href="#i-x" /></svg>
+        </button>
+      </header>
+
+      <div class="lb__body">
+        <!-- 左栏：媒体舞台 + 胶片条 + 工具条 -->
+        <section
+          class="lb__media"
+          :class="{ 'is-dragging': dragging }"
+          :style="mediaStyle"
+          @pointerdown="onMediaPointerDown"
+          @pointermove="onMediaPointerMove"
+          @pointerup="onMediaPointerEnd"
+          @pointercancel="onMediaPointerEnd"
+        >
+          <VideoStage
+            v-if="isVideo"
+            :active="viewer.open"
+            :src="videoDirect"
             :poster="imgSrc"
-            @click="togglePlay"
+            :loading="videoLoading"
+            :failed="videoFailed"
+            :post-link="postLink"
+            :counter="viewer.counter"
+            :title="item?.title || ''"
+            @prev="viewer.step(-1)"
+            @next="viewer.step(1)"
+            @close="closeAll"
             @error="onVideoError"
-            @loadedmetadata="onLoadedMetadata"
-            @durationchange="onDurationChange"
-            @timeupdate="onTimeUpdate"
-            @progress="onProgress"
-            @play="onPlay"
-            @pause="onPause"
-            @waiting="onWaiting"
-            @playing="onPlaying"
-            @ended="onEnded"
-            @volumechange="onVolumeChange"
+            @end="onVideoEnd"
+            @duration="onVideoDuration"
           />
+          <PhotoStage
+            v-else
+            :src="imgSrc"
+            :ambient-src="ambientSrc"
+            :active="viewer.open"
+            :counter="viewer.counter"
+            :alt="item?.title || ''"
+            :landed="landed"
+            :instant-fade="instantFade"
+            @prev="viewer.step(-1)"
+            @next="viewer.step(1)"
+            @zoom="zoomed = true"
+            @close="closeAll"
+          />
+
+          <ThumbStrip
+            :items="viewer.open ? viewer.items : []"
+            :index="viewer.index"
+            :image-mode="settings.imageMode"
+            @select="onFrames"
+          />
+
+          <MediaToolbar
+            :faved="faved"
+            :busy="busy"
+            :autoplay="settings.autoplay === true"
+            :info-open="infoOpen"
+            :can-download="!isHls"
+            :download-blocked="downloadBlocked"
+            :download-blocked-hint="blockedReason"
+            :download-hint="isVideo && videoDirect ? '保存视频（mp4）' : '保存原图'"
+            :post-link="postLink"
+            :open-image-link="openImageLink"
+            :is-video="isVideo"
+            :author="item?.author || ''"
+            @toggle-favorite="toggleFavorite"
+            @download="download"
+            @toggle-autoplay="toggleAutoplay"
+            @toggle-info="toggleInfo"
+          />
+        </section>
+
+        <!-- 右栏（≤960 变 62% 底部抽屉）：抓手 + 信息栏 -->
+        <aside
+          class="lb__drawer"
+          id="detailDrawer"
+          :class="{ 'is-dragging': drawerDragging }"
+          :style="drawerStyle"
+        >
           <button
-            v-show="!playing || buffering"
-            class="lbv__big"
+            class="lb__handle"
+            id="detailDrawerHandle"
             type="button"
-            :aria-label="ended ? '重播' : playing ? '暂停' : '播放'"
-            @click="togglePlay"
+            aria-controls="detailDrawer"
+            :aria-expanded="infoOpen ? 'true' : 'false'"
+            aria-label="作品信息（下滑收起）"
+            @pointerdown="onHandlePointerDown"
+            @pointermove="onHandlePointerMove"
+            @pointerup="onHandlePointerEnd"
+            @pointercancel="onHandlePointerEnd"
+            @click="onHandleClick"
           >
-            <span v-if="buffering" class="lbv__spinner" aria-hidden="true"></span>
-            <svg v-else class="ic"><use href="#i-play" /></svg>
+            <span class="lb__handle-bar" aria-hidden="true"></span>
           </button>
-          <div class="lbv__ui" :class="{ 'is-hidden': !controlsVisible }">
-            <div
-              ref="progressEl"
-              class="lbv__scrub"
-              role="slider"
-              tabindex="0"
-              aria-label="播放进度"
-              aria-valuemin="0"
-              :aria-valuemax="Math.round(duration)"
-              :aria-valuenow="Math.round(displayTime)"
-              :aria-valuetext="progressAria"
-              :style="{ '--played': progressPercent, '--buffered': bufferedPercent }"
-              @pointerdown="onScrubStart"
-              @pointermove="onScrubMove"
-              @pointerup="onScrubEnd"
-              @pointercancel="onScrubEnd"
-              @keydown="onProgressKeydown"
-            >
-              <span class="lbv__scrub-track">
-                <span class="lbv__scrub-buffered"></span>
-                <span class="lbv__scrub-played"></span>
-                <span class="lbv__scrub-handle"></span>
-              </span>
-            </div>
-            <div class="lbv__row">
-              <button
-                class="lbv__btn"
-                type="button"
-                :aria-label="playing ? '暂停（空格）' : '播放（空格）'"
-                @click="togglePlay"
-              >
-                <svg class="ic"><use :href="playing ? '#i-pause' : '#i-play'" /></svg>
-              </button>
-              <span class="lbv__time">
-                <b>{{ timeLabel }}</b>
-                <span class="lbv__time-sep">/</span>
-                {{ durationLabel }}
-              </span>
-              <span class="lbv__spacer"></span>
-              <span class="lbv__tag mono">视频</span>
-              <div class="lbv__volume">
-                <button class="lbv__btn" type="button" :aria-label="volumeLabel" @click="toggleMute">
-                  <svg class="ic"><use :href="muted || volume === 0 ? '#i-volume-x' : '#i-volume'" /></svg>
-                </button>
-                <div
-                  ref="volumeEl"
-                  class="lbv__vol"
-                  role="slider"
-                  tabindex="0"
-                  aria-label="音量"
-                  aria-valuemin="0"
-                  aria-valuemax="100"
-                  :aria-valuenow="Math.round(volumeRatio * 100)"
-                  :style="{ '--vol': volumePercent }"
-                  @pointerdown="onVolumeStart"
-                  @pointermove="onVolumeMove"
-                  @keydown="onVolumeKeydown"
-                >
-                  <span class="lbv__vol-track"><span class="lbv__vol-played"></span></span>
-                </div>
-              </div>
-              <button
-                class="lbv__btn"
-                type="button"
-                :aria-label="isFullscreen ? '退出全屏（F）' : '全屏（F）'"
-                @click="toggleFullscreen"
-              >
-                <svg class="ic"><use :href="isFullscreen ? '#i-contract' : '#i-expand'" /></svg>
-              </button>
-            </div>
-          </div>
-        </div>
-        <img
-          v-else
-          class="lb__img"
-          id="lbImg"
-          :class="{ 'is-broken': broken }"
-          :src="viewer.open ? imgSrc : undefined"
-          :alt="item?.title || ''"
-          decoding="async"
-          referrerpolicy="no-referrer"
-          @error="broken = true"
-          @load="broken = false"
-        />
-        <p v-if="isVideo && videoLoading && !videoSrc" class="lb__loading mono" role="status">
-          视频加载中…
-        </p>
-        <p v-if="isVideo && videoFailed" class="lb__video-note mono">
-          <a
-            v-if="postLink"
-            :href="postLink"
-            target="_blank"
-            rel="noopener noreferrer"
-          >视频无法内嵌播放，打开原帖</a>
-          <span v-else>视频无法内嵌播放</span>
-        </p>
-        <p v-if="!isVideo && broken" class="lb__broken mono">图片加载失败 · 可尝试「原图」</p>
-      </figure>
-      <button class="lb__nav lb__nav--next" id="lbNext" type="button" aria-label="下一张（→）" @click="viewer.step(1)">
-        <svg class="ic"><use href="#i-chevron-right" /></svg>
-      </button>
-    </div>
-    <div v-if="filmstrip.length" class="lb-film" role="list" aria-label="同帖缩略图胶片">
-      <button
-        v-for="frame in filmstrip"
-        :key="frame.key"
-        type="button"
-        class="lb-film__item"
-        :class="{ 'is-active': frame.active }"
-        :aria-label="'跳到第 ' + (frame.index + 1) + ' 张'"
-        :aria-current="frame.active ? 'true' : undefined"
-        @click="jumpToFrame(frame.index)"
-      >
-        <img :src="frame.src" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />
-      </button>
-    </div>
-    <div class="lb__bar">
-      <div class="lb__caption">
-        <h2 class="lb__title" id="lbTitle">{{ item?.title || '—' }}</h2>
-        <p class="lb__meta mono" id="lbMeta">{{ metaLabel }}</p>
-      </div>
-      <div class="lb__actions">
-        <button
-          class="lb__btn"
-          id="lbFav"
-          type="button"
-          :class="{ 'is-on': faved }"
-          :aria-pressed="faved ? 'true' : 'false'"
-          @click="toggleFavorite"
-        >
-          <svg class="ic"><use href="#i-heart" /></svg><span>{{ faved ? '已收藏' : '收藏' }}</span>
-        </button>
-        <button
-          v-if="!isHls"
-          class="lb__btn"
-          id="lbDl"
-          type="button"
-          :disabled="busy"
-          :title="isVideo && videoSrc ? '下载视频（mp4）' : '下载'"
-          @click="download"
-        >
-          <svg class="ic"><use href="#i-download" /></svg><span>下载</span>
-        </button>
-        <a
-          v-if="postLink"
-          class="lb__btn"
-          id="lbPost"
-          :href="postLink"
-          target="_blank"
-          rel="noopener noreferrer"
-          title="打开原帖"
-        >
-          <svg class="ic"><use href="#i-post" /></svg><span>原帖</span>
-        </a>
-        <a
-          v-if="!isVideo && openImageLink"
-          class="lb__btn"
-          id="lbOpen"
-          :href="openImageLink"
-          target="_blank"
-          rel="noopener noreferrer"
-          title="原图"
-        >
-          <svg class="ic"><use href="#i-external" /></svg><span>原图</span>
-        </a>
+          <InfoPanel
+            :item="item"
+            :detail="detail"
+            :detail-loading="detailLoading"
+            :detail-failed="detailFailed"
+            :meta="metaLabel"
+            :more-works="moreWorks"
+            :image-mode="settings.imageMode"
+            @open-work="onMoreWork"
+          />
+        </aside>
       </div>
     </div>
+
+    <!-- 全屏看图灯箱（z100）：点主图进入，Esc / 关闭按钮先关它 -->
+    <ZoomLayer
+      v-if="zoomed && item"
+      :src="imgSrc"
+      :alt="item.title"
+      :counter="viewer.counter"
+      :busy="busy"
+      :can-download="!isHls"
+      :post-link="postLink"
+      @close="closeZoom"
+      @prev="viewer.step(-1)"
+      @next="viewer.step(1)"
+      @download="download"
+    />
   </div>
 </template>
+
+<style scoped>
+/* ==========================================================================
+   浮层壳：桌面 z80 双栏面板；≤960 全屏 + 信息抽屉
+   隐藏态不用 display:none（display:grid!important + visibility + opacity），
+   这样开合过渡还能跑；过渡期 pointer-events:none 防误点。
+   ========================================================================== */
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-overlay);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: var(--lb-scrim);
+  background-image: var(--hatch);
+  color: var(--ink);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity var(--dur-2) var(--ease-out), visibility 0s linear var(--dur-2);
+}
+
+.lightbox.is-open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition: opacity var(--dur-2) var(--ease-out), visibility 0s linear 0s;
+}
+
+/* morph 飞行中：主图先藏住，避免与 ghost 重影（结束后由 is-landed 接棒） */
+.lightbox.is-morphing :deep(#lbImg) {
+  visibility: hidden;
+}
+
+/* 浮层背景模糊只在 ≥961 开启（≤960 用实底，见下方断点） */
+@media (min-width: 961px) {
+  .lightbox {
+    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(10px);
+  }
+}
+
+/* ---------- 面板壳：min(1240px, 100vw-32px) × min(88vh, 860px) ---------- */
+.lb__shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(1240px, 100vw - 32px);
+  height: min(88vh, 860px);
+  max-height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: var(--panel-shadow), var(--shadow-overlay);
+  transform: scale(0.96);
+  transition: transform var(--dur-panel) var(--ease-out);
+}
+
+.lightbox.is-open .lb__shell { transform: none; }
+
+/* ---------- 顶栏 ---------- */
+.lb__top {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 54px;
+  padding: calc(8px + env(safe-area-inset-top)) 14px 8px;
+  border-bottom: 2px solid var(--keyline);
+  background: var(--surface-head);
+}
+
+.lb__crumb {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  min-width: 0;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: var(--ink-3);
+}
+
+.lb__crumb-tag {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border-radius: var(--r-chip);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+}
+
+.lb__crumb #lbCrumb {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lb__icon-btn {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--r-chip);
+  border: 2px solid var(--line-strong);
+  background: var(--surface-3);
+  color: var(--ink);
+  transition: background var(--dur-2) var(--ease-out), border-color var(--dur-2) var(--ease-out),
+    transform var(--dur-2) var(--ease-out);
+}
+
+.lb__icon-btn .ic { width: 18px; height: 18px; }
+
+/* ---------- 双栏：1.62fr 媒体 / .86fr 信息（≥961） ---------- */
+.lb__body {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1.62fr) minmax(320px, 0.86fr);
+}
+
+.lb__media {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--photo-bg);
+  transition: transform var(--dur-2) var(--ease-out);
+}
+
+/* 拖动中不要过渡，否则跟手会被拖慢 */
+.lb__media.is-dragging { transition: none; }
+
+.lb__drawer {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-left: 2px solid var(--keyline);
+  background: var(--surface);
+}
+
+/* 抓手只在 ≤960 出现 */
+.lb__handle {
+  display: none;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: grab;
+  touch-action: none;
+}
+
+.lb__handle-bar {
+  display: block;
+  width: 46px;
+  height: 4px;
+  border-radius: var(--r-chip);
+  background: var(--line-strong);
+}
+
+/* ---------- hover 只在精确指针设备上生效 ---------- */
+@media (hover: hover) and (pointer: fine) {
+  .lb__icon-btn:hover {
+    border-color: var(--accent);
+    background: var(--accent-15);
+    color: var(--accent-ink);
+    transform: rotate(90deg);
+  }
+}
+
+/* ==========================================================================
+   ≤960：全屏浮层 + 右栏变 62% 底部抽屉
+   ========================================================================== */
+@media (max-width: 960px) {
+  .lightbox {
+    padding: 0;
+    background: var(--room-bg);
+    background-image: none;
+    /* 实底：不开 backdrop-filter */
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  .lb__shell {
+    width: 100vw;
+    height: 100dvh;
+    max-height: none;
+    border-radius: 0;
+    background: var(--room-bg);
+    box-shadow: none;
+    transform: none;
+  }
+
+  .lb__top {
+    min-height: 48px;
+    padding: calc(6px + env(safe-area-inset-top)) 10px 6px;
+    background: var(--room-bg);
+    border-bottom-color: rgba(255, 255, 255, 0.12);
+  }
+
+  .lb__crumb { color: rgba(255, 255, 255, 0.72); }
+
+  .lb__body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* 底部抽屉：62% 高、translateY(100%) → 0、visibility 延迟切换（避免过渡期误点） */
+  .lb__drawer {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 62%;
+    border-left: 0;
+    border-top: 2px solid var(--keyline);
+    border-radius: var(--r-lg) var(--r-lg) 0 0;
+    box-shadow: 0 -18px 50px -24px rgba(0, 0, 0, 0.85);
+    background: var(--room-panel);
+    transform: translateY(100%);
+    visibility: hidden;
+    will-change: transform;
+    transition: transform var(--dur-sheet) var(--ease-out),
+      visibility 0s linear var(--dur-sheet);
+  }
+
+  .lightbox.is-info-open .lb__drawer {
+    transform: translateY(0);
+    visibility: visible;
+    transition: transform var(--dur-sheet) var(--ease-out), visibility 0s linear 0s;
+  }
+
+  .lb__drawer.is-dragging { transition: none; }
+
+  .lb__handle {
+    display: flex;
+    background: var(--room-panel);
+    border-radius: var(--r-lg) var(--r-lg) 0 0;
+  }
+}
+
+/* 关掉抽屉拖动/舞台滑动的过渡，避免与 JS 写入的 transform 打架 */
+@media (prefers-reduced-motion: reduce) {
+  .lb__shell,
+  .lb__drawer,
+  .lb__media {
+    transition: none;
+  }
+}
+</style>
+
+<style>
+/* ==========================================================================
+   morph 共享元素飞行（全局样式：源卡片在列表组件里，ghost 在 body 的飞行层里，
+   两处都拿不到本组件的 scoped 作用域，所以这一段必须是全局的）
+   - is-morph-source：飞行期间把源卡片媒体藏住（落位后由 JS 移除，恢复真实图片）
+   - .ik-morph-ghost：lib/morph.ts 建好的飞行替身（几何与圆角由 JS 内联写死）
+   ========================================================================== */
+.is-morph-source,
+.is-morph-source .photo-card__media {
+  visibility: hidden;
+}
+
+.ik-morph-ghost {
+  background: var(--photo-bg, #0b0a0c);
+  box-shadow: 0 24px 70px -28px rgba(0, 0, 0, 0.9);
+}
+
+/* reduced-motion 下 lib 已整段短路，这里只是兜底：万一有残留 ghost 也不显示 */
+@media (prefers-reduced-motion: reduce) {
+  .ik-morph-ghost { display: none; }
+}
+</style>

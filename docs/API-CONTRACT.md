@@ -1,7 +1,7 @@
 # API 契约 v1（cosgallery）
 
 > 本文件是 backend / frontend / worker 三端的**唯一真源**。任何一端实现前先读它。
-> 版本：1.0（含 v1.3 安全与一致性修订、v1.4 QQ/视频中转、v1.5 微博、v1.6 Bilibili 专栏） · 状态：冻结（不兼容变更需另开 /api/v2；本次仅统一参数校验、响应头与缓存降级语义，响应 JSON 字段形状不变）
+> 版本：1.0（含 v1.3 安全与一致性修订、v1.4 QQ/视频中转、v1.5 微博、v1.6 Bilibili 专栏、v1.7 兼容加字段） · 状态：冻结（不兼容变更需另开 /api/v2；v1.x 只允许**兼容加字段**——不新增 path、不改参数与游标、不改既有字段语义）
 >
 > 安全注记：API 层 `/api/meta` 按固定顺序返回 8 个 provider：`miyoushe`（米游社）、`skland`（森空岛）、`kuro`（库街区）、`qq`（QQ 频道）、`weibo`（微博）、`bilibili`（Bilibili）、`hoyolab`（HoYoLAB）、`x`（X (Twitter)）。当前网页前端通过 `HIDDEN_PROVIDER_IDS` 在元数据消费层暂时隐藏 `x`（保留全部 provider 代码与 API 能力），故**网页前端展示 7 个数据源**，API 层仍完整支持 `provider=x`。
 
@@ -72,11 +72,14 @@
   "providers": [{
     "id": "miyoushe", "name": "米游社",
     "games": [{ "id": "原神", "name": "原神", "aliases": ["OP","原"],
-                "sources": [{ "id": "hot", "label": "热门" }, { "id": "latest", "label": "最新" }] }]
+                "sources": [{ "id": "hot", "label": "热门" }, { "id": "latest", "label": "最新" }],
+                "channels": [{ "id": 49, "label": "COS", "name": "COS" }] }]
   }],
-  "limits": { "max_count": 500, "default_count": null }
+  "limits": { "max_count": 500, "default_count": null },
+  "channels": [{ "id": 49, "label": "COS", "name": "COS", "provider": "miyoushe", "game": "原神" }]
 }
 ```
+- **v1.7 兼容加字段**：根级 `channels` 为全量分区枚举（`[{ id, label, name, provider, game }]`），`games[].channels` 为该游戏的分区枚举（`[{ id, label, name }]`，无分区时不输出该键）。**静态表**（不发上游请求），当前仅米游社 5 项（原神 49/COS、崩坏3 4/同人图、星穹铁道 62/COS、大别野 47/COS、绝区零 65/COS）。它**不是请求参数**，`/api/feed` 仍不接受分区参数；缺失时前端降级为不展示。
 
 ### 4.3 `GET /api/feed`
 查询参数：
@@ -106,7 +109,13 @@
     "images": [{ "url": "https://…jpg", "width": 2160, "height": 3840 }],
     "image_count": 4,
     "tags": ["Cosplay", "cos正片", "胡桃"],
-    "text": "正文纯文本（供二步筛选匹配；可能为空串）"
+    "text": "正文纯文本（供二步筛选匹配；可能为空串）",
+    "author_info": { "uid": "274632377", "nickname": "白昼泠泠", "avatar": "https://…jpg",
+                     "introduce": "…", "certification": "Coser", "level": 16 },
+    "copyright": { "is_original": true, "republish_authorization": 2 },
+    "is_ai": false,
+    "stats": { "likes": 331, "bookmarks": 36, "comments": 68, "views": 1304 },
+    "forum": { "id": 49, "name": "COS" }
   }],
   "images": [{
     "url": "https://…jpg", "post_id": "80093960", "post_url": "https://…",
@@ -122,6 +131,7 @@
 - 响应中的 `game` 与缓存键中的游戏字段统一回显规范的 `game.id`（如 X 综合分区为 `"cosplay"`）。
 - **v1.1 兼容加字段**（旧客户端忽略即可）：`posts[]` 可带 `post_type`（0 图文 / 2 视频）与 `video: {id, cover, width, height} | null`；`images[]` 可带 `video_id`（非 null = 视频封面）与 `post_type`。视频帖上游没有图片，服务端用封面补一张，避免整帖丢失。
 - **二步筛选支撑字段（v1.2 兼容加字段）**：`posts[].tags`（该帖标签/话题/hashtag，`string[]`，无则空数组）与 `posts[].text`（正文纯文本，`string`，无则空串）。前端用 title + text + tags + author 对已加载帖子做本地关键词筛选（全部关键词 AND）。
+- **v1.7 兼容加字段**：`posts[]` 可选带 `author_info` / `copyright` / `is_ai` / `stats` / `forum`（见 §4.8）；扁平 `images[]` 保持 13 键不变。
 
 ### 4.4 `GET /api/posts/{post_id}`
 查询：`provider`（默认 `miyoushe`，trim+lower）、`refresh`（仅 0/1，非法 400）。
@@ -140,6 +150,8 @@
 ```
 **v1.1 兼容加字段**：视频帖额外返回 `video: { id, cover, width, height, duration, url } | null`，并在 `content` 里追加一个 `{ "type": "video", "url", "cover", "width", "height", "duration" }` 块。`video.url` 是可直接播放的直链（优先 mp4；只有 HLS 转码的视频给 m3u8，客户端用 hls.js 或原生 HLS 播放）；为空串表示上游暂未解析出直链（客户端回退封面 + 原帖链接），**此时接口仍是 200，不报 502**。库街区与米游社的视频帖都会走这套结构（米游社取 vod_list 的 1080P mp4；2K 不选）。
 **v1.2 兼容加字段**：单帖详情增加 `tags: string[]`（与 feed 的 tags 同源）。
+
+**v1.7 兼容加字段**：可选 `author_info` / `copyright` / `is_ai` / `forum` 与 `stats.bookmarks`（见 §4.8）。
 
 不存在 → 404 `not_found`。
 
@@ -165,6 +177,25 @@
 
 ### 4.7 文档
 `GET /api/openapi.json` · `GET /api/docs.md`
+
+### 4.8 v1.7 兼容加字段（B 档；不新增 path、不改参数、不改游标）
+
+> 全部**可选**。缺失 = 未知：不得把缺失当成 0 / `false` / 「可转载」。旧客户端忽略即可；灰度期旧缓存条目（feed 600s / post 1800s / SWR 宽限 3600s）里没有这些键，需要立刻拿到只能带 `refresh=1`。
+
+| 位置 | 字段 | 类型 | 语义与边界 |
+|---|---|---|---|
+| `/api/meta` 根级 | `channels` | `[{ id, label, name, provider, game }]` | 全量分区枚举（静态表，当前仅米游社 5 项） |
+| `/api/meta` 的 `games[]` | `channels` | `[{ id, label, name }]` | 该游戏分区枚举；无分区的游戏不输出该键 |
+| feed `posts[]` / 详情 | `author_info` | `{ uid, nickname, avatar, introduce, certification, level }` | 作者档案摘要；只有拿到昵称之外的档案字段（uid / avatar / introduce / certification / level 任一）时才出现；既有 `author` 昵称字符串保持不变 |
+| feed `posts[]` / 详情 | `copyright` | `{ is_original: bool, republish_authorization: int }` | `is_original` 由上游 0/1 归一化为布尔；`republish_authorization = 1` = 禁止转载（FORBIDDEN）；缺失 = 授权未知 |
+| feed `posts[]` / 详情 | `is_ai` | bool | 米游社 `ai_content_type`：缺失/空串 → 不返回（未知）；`AI_CONTENT_TYPE_NONE` → `false`；其它非空值 → `true`。只有 `true` 才判定为 AI |
+| feed `posts[]` | `stats` | `{ likes, bookmarks, comments, views }` | feed 互动统计；只给拿到的项，缺项不当 0 |
+| 详情 `stats` | `bookmarks` | int? | 收藏数；拿不到时不出现（既有 `likes/comments/views` 仍恒为数字） |
+| feed `posts[]` / 详情 | `forum` | `{ id, name }` | 所属分区；缺失时不展示 |
+
+- **当前覆盖**：仅米游社透出（字段均可从上游响应直接映射）；其余 7 源不返回这些键（未知）。后续逐源接入仍属兼容加字段，不改契约。
+- **不变项**：path 仍为 9 个、全部 GET；`/api/feed` 与 `/api/posts/{post_id}` 的查询参数不增不减；游标语义不变；扁平 `images[]` 13 键不变；缓存键与 TTL 不变。
+- **双端一致**：FastAPI 后端与 Cloudflare Worker 的字段名、构造规则（缺失不写键、`is_original` 布尔化、`bookmarks` 缺失不补 0）必须一致，由两端测试各自覆盖。
 
 ## 5. 缓存契约（服务端）
 - **防碰撞编码（v1.3）**：键段使用字节长度前缀编码后再 sha256（hex）：`cg2:` 前缀 + 对有序字段数组 `parts` 逐项拼接 `"<utf8字节长度(part)>:<part>"`（无额外分隔符，天然可唯一解码）。
