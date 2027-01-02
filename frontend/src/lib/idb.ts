@@ -21,6 +21,11 @@ export interface FavoriteRecord {
   post_url: string
   title: string
   author: string
+  /**
+   * 作者头像原址（author_info.avatar，v3 新增，可选）：收藏页卡片用它渲染头像，
+   * 缺失 / 非法时回退首字圆牌。老记录没有这个字段仍然合法 —— IDB 值无 schema，**不升 IDB 版本**。
+   */
+  author_avatar?: string
   game: string
   source: string
   /** 收藏时间（毫秒时间戳） */

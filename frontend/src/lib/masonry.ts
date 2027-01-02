@@ -1,25 +1,32 @@
 /**
  * 瀑布流纯函数：卡片高度估算 + 贪心最短列分片 + 窗口化阈值判定。
  *
- * 常量与 `styles/gallery-theme.css` 同源（换 CSS 一定同步这里）：
- *   .post-card padding 8 / border 1、.post-card__media gap 6、
- *   首图 aspect-ratio 4/5、第二张起 1/1、.post-head ≈ 96、.post-tags ≈ 28、
+ * 常量与 `styles/gallery-theme.css` / `tokens.css` 同源（换 CSS 一定同步这里）：
+ *   .post-card padding 8 / border var(--card-border-w) 2、.post-card__media gap 6、
+ *   首图 aspect-ratio 4/5、第二张起 1/1、.post-head 实测 ≈ 64、.post-tags 实测 ≈ 32、
  *   .masonry--posts gap 22 / row-gap 24。
- * 这里只做估算（先粗后准），真实高度由 ResizeObserver 量到后回填覆盖。
+ * 这里只做估算（先粗后准），真实高度由 ResizeObserver 量到后回填覆盖；
+ * 实测值还会写进「卡片高度记忆」（CardHeightCache），同特征卡片估高时直接复用。
  *
  * 无 DOM 依赖，可在 node 环境单测。
  */
 
 /** 卡片内边距（.post-card padding: 8px） */
 export const CARD_PADDING = 8
-/** 卡片描边（border: 1px） */
-export const CARD_BORDER = 1
-/** 信息区（.post-head：byline + 标题）估算高度 */
-export const CARD_HEAD_HEIGHT = 96
-/** 标签行估算高度（无标签为 0） */
-export const CARD_TAGS_HEIGHT = 28
+/** 卡片描边（tokens.css --card-border-w：暗色 2px / 亮色 1.5px，按暗色取整） */
+export const CARD_BORDER = 2
+/** 信息区（.post-head：padding 16 + byline ≈ 21 + 标题上边距 6 + 标题行 20.3）实测 ≈ 64 */
+export const CARD_HEAD_HEIGHT = 64
+/** 标签行估算高度（.post-tags margin-top 8 + 标签 23.5；无标签为 0）实测 ≈ 32 */
+export const CARD_TAGS_HEIGHT = 32
 /** 帖内多图间距（.post-card__media gap: 6px） */
 export const CARD_MEDIA_GAP = 6
+/**
+ * 奇数张（≥3）帖的最后一张图：style.css 的
+ * `.post-card[data-odd="1"]:not([data-count="1"]) ... .photo-card:last-child` 把它拉成
+ * 「整行居中、宽 calc(50% - 4px)」→ 单独一行，高度 = 内容宽/2 - 4（1:1）。
+ */
+export const CARD_ODD_TAIL_INSET = 4
 /** 首图缺宽高时的兜底宽高比（CSS aspect-ratio: 4/5） */
 export const DEFAULT_CARD_ASPECT = 0.8
 /** 宽高比允许范围：极端值（长图/细条）会把估算拉飞，先夹住 */
@@ -90,15 +97,179 @@ export function estimateCardHeight(input: CardEstimateInput, columnWidth: number
   const outer = Math.max(1, columnWidth)
   const inner = Math.max(1, outer - 2 * (CARD_PADDING + CARD_BORDER))
   const first = inner / aspectOf(input)
-  const extras = Math.max(0, Math.floor(input.imageCount ?? 1) - 1)
+  const count = Math.max(1, Math.floor(input.imageCount ?? 1))
+  const extras = count - 1
   let media = first
   if (extras > 0) {
-    const cell = Math.max(1, (inner - CARD_MEDIA_GAP * 3) / 4)
-    const rows = Math.ceil(extras / 4)
-    media += CARD_MEDIA_GAP + rows * cell + (rows - 1) * CARD_MEDIA_GAP
+    // 其余图落在 4 列 1:1 网格；奇数张（≥3）的最后一张单独一行（见 CARD_ODD_TAIL_INSET）
+    const tail = count % 2 === 1 ? 1 : 0
+    const gridCells = extras - tail
+    if (gridCells > 0) {
+      const cell = Math.max(1, (inner - CARD_MEDIA_GAP * 3) / 4)
+      const rows = Math.ceil(gridCells / 4)
+      media += CARD_MEDIA_GAP + rows * cell + (rows - 1) * CARD_MEDIA_GAP
+    }
+    if (tail) {
+      // 最后一张：整行、宽 = 内容宽/2 - 4，1:1 → 高度同宽
+      media += CARD_MEDIA_GAP + Math.max(1, inner / 2 - CARD_ODD_TAIL_INSET)
+    }
   }
   const head = CARD_HEAD_HEIGHT + (input.hasTags ? CARD_TAGS_HEIGHT : 0)
   return Math.round(2 * (CARD_PADDING + CARD_BORDER) + media + head)
+}
+
+/* ------------------------------------------------------------------ */
+/* 卡片高度记忆（R5）：实测高度按「几何 + 特征」缓存，估高优先用缓存      */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 宽高比量化步长：0.001（与 store 里 imageAspect 的三位小数同粒度）。
+ * 步长再粗就会把不同比例算成一桶，缓存值反而把占位拉偏（0.01 的差 ≈ 3~7px）。
+ */
+export const ASPECT_QUANT = 0.001
+/** 列宽档位粒度（px）：列宽按 1px 分桶 —— 几何一变就落另一桶，不会跨几何复用旧高度 */
+export const WIDTH_BUCKET = 1
+/** 高度记忆条目上限（LRU 淘汰；长会话 / 反复缩放不会无限增长） */
+export const HEIGHT_CACHE_MAX = 500
+
+export interface CardHeightCacheStats {
+  /** 命中次数（估高直接用了实测值） */
+  hits: number
+  /** 未命中次数（退回启发式估算） */
+  misses: number
+  /** 实际写入次数 */
+  writes: number
+  /** 被丢弃的写入（非法值 / 同特征 1px 内抖动 / 重复值） */
+  rejected: number
+  /** LRU 淘汰条数 */
+  evictions: number
+  size: number
+  max: number
+}
+
+/**
+ * 卡片高度记忆：key = 列宽档位 | 宽高比桶 | 图片数 | 标签行。
+ * 列宽（几何）变化自动落另一个桶（= 按列宽分桶失效），不会拿旧列宽的高度来占位。
+ */
+export interface CardHeightCache {
+  readonly max: number
+  readonly size: number
+  /** 查实测高度；命中会刷新 LRU 顺序。未命中返回 undefined（调用方走启发式） */
+  get(input: CardEstimateInput, columnWidth: number): number | undefined
+  /** 写入实测高度（px）；返回是否真的写入 */
+  set(input: CardEstimateInput, columnWidth: number, height: number): boolean
+  /** 清空全部条目（几何整体失效 / 测试） */
+  reset(): void
+  stats(): CardHeightCacheStats
+}
+
+/** 高度记忆 key（导出便于测试断言） */
+export function cardHeightKey(input: CardEstimateInput, columnWidth: number): string {
+  const widthBucket = Math.max(1, Math.round(Math.max(1, columnWidth) / WIDTH_BUCKET))
+  const aspectBucket = Math.round(aspectOf(input) / ASPECT_QUANT)
+  const count = Math.max(1, Math.floor(input.imageCount ?? 1))
+  return `${widthBucket}|${aspectBucket}|${count}|${input.hasTags ? 1 : 0}`
+}
+
+export interface CardHeightCacheOptions {
+  /** 条目上限，默认 HEIGHT_CACHE_MAX（500） */
+  max?: number
+}
+
+/** 建一个高度记忆（Map 插入顺序 = LRU 顺序；命中/写入都重新插到队尾） */
+export function createCardHeightCache(options: CardHeightCacheOptions = {}): CardHeightCache {
+  const requested = Math.floor(Number(options.max ?? HEIGHT_CACHE_MAX))
+  const max = Number.isFinite(requested) && requested > 0 ? requested : HEIGHT_CACHE_MAX
+  const entries = new Map<string, number>()
+  let hits = 0
+  let misses = 0
+  let writes = 0
+  let rejected = 0
+  let evictions = 0
+
+  function touch(key: string, value: number): void {
+    entries.delete(key)
+    entries.set(key, value)
+  }
+
+  return {
+    get max() {
+      return max
+    },
+    get size() {
+      return entries.size
+    },
+    get(input, columnWidth) {
+      if (!Number.isFinite(columnWidth) || columnWidth <= 0) {
+        misses += 1
+        return undefined
+      }
+      const key = cardHeightKey(input, columnWidth)
+      const cached = entries.get(key)
+      if (cached === undefined) {
+        misses += 1
+        return undefined
+      }
+      touch(key, cached)
+      hits += 1
+      return cached
+    },
+    set(input, columnWidth, height) {
+      if (
+        !Number.isFinite(columnWidth) ||
+        columnWidth <= 0 ||
+        !Number.isFinite(height) ||
+        height <= 0
+      ) {
+        rejected += 1
+        return false
+      }
+      const key = cardHeightKey(input, columnWidth)
+      const rounded = Math.round(height)
+      if (rounded <= 0) {
+        rejected += 1
+        return false
+      }
+      const previous = entries.get(key)
+      // 同一特征会命中多张卡：1px 内（含重复值）视为抖动，不回写，避免缓存值来回翻转
+      if (previous !== undefined && Math.abs(previous - rounded) <= 1) {
+        rejected += 1
+        touch(key, previous)
+        return false
+      }
+      touch(key, rounded)
+      writes += 1
+      while (entries.size > max) {
+        const oldest = entries.keys().next().value
+        if (oldest === undefined) break
+        entries.delete(oldest)
+        evictions += 1
+      }
+      return true
+    },
+    reset() {
+      entries.clear()
+    },
+    stats() {
+      return { hits, misses, writes, rejected, evictions, size: entries.size, max }
+    }
+  }
+}
+
+/**
+ * 估高（优先用高度记忆里的实测值，未命中再走启发式）。
+ * 缓存值是同一「列宽 + 宽高比 + 图片数 + 标签行」卡片的真实高度 → 占位和挂载后的真高对齐。
+ */
+export function estimateCardHeightCached(
+  input: CardEstimateInput,
+  columnWidth: number,
+  cache?: CardHeightCache | null
+): number {
+  if (cache) {
+    const cached = cache.get(input, columnWidth)
+    if (typeof cached === 'number' && Number.isFinite(cached) && cached > 0) return cached
+  }
+  return estimateCardHeight(input, columnWidth)
 }
 
 /** 单列宽度 = (容器宽 - 列间距总和) / 列数 */
@@ -135,6 +306,11 @@ export interface PartitionOptions<T extends MasonryItem> {
   metrics?: (item: T) => CardEstimateInput
   /** 实测高度回填；返回 undefined 表示还没量到 */
   measured?: (item: T) => number | undefined
+  /**
+   * 高度记忆（R5）：按「列宽档位 + 宽高比 + 图片数 + 标签行」缓存实测高度；
+   * 估高时优先用缓存值（同特征卡片直接复用实测高度），未命中才走启发式。
+   */
+  heightCache?: CardHeightCache | null
   /**
    * 列归属锁：key → 列号。锁住的格子**不再参与贪心最短列分配**，原地保留在指定列。
    * 追加分页时用它冻结已经展示过的组 —— 新组只往当前最短列追加，旧组不换列（否则
@@ -195,10 +371,11 @@ export function partitionColumns<T extends MasonryItem>(
       }
     }
     const measured = options.measured?.(item)
+    const metrics = options.metrics?.(item) ?? {}
     const height =
       typeof measured === 'number' && Number.isFinite(measured) && measured > 0
         ? measured
-        : estimateCardHeight(options.metrics?.(item) ?? {}, columnWidth)
+        : estimateCardHeightCached(metrics, columnWidth, options.heightCache)
     tops.set(item.key, pending[target])
     heights.set(item.key, height)
     columns[target].push(item)

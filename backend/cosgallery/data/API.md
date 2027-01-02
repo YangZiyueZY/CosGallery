@@ -1001,8 +1001,10 @@ export async function downloadImage(provider: string, url: string, filename: str
 - 特例：`provider=x` 的媒体地址指向 X-Proxy `/media/*`（自带 ACAO 与 Referer 策略），前端强制按 `direct` 处理，即使设置了 `proxy` 也不走 `/api/image`。
 - 特例：`provider=weibo` 的图片 CDN（`*.sinaimg.cn`）必须带 `Referer: https://weibo.com/` 且无 ACAO，前端对其**始终**走 `/api/image?url=...&stream=1` 服务端流式透传（不直连、不 302），视频始终走 `/api/video`，下载走 `/api/download`。
 - 特例：`provider=bilibili` 的图片 CDN（`i*.hdslb.com`）有 `ACAO: *` 与长缓存，默认直连（或 `proxy` 下 302）即可；网格缩略图在 URL 后追加/替换 `@640w.webp`（灯箱与下载用原图）；下载优先 `fetch` → blob，失败回退 `/api/download`。
-- 特例：`provider=skland` 的图片 CDN（`bbs.hycdn.cn`）响应缺少 `Cache-Control`（仅 ETag / `Vary: Origin`），浏览器回看时可能反复重新校验/下载；前端对其图片同样**始终**走 `/api/image?url=...&stream=1` 流式透传，拿到 `Cache-Control: public, max-age=86400`，既能被 Service Worker 缓存，也能在局域网 HTTP（无 Service Worker）下命中浏览器 HTTP 缓存。网格缩略图追加官方 OSS 样式 `?x-oss-process=style/thumbnail`（4590×4590 / 511 KB → 492×492 / 29 KB，避免大图解码卡顿）；下载仍走 `/api/download`。
+- 特例：`provider=skland` 的图片 CDN（`bbs.hycdn.cn`）响应缺少 `Cache-Control`（仅 ETag / `Vary: Origin`），浏览器回看时可能反复重新校验/下载；前端对其图片同样**始终**走 `/api/image?url=...&stream=1` 流式透传，拿到 `Cache-Control: public, max-age=86400`，既能被 Service Worker 缓存，也能在局域网 HTTP（无 Service Worker）下命中浏览器 HTTP 缓存。网格缩略图追加官方 OSS 样式 `?x-oss-process=style/thumbnail`（4590×4590 / 511 KB → 492×492 / 29 KB，避免大图解码卡顿）；**灯箱 / 详情舞台**改用 `?x-oss-process=style/item_style`（与原图同尺寸再编码：18 张实测 86–1397 KB、p50 690 KB，比裸原图 99–1774 KB 稳定小 13–22%；`style/thumbnail` 短边只有 492，桌面舞台框实测 682×640 要放大 1.0–1.39×、偏软；hycdn 只认 `thumbnail` / `item_style` / `small` 三个样式名）；下载与「原图」入口仍走裸原图 / `/api/download`。
 - 下载（`frontend/src/lib/download.ts`）：森空岛/HoYoLAB 无 CORS，直接走 `/api/download`；其余源优先 `fetch(no-referrer)` → blob，失败自动回落 `/api/download`。QQ 视频在灯箱（`LightboxPane.vue`）中自动把 `video.url` 包成 `/api/video?url=...`。
+- **前端图片三档**（`frontend/src/lib/thumb.ts` + `api/client.ts`）：**网格** `withThumb(url, width)` / `thumbUrlFor(...)`（微博 `/mw720/`、森空岛 `style/thumbnail`、B 站 `@640w.webp`、OSS 四家 `image/resize,w_640,h_960/format,webp/quality,q_60`、X `name=small`、QQ `!/b=`；`width ≤ 320` 的微博用途落 `/small/`）；**灯箱舞台** `withStagePreview(url)` / `stageUrlFor(...)`（只微博 `/orj1080/` 与森空岛 `style/item_style` 降档，其余源即原图）；**原图** `imageUrlFor(...)`（下载 / `#lbOpen` 新窗口 / 缩放层「原图」）。动图与视频不降档。实测数字见仓库根 `README.md` 与 `CHANGELOG.md`。
+- **前端特性开关与性能浮层**（与 API 无关，诊断用）：`localStorage['cosgallery:flags']` / URL `?flags=` 可关 `windowedMasonry` / `morph` / `detailDrawer` / 开 `perfOverlay`（默认关）；`?perf=1` 打开右下角性能浮层（FPS / 长任务 / LCP / CLS / 资源字节 / 路由），默认不挂载、不产生观察者。用法与开关表见 `frontend/README.md`。
 
 ---
 
@@ -1167,7 +1169,7 @@ QQ 视频 CDN（`qchannelvideo.photo.qq.com`）防盗链策略会对带第三方
 - **详情**：`GET https://weibo.com/ajax/statuses/show?id=<纯数字 mid>`；`ok=0`（如「该微博不存在」）或 HTTP 400/404 → 404 `not_found`。
 - **字段映射**：`post_id` = `idstr`（纯数字，加入数字 ID 校验）；`post_url` = `https://weibo.com/{user.id}/{mblogid}`；`created_at` 解析微博英文日期串为 Unix 秒；图片按 `pic_ids` 顺序取 `pic_infos[pid].largest.url`（`https://wxN.sinaimg.cn/large/<pid>.jpg`，回退 original/large/mw2000）；视频 `page_info.media_info`（`mp4_hd_url` > `stream_url_hd` > `stream_url` > `mp4_sd_url`，`http://` → `https://`，`duration` 秒），封面 `page_info.page_pic`（缺失回退首图）；`stats` = likes=`attitudes_count`、comments=`comments_count`、views=0。
 - **游标**：`hot`/`latest` 为 `"{queryIndex}|{page}"`（初始 null 等价 `0|1`）；`search` 为页码字符串；每页 `page < 20` 且 `statuses` 非空才继续；一次 feed 最多 3 次上游请求，过滤后 <8 条继续翻页/切下一个 query。
-- **媒体**：`*.sinaimg.cn` 图片必须带 `Referer: https://weibo.com/` 才 200（无 Referer/第三方 Referer 403）且无 ACAO；`/api/image` 对微博**强制流式**（不 302），前端 `weibo` 图片统一 `stream=1`、网格缩略图用 `mw2000`；`f.video.weibocdn.com` 视频走 `/api/video` 中转（带 Referer）；下载走 `/api/download`（weibo 在强制中转名单）。
+- **媒体**：`*.sinaimg.cn` 图片必须带 `Referer: https://weibo.com/` 才 200（无 Referer/第三方 Referer 403）且无 ACAO；`/api/image` 对微博**强制流式**（不 302），前端 `weibo` 图片统一 `stream=1`、网格缩略图用 `/mw720/`（36 张实测 `/mw2000/` p50 555 KB → `/mw720/` p50 110 KB、max 223 KB；`width ≤ 320` 的用途落 `/small/`）、灯箱舞台用 `/orj1080/`（23–419 KB、p50 219 KB；下载 / 「原图」入口仍拿 `/large/` 裸原图）；`f.video.weibocdn.com` 视频走 `/api/video` 中转（带 Referer）；下载走 `/api/download`（weibo 在强制中转名单）。
 
 
 ---

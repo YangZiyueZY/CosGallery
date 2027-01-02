@@ -17,11 +17,13 @@ describe('feature flags', () => {
     resetFlagsCache()
   })
 
-  it('默认全开，键集合与开关表一致', () => {
+  it('默认值以开关表为准：除 perfOverlay（诊断用，默认关闭）外全部开启', () => {
     const flags = readFlags()
     expect(Object.keys(flags).sort()).toEqual(Object.keys(FLAG_DEFAULTS).sort())
     expect(flags).toEqual(defaultFlags())
+    expect(flags).toMatchObject({ windowedMasonry: true, morph: true, detailDrawer: true, perfOverlay: false })
     expect(flag('windowedMasonry')).toBe(true)
+    expect(flag('perfOverlay')).toBe(false)
   })
 
   it('localStorage 的 cosgallery:flags 可关单个开关', () => {

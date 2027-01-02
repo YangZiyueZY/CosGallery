@@ -6,7 +6,7 @@
  * 原图只在「原图」入口（#lbOpen 新窗口 / ZoomLayer 看原图）与下载时加载。
  *
  * 断言口径：
- *   1. 只有 weibo / skland 走预览档（微博 /orj1080/、森空岛 style/thumbnail），仍 stream=1；
+ *   1. 只有 weibo / skland 走预览档（微博 /orj1080/、森空岛 style/item_style），仍 stream=1；
  *   2. miyoushe / kuro / qq / hoyolab / bilibili / x 的舞台地址与原图地址完全一致
  *      （bilibili 必须是 hdslb 直链、不带 @ 缩放后缀 —— ui_check 有断言）；
  *   3. 下载 / 原图链接 / ZoomLayer 拿到的仍是原图；
@@ -30,7 +30,7 @@ import ZoomLayer from '../../src/components/detail/ZoomLayer.vue'
 const WEIBO_ORIGINAL = 'https://wx2.sinaimg.cn/large/006PHFZegy1ikfgpvq5nnj325m2vju12.jpg'
 const WEIBO_PREVIEW = 'https://wx2.sinaimg.cn/orj1080/006PHFZegy1ikfgpvq5nnj325m2vju12.jpg'
 const SKLAND_ORIGINAL = 'https://bbs.hycdn.cn/image/common/20270101/368824/abc.webp'
-const SKLAND_PREVIEW = SKLAND_ORIGINAL + '?x-oss-process=style/thumbnail'
+const SKLAND_PREVIEW = SKLAND_ORIGINAL + '?x-oss-process=style/item_style'
 const BILI_ORIGINAL = 'https://i0.hdslb.com/bfs/new_dyn/6f1c2b3d4e5f6a7b8c9d0e1f2a3b4c5d.jpg'
 
 /** 从 /api/image?url=<encoded>&stream=1 里解出上游地址（便于按源站形态断言） */
@@ -64,12 +64,14 @@ describe('舞台预览档：provider 分支', () => {
     }
   })
 
-  it('森空岛：舞台地址 = style/thumbnail 预览档 + stream=1', () => {
+  it('森空岛：舞台地址 = style/item_style（全分辨率再编码）+ stream=1', () => {
     for (const mode of ['direct', 'proxy'] as const) {
       const url = stageUrlFor(SKLAND_ORIGINAL, 'skland', mode)
       expect(url).toContain('stream=1')
       expect(upstreamOf(url)).toBe(SKLAND_PREVIEW)
-      expect(upstreamOf(url)).toContain('x-oss-process=style/thumbnail')
+      expect(upstreamOf(url)).toContain('x-oss-process=style/item_style')
+      // 网格档（短边 492）在 682×640 的桌面舞台框上要放大 1.0–1.39× → 舞台绝不能落回 thumbnail
+      expect(upstreamOf(url)).not.toContain('style/thumbnail')
     }
   })
 
@@ -106,7 +108,7 @@ describe('舞台预览档：provider 分支', () => {
 
 describe('withStagePreview：图床形态', () => {
   it('微博各种规格目录都归一成 orj1080，query 原样保留', () => {
-    for (const dir of ['large', 'orj480', 'orj1080', 'mw2000', 'mw1024', 'bmiddle', 'thumbnail']) {
+    for (const dir of ['large', 'orj480', 'orj1080', 'mw2000', 'mw1024', 'mw720', 'bmiddle', 'thumbnail', 'square']) {
       expect(withStagePreview(`https://wx1.sinaimg.cn/${dir}/pid.jpg`)).toBe(
         'https://wx1.sinaimg.cn/orj1080/pid.jpg'
       )
@@ -132,28 +134,36 @@ describe('withStagePreview：图床形态', () => {
     expect(withStagePreview('blob:http://localhost/abc')).toBe('blob:http://localhost/abc')
   })
 
-  it('森空岛换成 style/thumbnail，已有 x-oss-process 时覆盖不叠加', () => {
+  it('森空岛换成 style/item_style，已有 x-oss-process 时覆盖不叠加', () => {
     expect(withStagePreview(SKLAND_ORIGINAL)).toBe(SKLAND_PREVIEW)
     expect(withStagePreview(SKLAND_ORIGINAL + '?x-oss-process=image/resize,w_1600')).toBe(
       SKLAND_PREVIEW
     )
-    expect(STAGE_PREVIEW_SKLAND_STYLE).toBe('style/thumbnail')
+    // 网格缩略图（style/thumbnail）升级成舞台档时同样覆盖，不会出现两个 x-oss-process
+    expect(withStagePreview(SKLAND_ORIGINAL + '?x-oss-process=style/thumbnail')).toBe(
+      SKLAND_PREVIEW
+    )
+    expect(STAGE_PREVIEW_SKLAND_STYLE).toBe('style/item_style')
   })
 
-  it('网格缩略图逻辑不受影响（微博仍 mw2000，米游社仍 x-oss-process）', () => {
-    expect(withThumb(WEIBO_ORIGINAL)).toBe('https://wx2.sinaimg.cn/mw2000/006PHFZegy1ikfgpvq5nnj325m2vju12.jpg')
+  it('网格与舞台分档：微博网格 mw720、森空岛网格仍 style/thumbnail、米游社仍 x-oss-process', () => {
+    expect(withThumb(WEIBO_ORIGINAL)).toBe('https://wx2.sinaimg.cn/mw720/006PHFZegy1ikfgpvq5nnj325m2vju12.jpg')
+    // 森空岛网格要的是字节（15–72 KB），舞台要的是清晰度（item_style），两条互不影响
+    expect(withThumb(SKLAND_ORIGINAL)).toBe(SKLAND_ORIGINAL + '?x-oss-process=style/thumbnail')
+    expect(withStagePreview(SKLAND_ORIGINAL)).toBe(SKLAND_PREVIEW)
     expect(withThumb('https://upload-bbs.miyoushe.com/upload/a.jpg')).toContain('x-oss-process=')
   })
 
-  it('微博 ≤320 宽的小图落 /small/（灯箱氛围底 / 胶片条不再拉 mw2000）', () => {
+  it('微博 ≤320 宽的小图落 /small/（灯箱氛围底 / 胶片条不再拉网格图）', () => {
     // 进一次微博详情：氛围底 + 胶片条最多 5 张，旧行为是 5 × mw2000 ≈ 10.6 MB
     expect(withThumb(WEIBO_ORIGINAL, 160)).toBe(
       'https://wx2.sinaimg.cn/small/006PHFZegy1ikfgpvq5nnj325m2vju12.jpg'
     )
     expect(withThumb(WEIBO_ORIGINAL, 320)).toContain('/small/')
-    // 网格（640）与其它宽度保持 mw2000
-    expect(withThumb(WEIBO_ORIGINAL, 640)).toContain('/mw2000/')
-    expect(withThumb(WEIBO_ORIGINAL, 480)).toContain('/mw2000/')
+    // 网格（640）与其它宽度落 mw720（实测 720 宽 / p50 110 KB；mw2000 是 p50 555 KB）
+    expect(withThumb(WEIBO_ORIGINAL, 640)).toContain('/mw720/')
+    expect(withThumb(WEIBO_ORIGINAL, 480)).toContain('/mw720/')
+    expect(withThumb(WEIBO_ORIGINAL, 640)).not.toContain('/mw2000/')
   })
 })
 

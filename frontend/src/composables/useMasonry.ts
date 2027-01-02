@@ -7,6 +7,10 @@
  *      旧组不换列、不重排 —— 加载更多时可见卡片不会再整片搬走（布局位移）。
  *   3. 按「组」挂载：IntersectionObserver（root = .scroll-area，rootMargin 上下 1000px）
  *      + 与滚动位置同步的挂载带兜底；未挂载的格子用估算/实测高度占位，不产生真实 DOM 高度跳动
+ *   3b. 高度记忆（R5）：ResizeObserver 量到的真实高度除了按 key 回填，还会按
+ *      「列宽档位 + 宽高比 + 图片数 + 标签行」写进卡片高度记忆；后续同特征卡片的
+ *      占位高度直接用实测值（估高命中缓存），不再用启发式硬算 —— 挂载/卸载都不再推挤其它列。
+ *      被 content-visibility: auto 跳过渲染时量到的「占位尺寸」不算实测（会污染缓存），直接丢弃。
  *   4. 窗口化阈值：**总组数 > 24** 或 **挂载带内组数 > 24** 才启用（不再用「单屏估算
  *      PostCard 数」——1440x900 / 3 列一屏只有 12 张左右，那个门槛永远达不到）；
  *      未过阈值时全量挂载（占位数为 0），过阈值后带外组卸载并保留占位，滚回视口再挂载
@@ -15,7 +19,7 @@
  * 不依赖任何 store：数据、容器、列数都由参数（getter）传入，便于单测与复用。
  */
 
-import { computed, nextTick, ref, shallowRef } from 'vue'
+import { computed, nextTick, ref, shallowRef, watchEffect } from 'vue'
 import type { ComputedRef } from 'vue'
 import {
   MASONRY_GAP,
@@ -24,12 +28,14 @@ import {
   averageHeight,
   columnCountForWidth,
   columnWidthFor,
+  createCardHeightCache,
+  estimateCardHeight,
   estimateCardsPerScreen,
   keysWithinRange,
   partitionColumns,
   shouldWindowGroups
 } from '@/lib/masonry'
-import type { CardEstimateInput, MasonryLayout } from '@/lib/masonry'
+import type { CardEstimateInput, CardHeightCache, MasonryLayout } from '@/lib/masonry'
 import { REVEAL_OVERSCAN, applyRevealEntries, revealObserverOptions } from '@/lib/reveal'
 import { anchorFromDom, restoreFromDom } from '@/lib/scrollAnchor'
 import type { ScrollAnchor } from '@/lib/scrollAnchor'
@@ -76,6 +82,8 @@ export interface UseMasonryOptions<T extends MasonryGroup> {
   windowThreshold?: number
   /** IO 预挂载带（单侧 px），默认 1000 */
   overscan?: number
+  /** 卡片高度记忆；缺省内部新建一个（实例级，随组件卸载回收；上限 500 条 LRU） */
+  heightCache?: CardHeightCache
 }
 
 export interface UseMasonryResult<T extends MasonryGroup> {
@@ -105,10 +113,56 @@ export interface UseMasonryResult<T extends MasonryGroup> {
   mountAll: () => void
   /** 停止 IO（不清理定时器，留给 useCleanup 的卸载清理） */
   stop: () => void
+  /** 卡片高度记忆（诊断 / 测试用：命中率、大小、上限） */
+  heightCache: CardHeightCache
 }
 
 function defaultMetrics<T extends MasonryGroup>(item: T): CardEstimateInput {
   return { aspect: item.aspect ?? null, imageCount: item.imageCount, hasTags: item.hasTags }
+}
+
+type VisibilityCheckable = Element & {
+  checkVisibility?: (options?: {
+    contentVisibilityAuto?: boolean
+    checkOpacity?: boolean
+    checkVisibilityCSS?: boolean
+  }) => boolean
+}
+
+/** 被 content-visibility 跳过时，实测值与启发式估算值的最大容忍差（px） */
+const SKIPPED_MEASURE_TOLERANCE = 24
+
+/**
+ * 元素（或其内部的帖内图卡）当前是否有 `content-visibility: auto` 被跳过渲染。
+ *
+ * 被跳过时浏览器按 `contain-intrinsic-size` 占位（旧值 .photo-card 统一 100px），
+ * 此时 ResizeObserver 量到的是**占位尺寸**而不是真高（例如 2 图帖量成 290 而不是 707）。
+ * 注意 Chromium 的 `checkVisibility({ contentVisibilityAuto: true })` 只对被跳过子树里的
+ * **后代**返回 false（被跳过元素自身仍返回 true，实测 Chromium 153），所以查每张
+ * .photo-card 的第一个子元素。无 checkVisibility 的环境（jsdom / 旧浏览器）按「未跳过」处理。
+ */
+function hasSkippedMedia(el: Element): boolean {
+  try {
+    for (const card of el.querySelectorAll('.photo-card')) {
+      const probe = (card.firstElementChild ?? card) as VisibilityCheckable
+      const check = probe.checkVisibility
+      if (typeof check !== 'function') continue
+      if (!check.call(probe, { contentVisibilityAuto: true })) return true
+    }
+  } catch {
+    return false
+  }
+  return false
+}
+
+/**
+ * 这次实测值可不可信：被跳过渲染时量到的是 contain-intrinsic-size 占位，
+ * 只有当它和启发式估算基本一致（差 ≤ 24px，说明当前 intrinsic 已与真高同量级）才收下；
+ * 差得多说明是「100px vs 518px」那种占位尺寸，丢弃，等卡片真正渲染后再量。
+ */
+function trustedMeasurement(el: Element, height: number, estimate: number): boolean {
+  if (!hasSkippedMedia(el)) return true
+  return Math.abs(height - estimate) <= SKIPPED_MEASURE_TOLERANCE
 }
 
 /** 新 key 列表是不是旧列表的「前缀延伸」（追加分页 / 加载更多） */
@@ -156,19 +210,33 @@ export function useMasonry<T extends MasonryGroup>(options: UseMasonryOptions<T>
   const measured = new Map<string, number>()
   const measuredVersion = ref(0)
   const width = ref(readWidth())
+  /** 高度记忆：特征 → 实测高度（实例级；上限 500 条 LRU，列宽分桶） */
+  const heightCache = options.heightCache ?? createCardHeightCache()
   /** IO 挂载结果（「应挂载」集合，缺的在 computed 里用挂载带补齐） */
   const mounted = shallowRef<Set<string>>(new Set())
 
-  // 容器宽度变化（ResizeObserver，不是 window.resize）
+  // 容器宽度变化（ResizeObserver，不是 window.resize）。
+  // 注意：useMasonry 在 setup 里调用时 #feedGrid 还没渲染（booting 骨架 / v-if），
+  // 这一刻只能先盯 scroller。等 container 元素出现后必须重绑到容器上 —— 否则列宽会一直
+  // 用 scroll-area 的宽度（1440）而不是真实网格宽度（1348），估算列宽 465 vs 434.67，
+  // 占位高度整体偏高 ~6%（实测每张卡差 30~50px）。
   if (!options.containerWidth && typeof ResizeObserver !== 'undefined') {
-    const target = options.container?.() ?? scrollerEl()
-    if (target) {
-      const observer = new ResizeObserver(() => {
-        width.value = readWidth()
-      })
-      observer.observe(target)
-      cleanup.observe(observer)
+    const observer = new ResizeObserver(() => {
+      width.value = readWidth()
+    })
+    cleanup.observe(observer)
+    let widthTarget: Element | null = null
+    const bindWidthTarget = (): void => {
+      // 读 options.container() 会追踪调用方的 ref（GalleryView 的 gridEl）
+      const el = options.container?.() ?? scrollerEl()
+      if (!el || el === widthTarget) return
+      if (widthTarget) observer.unobserve(widthTarget)
+      widthTarget = el
+      observer.observe(el)
+      width.value = readWidth()
     }
+    bindWidthTarget()
+    watchEffect(bindWidthTarget, { flush: 'post' })
   }
 
   /* ---------- 滚动位置镜像（挂载带跟着视口走，而不是永远钉在列表顶部） ---------- */
@@ -232,6 +300,7 @@ export function useMasonry<T extends MasonryGroup>(options: UseMasonryOptions<T>
       rowGap,
       metrics: (item) => options.metrics?.(item) ?? defaultMetrics(item),
       measured: (item) => measured.get(item.key),
+      heightCache,
       lockedColumns: columnLock.columns
     })
     columnLock.keys = keys.slice()
@@ -362,14 +431,38 @@ export function useMasonry<T extends MasonryGroup>(options: UseMasonryOptions<T>
     ensureObserver()?.observe(el)
   }
 
+  /** key → 当前组（把实测高度归到「特征」上写高度记忆；groups 数组没换就不重建） */
+  let groupIndexFor: readonly T[] | null = null
+  let groupIndex = new Map<string, T>()
+  function groupOf(key: string): T | undefined {
+    const groups = options.groups()
+    if (groups !== groupIndexFor) {
+      groupIndexFor = groups
+      groupIndex = new Map(groups.map((item) => [item.key, item]))
+    }
+    return groupIndex.get(key)
+  }
+
   function measure(key: string, height: number): void {
     if (!key || !Number.isFinite(height) || height <= 0) return
     const rounded = Math.round(height)
     const previous = measured.get(key)
     // 1px 以内的抖动不回填，避免 ResizeObserver ↔ 布局互相触发
     if (previous !== undefined && Math.abs(previous - rounded) < 1) return
+    // 同一特征的其它卡片（还没量到的占位）立刻复用这次实测高度
+    const group = groupOf(key)
+    const input = group ? options.metrics?.(group) ?? defaultMetrics(group) : null
+    const columnWidth = columnWidthFor(width.value, columnCount.value, gap)
+    // 被 content-visibility: auto 跳过渲染时量到的可能是占位尺寸（不是真高）：
+    // 既不回填 per-key 实测，也不写高度记忆，等滚进视口真正渲染后再量
+    const element = observed.get(key)
+    if (element) {
+      const estimate = input ? estimateCardHeight(input, columnWidth) : 0
+      if (!trustedMeasurement(element, rounded, estimate)) return
+    }
     measured.set(key, rounded)
-    measuredVersion.value++
+    measuredVersion.value += 1
+    if (input) heightCache.set(input, columnWidth, rounded)
   }
 
   function anchor(): ScrollAnchor | null {
@@ -417,6 +510,7 @@ export function useMasonry<T extends MasonryGroup>(options: UseMasonryOptions<T>
     anchor,
     restore,
     mountAll,
-    stop
+    stop,
+    heightCache
   }
 }

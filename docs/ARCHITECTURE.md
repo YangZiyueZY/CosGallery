@@ -55,7 +55,7 @@ cosgallery/
 │   │   │   ├── header/      # ChannelTabs / SortSegmented / MediaSegmented
 │   │   │   ├── gallery/     # ContextBar（搜索 / 作者 / 收藏上下文横幅）
 │   │   │   ├── detail/      # PhotoStage / VideoStage / ThumbStrip / MediaToolbar / InfoPanel / ZoomLayer + types
-│   │   │   └── …            # MastheadBar / DrawerNav / LightboxPane（详情浮层壳）/ MorphLayer / LevelBar / 卡片 / 骨架 / 状态块 / Toast / IconSprite
+│   │   │   └── …            # MastheadBar / DrawerNav / LightboxPane（详情浮层壳）/ MorphLayer / LevelBar / 卡片 / 骨架 / 状态块 / Toast / IconSprite / PerfOverlay（本地性能浮层，默认不挂）
 │   │   ├── composables/     # useMasonry / useCleanup / useVideoHud
 │   │   ├── lib/             # masonry / reveal / scrollAnchor / morph / governance / flags / thumb / download / idb / dialog / format / url / apiDoc
 │   │   └── styles/          # tokens.css（单一真源）→ style.css → app.css → gallery-theme.css
@@ -173,11 +173,11 @@ export interface Provider {
 
 | 维度 | 米游社 | 森空岛 | 库街区 | HoYoLAB | X (Twitter) |
 |---|---|---|---|---|---|
-| 列表 | `GET bbs-api.mihoyo.com/post/wapi/getImagePostList` | `GET zonai.skland.com/web/v2/home/index` | `POST api.kurobbs.com/forum/list` | 话题 `GET .../painter/wapi/topic/post/new` / 搜索 `GET .../search/wapi/search/post` | `GET {X-Proxy}/api/search?q=&f=top|latest&cursor=` |
+| 列表 | `GET bbs-api.mihoyo.com/post/wapi/getImagePostList` | `GET zonai.skland.com/web/v2/home/index` | `POST api.kurobbs.com/forum/list` | 话题 `GET .../painter/wapi/topic/post/new` / 搜索 `GET .../search/wapi/search/post` | `GET {X-Proxy}/api/search?q=&f=top\|latest&cursor=` |
 | 详情 | `GET …/getImagePostDetail` | `GET /web/v2/item?id=` | `POST /forum/getPostDetail` | `GET /community/post/wapi/getPostFull?post_id=` | `GET {X-Proxy}/api/tweet/{id}` |
 | 认证 | 无 | 游客 token（`/web/v1/auth/refresh`）+ `sign` 头 | 随机 `devCode`（驼峰）+ `distinct_id`、`source: h5`、`version: 4.0.0` | 公开接口；**API 国内需代理**（`COS_HOYOLAB_PROXY`） | 经 X-Proxy；搜索 Cookie 在其 Worker secret（cosgallery 不保存） |
 | 签名 | 无 | `md5(hmac_sha256(token, path+query+ts+json))` | 无 | 无 | X-Proxy 内部处理 |
-| 分页 | 页码 `page` | `pageToken`（`pageSize` 上限 10） | `pageIndex` + `hasNext` | 搜索 `page_num` + `next_offset`；话题 `last_id` | `查询序号|上游 cursor`（cursor 约 428 字符） |
+| 分页 | 页码 `page` | `pageToken`（`pageSize` 上限 10） | `pageIndex` + `hasNext` | 搜索 `page_num` + `next_offset`；话题 `last_id` | `查询序号\|上游 cursor`（cursor 约 428 字符） |
 | 榜单 | hot/latest/daily/weekly/monthly + curated（原神/星穹铁道不支持）/ search | hot（`sortType=1`）/ latest（`sortType=2`） | hot（searchType=1）/ latest（searchType=3） | topic（话题聚合）/ cos（固定关键词 cosplay）/ search | hot=Top / latest=Latest；10 个 Cos 分区，多近义 query 轮换 |
 | 图片字段 | `image_list[].url` | `item.imageList[].url` | `postList[].imgContent[].url` | `image_list[].url` | X-Proxy `media[].src/poster` → 绝对 URL |
 | 图片 CORS | `ACAO: *` | **无** | `ACAO: *` | **无** | X-Proxy `/media/*` `ACAO: *` |
@@ -315,13 +315,14 @@ if (provider === "skland") {
 | 路由 | **hash 模式**（`#/gallery`、`#/favorites`、`#/settings`）：静态托管零配置，刷新子路径不会 404 |
 | 收藏存储 | IndexedDB `cosgallery`：表 `favorites`（主键=图片 URL）+ `images`（图片 blob 尽力缓存） |
 | 样式 | 见「设计令牌」；设置页分组用原生 `<details>/<summary>` 折叠 |
-| 图片 | 默认 `direct`；企业网/跨域受限时切 `proxy` 走 `/api/image` |
+| 图片 | **三档**：网格缩略（`lib/thumb.ts` 的 `withThumb`）→ 微博 `/mw720/`、森空岛 `style/thumbnail`、B 站 `@640w.webp`、OSS 四家 `image/resize,w_640,h_960/format,webp/quality,q_60`、X `name=small`、QQ `!/b=`；灯箱舞台预览档（`api/client.ts` 的 `stageUrlFor()`）→ 微博 `/orj1080/`、森空岛 `style/item_style`、其余 6 源即原图；原图（下载、`#lbOpen` 新窗口、ZoomLayer「原图」）。默认 `direct`，企业网/跨域受限时切 `proxy` 走 `/api/image`（微博 / 森空岛始终 `stream=1`）。详见 §附「图片体积优化」 |
+| 移动端 | ≤960px：详情右栏变底部抽屉（`.lb__drawer` z-index 6 压过舞台、`.lb__info-scrim` z-index 5 遮罩，点遮罩 / 下滑 220px 收起，`detailDrawer` 开关为 false 时不提供抽屉入口）；舞台 674px、工具栏按钮 44×44 同一行；≤720px：页头精简（行高 48 / 品牌 26）、`.filter-panel` 折叠成摘要条 + 44px 筛选按钮（390 首屏首卡 y 515 → 262）、频道 / tab 单行横滚 + 溢出才挂 mask、卡片间距 16 → 10（`GalleryView` 的 `compactGap`，不动 `lib/masonry.ts`）；`env(safe-area-inset-*)` 覆盖 App / DrawerNav / Toast / FAB；360 / 390 全页无横向滚动 |
 | 下载 | 单图；米游社/库街区 blob，森空岛走中转（见 §6）；**版权门禁**：`republish_authorization === 1` → 仅浏览、禁用保存，字段缺失按「未知」允许保存 |
 | 分页 | 游标：滚动到底 → 带 `next_cursor` 拉下一页；`has_more=false` 停止；治理过滤不推进游标 |
 | 内容治理 | `lib/governance.ts`：`hideAi`（只认 `is_ai === true`）与 `blockedAuthors`（比对 `author` / `author_info.nickname` / `author_info.uid`，去空白 + 小写）只对 `images` 做内存过滤，`rawImages` 保留服务端原始列表；横幅 / 状态行给出隐藏数量 |
-| 窗口化瀑布流 | `lib/masonry.ts`（高度估算 + 贪心最短列）+ `lib/reveal.ts`（IO 分组挂载，root `.scroll-area`，±1000px）+ `lib/scrollAnchor.ts`（instant 复位）+ `composables/useMasonry.ts`；**总组数 > 24 或 挂载带内组数 > 24** 才启用（`WINDOW_GROUP_THRESHOLD`；旧「单屏估算 PostCard > 24」在 1440×900 / 3 列下只有约 12 张、不可达，已弃用） |
+| 窗口化瀑布流 | `lib/masonry.ts`（高度估算 + 贪心最短列 + **卡片高度记忆 `CardHeightCache`**）+ `lib/reveal.ts`（IO 分组挂载，root `.scroll-area`，±1000px）+ `lib/scrollAnchor.ts`（instant 复位）+ `composables/useMasonry.ts`；**总组数 > 24 或 挂载带内组数 > 24** 才启用（`WINDOW_GROUP_THRESHOLD`；旧「单屏估算 PostCard > 24」在 1440×900 / 3 列下只有约 12 张、不可达，已弃用） |
 | 一镜到底 | `lib/morph.ts`（WAAPI 两层 transform、320 / 210ms、`fill: both`、连点复用、reduced-motion 短路、源卡距视口 <140px 直接 instant）+ `MorphLayer.vue`（Teleport to body、`--z-morph: 130`） |
-| 特性开关 | `lib/flags.ts`：`localStorage['cosgallery:flags']` < URL `?flags=`；`windowedMasonry` 已接入（false 回退旧行优先 Grid），`morph` / `perfOverlay` / `detailDrawer` 为预留开关（默认开） |
+| 特性开关 | `lib/flags.ts`：`localStorage['cosgallery:flags']` < URL `?flags=`（启动时读一次快照，改变后刷新生效）；**四个开关全部已接线** —— `windowedMasonry`（false 回退旧行优先 Grid，`GalleryView`）、`morph`（false 跳过 `runMorph` 走 160ms 纯淡入，`LightboxPane`）、`detailDrawer`（false 移动端不提供信息抽屉，`LightboxPane`）、`perfOverlay`（**默认关**，`App` 的 `perfOverlayEnabled()`：flag 或 `?perf=1` 才挂 `PerfOverlay`） |
 | 详情浮层 | `LightboxPane.vue` 只保留状态机 + 双栏脊柱（桌面双栏、≤960px 右栏变底部抽屉）；`components/detail/*` 负责舞台 / 缩略条 / 工具栏 / 信息栏 / 缩放层；保留 `#lightbox` `#lbImg` `#lbTitle` `#lbCounter` `#lbOpen` |
 | 清理 | `composables/useCleanup.ts` 统一登记 rAF / 定时器 / AbortController / observer / 事件监听，卸载自动清；`window.__cosCleanupProbe` 供泄漏断言 |
 
@@ -332,11 +333,11 @@ if (provider === "skland") {
 | 层 | 做法 | 为什么 |
 |---|---|---|
 | 滚动模型 | `.scroll-area` 是唯一滚动容器（D2 已拍板，不改回 window 滚动）；页头是 flex 列的固定项，收起只做一次 `transform`，不改布局高度 | 页头收起不产生布局位移（实测首屏 CLS 0.0458 来自骨架 → 真卡替换，不是页头），也保住页面 / 导航定身断言 |
-| 窗口化 | 按「组」挂载（IntersectionObserver，root = `.scroll-area`，`rootMargin` 1000px），未挂载组用估算高度占位；**总组数 > 24 或 挂载带内组数 > 24** 才启用；列分片恒开 | 远景卡片不产生 DOM / 布局（34 帖 fixture：total 28 / mounted 9 / placeholder 19、DOM 640 节点，全量挂载 2,204）；Safari 无 `content-visibility`，窗口化必须独立成立 |
+| 窗口化 | 按「组」挂载（IntersectionObserver，root = `.scroll-area`，`rootMargin` 1000px），未挂载组用估算高度占位；**总组数 > 24 或 挂载带内组数 > 24** 才启用；列分片恒开；**高度记忆**：实测高度按「列宽档位 1px + 宽高比桶 0.001 + 图片数 + 有无标签」缓存（LRU 500 条，同特征 1px 内抖动不回写，列宽变化自动换桶），同特征卡片估高直接复用实测值 → 占位与真高对齐（R5）；估算常量按实测改为帖头 64 / 标签 32 / 描边 2px | 远景卡片不产生 DOM / 布局（34 帖 fixture：total 28 / mounted 9 / placeholder 19、DOM 640 节点，全量挂载 2,204）；Safari 无 `content-visibility`，窗口化必须独立成立 |
 | 滚动锚点 | 重排前后 `anchor()` / `restore()`，`scrollTop` 用 `instant` 复位 | 切源 / 排序 / 加载更多后视觉位置不跑偏 |
 | 一镜到底 | WAAPI 两层 transform（外层 `translate3d + scale`、内层 `<img>` 校正比例），正向 320ms / 回飞 210ms，`fill: both`，完成后 cancel 并移除 ghost | 不触发 layout，图片不变形；ghost 可被泄漏断言清点 |
 | 模糊层 | 卡片角标 / 序号改不透明实底（`--badge-bg`），滚动区 `backdrop-filter` 归零；仅桌面页头、灯箱（≥961px）、模态遮罩保留 | 基线实测：滚动掉帧主因是滚动区里几十个 `backdrop-filter` 层 |
-| 图片三档 | 网格走 `lib/thumb.ts` 缩略（主机白名单 + `x-oss-process`（`w_640,h_960` + `quality,q_60`）/ `@640w.webp`），详情 / 灯箱走原图，morph 用已解码的缩略图；卡片 `aspectRatio` 内联占位 + `is-loaded` 淡入 | 首屏字节降两个数量级（移动首屏 12 张 731,778 → 417,662 B）；固定比例避免布局抖动（首屏 CLS 0.0458 < 0.1） |
+| 图片三档 | **网格**走 `lib/thumb.ts` 缩略（主机白名单 + `x-oss-process`（`w_640,h_960` + `quality,q_60`）/ `@640w.webp` / 微博 `/mw720/` / 森空岛 `style/thumbnail`）；**灯箱舞台**走预览档（微博 `/orj1080/`、森空岛 `style/item_style`，其余 6 源原图）；**原图**只用于下载 / `#lbOpen` / ZoomLayer；morph 用已解码的缩略图；卡片 `aspectRatio` 内联占位 + `is-loaded` 淡入 | 首屏字节降两个数量级（移动首屏 12 张 731,778 → 417,662 B）；灯箱主图可见 11.96 s → 0.84 s、字节 9.74 MB → 0.55 MB；固定比例避免布局抖动（首屏 CLS 0.0458 < 0.1） |
 | 网络缓存 | `client.ts`：TTL 90s / LRU 120 / in-flight 去重 / 12s 超时；SW：图片 cache-first（`cosgallery-images-v2`，≤600 条，无预缓存）；服务端 JSON 两级缓存见 §5 | 切源回看和刷新不再重复请求；图片字节仍不进服务端 |
 | 验收 | `frontend/tests/perf_check.mjs`：B1 帧率、B2 长任务、B4 CLS、B5 LCP、B6 DOM / 单屏 PostCard、B7 图片字节、B12 ghost / 动画 / 清理探针（`getAnimations()` 按「轮询等待归零、最多 2000ms，超时才算残留」判定，`--anim-settle` 可调）、B13 reduced-motion；`ui_check.mjs` 默认只跑基础断言组（51 + ΔN_base 5 = 56 条，`totals.matchesBaseline` 守卫），带 `--perf` 时子进程调用 `perf_check.mjs` 并按 P1–P8 归组计入（总 64 条） | 性能预算可回归，且不依赖手工 Lighthouse |
 
@@ -351,8 +352,11 @@ if (provider === "skland") {
 | 缩略图字节 | 移动单图最大 135,648 B、桌面 58,983 B、移动首屏 12 张 731,778 B | **74,091 / 30,696 / 417,662 B**（OSS 加 `h_1.5w` + `quality,q_60`） |
 | 无限动画残留（B12） | 36 个（`is-loading` 扫光无限循环） | **1** 个（扫光改有限次、残留 0，剩下的是灯箱关闭过渡，1.2–2.0 s 自动归零）；reduced-motion 下 0 |
 | B1 滚动帧率 / B2 长任务 / B5 LCP | 8.6 fps / 33 条 >50ms / 8.5 s | **待空载复测**（采集时 loadavg 7–20，before 与 after 同负载交替测得基本持平，均未达预算） |
+| 滚动期 CLS（R5 高度记忆前后，1440×900 本地图 mock、先加载 2 页到 43 组再滚窗口化列表） | 0.1383（7 条位移） | **0**（0 条位移；未挂载占位 vs 真高 avg **0.2px** / p95 **0.4px**，43 张）；加载更多 0.4564 → **0.4451**（余下 0.445 全是 `feed-more` / 页脚位移，`mas-cell` 占位位移 0.095 → 0）；首屏 0.0383 → 0.0383 |
 
-> B1 / B2 / B5 受机器负载主导（`fps ∝ 1/loadavg`），本轮不下结论，需空载（loadavg < 2）重跑；其余指标不受负载影响。已知限制：默认 mock 只有 19 个 `post_id`、最多 18 组，默认路径永远到不了窗口化阈值 24（`data-windowed=0`）；特性开关只有 `windowedMasonry` 真正接入；桌面页头 / 灯箱 / 模态仍保留毛玻璃。
+> 「窗口化 / DOM」行的「34 帖 fixture」是分页改造前的夹具口径；R5 之后 mock 默认 5 页 / 45 个 `post_id`，`data-windowed` 默认会从 0 变 1，该行数字仅作历史对照。
+>
+> B1 / B2 / B5 受机器负载主导（`fps ∝ 1/loadavg`），本轮不下结论，需空载（loadavg < 2）重跑；其余指标不受负载影响。已知限制：桌面页头 / 灯箱 / 模态仍保留毛玻璃。mock 分页改成按整帖切页后默认有 5 页 / 45 个 `post_id` / 120 张图，首屏 13 组、第 3 页后 35 组 > 阈值 24，所以 `data-windowed` 默认会从 0 变 1（旧「默认 mock 到不了阈值」的限制已解除）。四个特性开关（`windowedMasonry` / `morph` / `detailDrawer` / `perfOverlay`）全部已接线，`perfOverlay` 默认关。
 
 ---
 
@@ -392,7 +396,7 @@ if (provider === "skland") {
 |---|---|
 | 后端 | `pytest` 契约测试：形状、错误码、缓存命中、SSRF 拒绝、限流（重构前基线 127 项） |
 | Worker | `vitest`：路由、缓存键、MD5/HMAC 签名向量、白名单、限流 |
-| 前端 | `vue-tsc --noEmit` + `vitest` 单测（235 项）+ `tests/ui_check.mjs`（CDP 基础断言组 56 条，`--perf` 追加 P1–P8 性能门禁，总 64 条）+ `tests/perf_check.mjs`（性能 B1–B13） |
+| 前端 | `vue-tsc --noEmit` + `vitest` 单测（**308 项**）+ `tests/ui_check.mjs`（CDP 基础断言组 56 条，`--perf` 追加 P1–P8 性能门禁，总 64 条）+ `tests/perf_check.mjs`（性能 B1–B13） |
 | 文档 | API.md 与契约逐节对应；OpenAPI 由运行时生成，不手写 |
 | CI（建议） | ruff + pytest / tsc + vitest / vite build 三道闸门 |
 
@@ -416,23 +420,37 @@ if (provider === "skland") {
 
 画廊一屏要渲染 50+ 张图，若全部取原图，单页下载量可达 **50~120 MB**（实测米游社均 1.8 MB/张、库街区均 2.6 MB/张），弱网与低配设备会明显卡顿。
 
-实测各源 CDN 的缩放能力（2026-12）：
+实测各源 CDN 的缩放能力（2026-12，2027-01 补微博 / 森空岛 / B 站）：
 
-| 平台 | 主机 | `x-oss-process` | 640px webp |
+| 平台 | 主机 | 缩放能力 | 网格（640 宽） |
 |---|---|---|---|
-| 米游社 | `upload-bbs.miyoushe.com` | ✅ | 1011 KB → **30 KB** |
-| 库街区 | `prod-alicdn-community.kurobbs.com` | ✅ | 1639 KB → **38 KB** |
-| 森空岛 | `bbs.hycdn.cn` | ❌ 403 | 保持原图（本身 ~150~300 KB webp） |
-| HoYoLAB | `upload-os-bbs.hoyolab.com` | ✅ | 757 KB → **47 KB** |
+| 米游社 | `upload-bbs.miyoushe.com` | `x-oss-process` ✅（resize + format + quality） | 1011 KB → **30 KB** |
+| 库街区 | `prod-alicdn-community.kurobbs.com` | `x-oss-process` ✅ | 1639 KB → **38 KB** |
+| HoYoLAB | `upload-os-bbs.hoyolab.com` | `x-oss-process` ✅ | 757 KB → **47 KB** |
+| 森空岛 | `bbs.hycdn.cn` | 只认**样式**（`style/thumbnail` / `style/item_style` / `style/small`；`image/resize,*` 403） | `style/thumbnail`：4590×4590 / 511 KB → 492×492 / **29 KB** |
+| Bilibili | `i*.hdslb.com` | URL 后缀 `@<w>w.webp`（已有 `@…` 则替换，不叠加） | 1080×1920 / 348 KB → 640×1138 / **45 KB** |
+| 微博 | `*.sinaimg.cn` | 只有**规格目录**（`/large/`、`/mw720/`、`/orj1080/` …），无格式 / 质量参数 | `/large/` → `/mw720/`（p50 555 KB → **110 KB**、max 223 KB） |
+| X | X-Proxy 的 `/media/pbs.twimg.com/...` | 查询串 `name=large / small / medium` | `large` → `small`（320 KB → **50 KB**） |
+| QQ 频道 | `channel.qpic.cn` | 规格串 `!/o=`、`!/b=` | `!/o=` → `!/b=` |
+
+**三档**（`lib/thumb.ts` + `api/client.ts`）：
+
+| 档位 | 入口 | 微博 | 森空岛 | 其余源 |
+|---|---|---|---|---|
+| 网格缩略 | `withThumb(url, width)` / `thumbUrlFor(..., width)` | `/mw720/`（`width ≤ 320` 的用途落 `/small/`） | `style/thumbnail` | 见上表 |
+| 灯箱舞台 | `withStagePreview(url)` / `stageUrlFor()` | `/orj1080/`（23–419 KB、p50 219 KB） | `style/item_style`（86–1397 KB、p50 690 KB，**与裸原图同尺寸再编码**、稳定小 13–22%） | 原图 |
+| 原图 | `imageUrlFor()`（下载 / `#lbOpen` 新窗口 / ZoomLayer「原图」） | 裸原图 | 裸原图 | 裸原图 |
 
 实现要点：
 
-- 缩略图 URL 由前端 `lib/thumb.ts` 按主机白名单追加 `x-oss-process=image/resize,w_640/format,webp`，不支持的主机原样返回；
-- 网格/收藏卡片走 `thumbUrl()`，**灯箱与下载仍走原图**，保证清晰度与下载质量；
+- 缩略图 URL 由前端 `lib/thumb.ts` 按主机白名单改写（不支持的源与 `blob:` / `data:` 原样返回）；动图 / 视频（`.gif` / `.mp4` / `.m4v` / `.mov` / `.webm`）**不降档**（压缩会丢动画或换格式）；
+- 网格卡 / 收藏卡 / 卡片头像走 `thumbUrlFor(url, provider, mode, width)`（头像 width 96，`@error` / 缺 avatar → 首字圆牌）；**灯箱舞台走预览档**（微博 / 森空岛原图 3–7 MB，直接上原图点开一帧要等 1 s 以上）；**下载 / `#lbOpen` 新窗口 / ZoomLayer「原图」仍走原图**，保证最终清晰度与下载质量；
+- **森空岛舞台为什么不用 `style/thumbnail`**：它短边只有 492，而桌面舞台图片框实测 682×640，要放大 1.0–1.39× → 偏软；hycdn 没有中间档（只有 `thumbnail` / `item_style` / `small`，后两者逐字节相同），所以舞台用全分辨率再编码的 `style/item_style`；代价是 4/18 张 > 1 MB，这是上限；
 - 收藏的 IndexedDB 缓存只存**缩略图 blob**（约 30 KB），IDB 占用降两个数量级，原图仍可随时下载；
-- 屏外卡片只把 `content-visibility: auto` + `contain-intrinsic-size` 当辅助（Safari 不支持，不能当唯一手段）；主力是 `lib/masonry.ts` 的按组挂载与估算高度占位（见下一节）。
+- 屏外卡片的 `content-visibility: auto` 只当辅助（Safari 不支持，不能当唯一手段），占位按卡型分开处理：**帖内图卡**（`.post-card__media > .photo-card`）不再用 `contain-intrinsic-size` 固定像素（首图 518 / 宫格 99 / 奇数张尾图 203 相差 5 倍，任何固定值都有一档是错的：旧 420px、过渡版 100px 在尾图上都差约 103px），改为写 `aspect-ratio`（首图 4/5、≤639 3/4、其余宫格 1/1；带真实宽高的首图由 `PhotoCard` 内联 `aspect-ratio` 覆盖），`content-visibility` 跳过渲染时高度由「宽度 / 比例」自动算对；**收藏页网格卡**（`.masonry > .photo-card`）仍用 `contain-intrinsic-size` 按列数分档：4 列 480px / ≤1199 460px / ≤639 300px（实测 477 / 456 / 298）；主力仍是 `lib/masonry.ts` 的按组挂载与估算高度占位（见下一节）；
+- `perf_check.mjs` 的 B7 给**微博单独一档预算**（`thumbBytesMaxWeibo`：strict 256 KB / loose 512 KB）：sinaimg 没有 webp / 质量参数，够不着 640w 的 80 KB 预算；退回 `/mw2000/` 或 `/mw1024/` 会判红。
 
-实测结果：米游社一页 **1.30 MB**、库街区 **1.27 MB**（优化前同量级约 50 MB / 60 MB）。
+实测结果：米游社一页 **1.30 MB**、库街区 **1.27 MB**（优化前同量级约 50 MB / 60 MB）；灯箱舞台主图：微博 `/orj1080/` 23–419 KB（原图 136 KB–7.17 MB）、森空岛 `style/item_style` 86–1397 KB（原图 99–1774 KB）；应用内点开详情 `#lbImg` 可见 **11.96 s → 0.84 s**、同窗口图片字节 **9.74 MB → 0.55 MB**。
 
 ## 附：画廊排版（列分片瀑布流 + 窗口化）
 
@@ -440,8 +458,10 @@ if (provider === "skland") {
 
 本轮（2026-12 → 2027-01 前端重构）改为 **JS 贪心最短列分片 + 窗口化**：
 
-- `lib/masonry.ts`：按列高估算（首图 4/5、第二张起 1/1、帖头 ≈96、标签 ≈28；gap 常量与 CSS 同源）把帖子放进当前最矮的列；`ResizeObserver` 实测高度回填覆盖估算值；卡片以 `aspectRatio` 内联占位，避免高度跳动；
-- `lib/reveal.ts` + `composables/useMasonry.ts`：按「组」挂载（IntersectionObserver，root = `.scroll-area`，`rootMargin: 1000px`），离开视口卸载并保留估算高度占位；**触发阈值为「总组数 > 24 或 挂载带内组数 > 24」**（`WINDOW_GROUP_THRESHOLD`），未过阈值时全量挂载（默认 mock 只有 19 个 `post_id`、最多 18 组 → 默认路径 `data-windowed=0`）；
+- `lib/masonry.ts`：按列高估算（首图 4/5、第二张起 1/1、帖头 ≈64、标签 ≈32、卡片描边 2px 取自 `--card-border-w`；gap 常量与 CSS 同源 —— 旧值 96 / 28 / 1px 是估偏的，R5 已按实测改）**多图模型**改为 4 列 1:1 宫格 + 奇数张（≥3）尾图单独一行（`CARD_ODD_TAIL_INSET = 4`，尾图宽 = 内容宽 / 2 − 4）；把帖子放进当前最矮的列；`ResizeObserver` 实测高度回填覆盖估算值，**并把实测值写进「卡片高度记忆」`CardHeightCache`**（`ASPECT_QUANT = 0.001` / `WIDTH_BUCKET = 1` / `HEIGHT_CACHE_MAX = 500`；key = 列宽桶 + 宽高比桶 + 图片数 + 有无标签；同特征 **≤1px** 抖动不回写；列宽变化自动落另一桶）——同特征卡片估高直接复用实测高度（`estimateCardHeightCached`），占位与挂载后的真高对齐（R5）；卡片以 `aspectRatio` 内联占位，避免高度跳动；
+- `lib/reveal.ts` + `composables/useMasonry.ts`：按「组」挂载（IntersectionObserver，root = `.scroll-area`，`rootMargin: 1000px`），离开视口卸载并保留估算高度占位；**触发阈值为「总组数 > 24 或 挂载带内组数 > 24」**（`WINDOW_GROUP_THRESHOLD`），未过阈值时全量挂载（默认 mock 现在有 5 页 / 45 个 `post_id`，首屏 13 组、第 3 页后 35 组 → 加载更多后 `data-windowed` 由 0 变 1）；
+  - **容器宽度观察**绑**真实网格容器**：setup 时 `#feedGrid` 还没渲染（booting 骨架 / `v-if`），只盯 `.scroll-area` 会把列宽算成 465 而不是 434.67、占位偏高约 6%；容器出现后把 `ResizeObserver` 重绑到它；
+  - 被 `content-visibility` 跳过的卡片量到的是**占位尺寸**而不是真高（2 图帖会量成 290 而不是 707），`SKIPPED_MEASURE_TOLERANCE = 24`（`hasSkippedMedia()`）把这类样本丢出回填，避免带偏整列估算；
 - `lib/scrollAnchor.ts`：切源 / 排序 / 筛选 / 分页前后取锚点，新布局落地后 `scrollTop` 以 `instant` 复位（不用 smooth，避免视觉被弹飞）；
 - 断点不变：≥1200px 三列、≥640px 两列、<640px 仍两列（手机上也保持左右并排）；
 - `content-visibility: auto` 只作辅助（Safari 未支持，窗口化必须独立成立）；

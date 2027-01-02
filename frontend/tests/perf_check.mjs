@@ -90,10 +90,16 @@ const BUDGETS = {
     domNodesMax: 6000,
     domNodesWindowedMax: 2000,
     postCardsPerScreenMax: 24,
-    // B7 单图体积：首屏 12 张合计 ≤ 1MB；640w 缩略 ≤ 80KB；400w 缩略 ≤ 45KB；灯箱原图 ≤ 2.5MB
+    // B7 单图体积：首屏 12 张合计 ≤ 1MB；640w 缩略 ≤ 80KB；400w 缩略 ≤ 45KB；灯箱原图 ≤ 2.5MB；
+    //    微博图床（sinaimg）单列一档：见 thumbBytesMaxWeibo
     firstScreenImageBytesMax: 1024 * 1024,
     thumbBytesMax640: 80 * 1024,
     thumbBytesMax400: 45 * 1024,
+    // 微博图床（*.sinaimg.cn）没有 OSS 的质量 / 格式参数，只有固定档位，出不了 webp：
+    // 网格 /mw720/ 实测（36 张真实图）p50 110 KB / max 223 KB，够不着 80 KB 的 640w 预算。
+    // 单张上限按实测最大值留 ~15% 余量取 256 KB；要是退回旧档 /mw2000/（p50 555 KB / max 1467 KB）
+    // 或 /mw1024/（p50 292 KB）会立刻判红——这条仍是回归门禁，不是放宽。
+    thumbBytesMaxWeibo: 256 * 1024,
     lightboxImageBytesMax: 2.5 * 1024 * 1024,
     // B12 泄漏：连开连关 20 次，ghost = 0、动画数 = 0、清理探针计数不增长
     leakCycles: 20,
@@ -121,6 +127,7 @@ const BUDGETS = {
     firstScreenImageBytesMax: 2 * 1024 * 1024,
     thumbBytesMax640: 160 * 1024,
     thumbBytesMax400: 90 * 1024,
+    thumbBytesMaxWeibo: 512 * 1024,
     lightboxImageBytesMax: 4 * 1024 * 1024,
     leakCycles: 20,
     ghostMax: 0,
@@ -1497,6 +1504,17 @@ function classifyImageUrl(src) {
       width: match ? Number(match[1]) : 0
     };
   }
+  // 卡片头像（C2 起每张帖子卡都带 <img>）：静态 / 成品小图，withThumb 对它们原样返回
+  // （主机不在 OSS 名单里，或路径是 /crop...、/bfs/face/、/communityweb/avatar/ 这类裁剪参数）。
+  // 它们是 96–512px 的成品，不是「未处理的原图」，算命中缩略策略 —— 否则 B7-strategy 会把
+  // 每张卡的头像都记成 unknown / weibo-raw 而误报。判定放在 OSS / hycdn / hdslb 之前，
+  // 只认明确是头像的路径或主机，不放过任何帖子主图。
+  const AVATAR_HOSTS =
+    /^(?:bbs-static\.miyoushe\.com|assets\.skland\.com|thirdqq\.qlogo\.cn|qqchannel-profile-[\w-]+\.file\.myqcloud\.com)$/i;
+  const AVATAR_PATH = /(?:^|\/)(?:avatar|face)(?:s)?(?:\/|\.|$)/i;
+  if (AVATAR_HOSTS.test(host) || AVATAR_PATH.test(parsed.pathname)) {
+    return { thumb: true, kind: 'avatar-static', width: 0 };
+  }
   if (OSS_RESIZE_HOSTS.test(host)) {
     const match = /w_(\d+)/.exec(process);
     return { thumb: /resize/.test(process), kind: 'oss-resize', width: match ? Number(match[1]) : 0 };
@@ -1513,7 +1531,27 @@ function classifyImageUrl(src) {
     };
   }
   if (host.endsWith('.sinaimg.cn') || host === 'sinaimg.cn') {
-    return { thumb: /\/mw2000\//.test(parsed.pathname), kind: 'weibo-mw2000', width: 2000 };
+    // 与 src/lib/thumb.ts 的 WEIBO_GRID_SIZE 一致：网格目录是 /mw720/，≤320 宽的小用途落 /small/。
+    // 目录名就是规格（/large/、/orj1080/、/mw2000/ …），先解出目录再判：/large/、/original/
+    // 与没有规格目录的一律算「没走缩略策略」；其余已知档位（small / bmiddle / mw600 / mw690 /
+    // mw720 / mw1024 / orj… ）算命中，并带上该档的宽度供单张字节预算参考。
+    const dirMatch = /^\/([a-z]+\d*)\//i.exec(parsed.pathname);
+    const dir = dirMatch ? dirMatch[1].toLowerCase() : '';
+    const FIXED_WIDTH = { thumbnail: 120, square: 80, small: 200, bmiddle: 440 };
+    let width = Object.prototype.hasOwnProperty.call(FIXED_WIDTH, dir) ? FIXED_WIDTH[dir] : 0;
+    if (/^mw\d+$/.test(dir)) width = Number(dir.slice(2));
+    else if (/^orj\d+$/.test(dir)) width = Number(dir.slice(3));
+    else if (/^thumb\d+$/.test(dir)) width = Number(dir.slice(5));
+    const thumb = dir !== '' && dir !== 'large' && dir !== 'original';
+    if (dir === '') {
+      // 头像主机（tvax* / face*）的路径是 /crop.0.0.512.512.180/xxx.jpg 这类裁剪参数，
+      // 本来就是 512px 级的成品头像，withThumb 也原样返回 —— 算「已处理」，不算原始直链。
+      if (/\/crop[./]/.test(parsed.pathname)) {
+        return { thumb: true, kind: 'weibo-avatar', width: 512 };
+      }
+      return { thumb: false, kind: 'weibo-raw', width: 0 };
+    }
+    return { thumb, kind: 'weibo-' + dir, width };
   }
   if (host.endsWith('.qpic.cn') || host === 'qpic.cn') {
     return { thumb: /!\/b=/.test(src), kind: 'qq-b', width: 0 };
@@ -2118,12 +2156,16 @@ function judgeImages(result, label) {
     );
   }
 
-  // 单张缩略图字节：按缩略档位（400w / 640w）分别卡
+  // 单张缩略图字节：按缩略档位（400w / 640w）分别卡；微博独立一档（图床没有 webp/质量参数）
   let worst = null;
   for (const row of images.rows) {
     if (!row.thumb) continue;
     if (typeof row.bytes !== 'number' || row.bytes <= 0) continue;
-    const limit = row.width === 400 ? BUDGET.thumbBytesMax400 : BUDGET.thumbBytesMax640;
+    const limit = String(row.kind || '').startsWith('weibo-')
+      ? BUDGET.thumbBytesMaxWeibo
+      : row.width === 400
+        ? BUDGET.thumbBytesMax400
+        : BUDGET.thumbBytesMax640;
     const ratio = row.bytes / limit;
     if (!worst || ratio > worst.ratio) worst = { row, limit, ratio };
   }

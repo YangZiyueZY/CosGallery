@@ -65,12 +65,56 @@
    长列表渲染优化
    画廊一屏可能有 50+ 张卡片；给屏外卡片加 content-visibility: auto，
    浏览器会跳过它们的布局/绘制/解码，滚动时才渲染。
-   contain-intrinsic-size 给一个占位高度，避免滚动条跳动。
+
+   占位错了就是残余 CLS 的来源：屏外卡片进入视口时占位被真值替换，高度差会把下面
+   的内容整体顶走；而且被跳过的卡片会把错误高度写进瀑布流的 measure()，连带把整列估算带偏。
+
+   两种卡片，两种做法：
+   · 帖内图卡（.post-card__media > .photo-card）：高度只由「列宽 × 图片比例」决定，
+     所以直接写 aspect-ratio（首图 4/5、手机 3/4；其余宫格 1/1；带真实宽高的首图由
+     PhotoCard 内联 aspect-ratio 覆盖）。content-visibility 跳过渲染时高度 = 宽度/比例，
+     首图 518 / 宫格 99 / 奇数张尾图 203 都能自动算对，不需要固定 px 兜底
+     （旧的 auto 100px / auto 520px 对奇数张尾图差 103px，是滚动期残余 CLS 的来源）。
+   · 收藏页网格卡（.masonry > .photo-card）：高度还含信息条、且收藏页不做瀑布流占位，
+     仍用 contain-intrinsic-size 按列数分档给值（实测 477 / 456(1024) / 298）：
+     4 列 480px / 3 列 460px / 2 列 300px。
+   改卡高（封面比例 / 信息条 / 列数断点）时这些数字要跟着改，并用 perf_check 的 B4 复测。
    --------------------------------------------------------------------------- */
-.masonry > .photo-card,
+
+/* 收藏页网格卡：4 列 477px / 3 列 456px / 2 列 298px */
+.masonry > .photo-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 480px;
+}
+
+/* 帖内图卡：不再给 contain-intrinsic-size 固定像素（首图 518 / 宫格 99 / 奇数张尾图 203
+   差了 5 倍，固定值永远有一档是错的）。改为给图卡本身写 aspect-ratio：
+   content-visibility 跳过渲染时，高度 = 宽度 / 比例，三种格子自动都对。
+   比例与 gallery-theme.css（首图 4/5、手机 3/4；其余 1/1）以及瀑布流估算同源；
+   带真实宽高的首图由 PhotoCard 内联 aspect-ratio 覆盖（宫格仍固定 1:1）。 */
 .post-card__media > .photo-card {
   content-visibility: auto;
-  contain-intrinsic-size: auto 420px;
+  aspect-ratio: 1 / 1;
+}
+
+.post-card__media > .photo-card:first-child {
+  aspect-ratio: 4 / 5;
+}
+
+@media (max-width: 1199px) {
+  .masonry > .photo-card {
+    contain-intrinsic-size: auto 460px;
+  }
+}
+
+@media (max-width: 639px) {
+  .masonry > .photo-card {
+    contain-intrinsic-size: auto 300px;
+  }
+
+  .post-card__media > .photo-card:first-child {
+    aspect-ratio: 3 / 4;
+  }
 }
 
 /* 图片解码不阻塞首屏绘制 */

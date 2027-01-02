@@ -10,6 +10,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
 import { useViewerStore } from '@/stores/viewer'
 import { downloadBlockedReason, downloadImage } from '@/lib/download'
+import { readFlags } from '@/lib/flags'
 import { fitRect, isRectVisible, normalizeRect, runMorph } from '@/lib/morph'
 import type { MorphRect, MorphResult } from '@/lib/morph'
 import { safeHttpUrl } from '@/lib/url'
@@ -43,9 +44,19 @@ const profile = useProfileStore()
 const toast = useToastStore()
 const cleanup = useCleanup()
 
+/* ------------------------------------------------------------------ */
+/* 特性开关（lib/flags.ts）：两个开关都是「整段换实现」，启动时读一次快照决定；   */
+/* 切换开关后刷新页面生效（与 GalleryView 的 windowedMasonry 同口径）。          */
+/* ------------------------------------------------------------------ */
+const startupFlags = readFlags()
+/** 一镜到底：false → 打开跳过 runMorph 走 160ms 纯淡入（等价 reduced-motion 分支），关闭不回飞 */
+const morphEnabled = startupFlags.morph
+/** 移动端作品信息抽屉：false → 没有抽屉入口 / 遮罩 / 抓手，信息栏常驻可滚（桌面式布局） */
+const detailDrawerEnabled = startupFlags.detailDrawer
+
 const rootEl = ref<HTMLElement | null>(null)
 const busy = ref(false)
-/** ≤960：作品信息抽屉是否展开（桌面端始终展开，由 CSS 决定） */
+/** ≤960：作品信息抽屉是否展开（桌面端始终展开，由 CSS 决定；detailDrawer 关闭时恒为 false） */
 const infoOpen = ref(false)
 /** 全屏看图灯箱（点主图进入） */
 const zoomed = ref(false)
@@ -323,6 +334,9 @@ async function toggleFavorite(): Promise<void> {
       post_url: target.post_url,
       title: target.title,
       author: target.author,
+      // 作者头像原址（可选字段）：详情里的 author_info.avatar；缺字段 / null / 空串一律传 undefined
+      // （store 侧对 undefined 不写这个键，非空串才会过 safeHttpUrl 落库）
+      author_avatar: detail.value?.author_info?.avatar ?? undefined,
       game: target.game,
       source: target.source,
       width: target.width,
@@ -559,6 +573,11 @@ async function playOpenMorph(ticket: number): Promise<void> {
     const target = item.value
     // 视频帖走封面，不做 morph（#lbImg 不存在，落点无从谈起）
     if (!target || isVideo.value) return
+    // 开关 morph=false：整段跳过 runMorph，直接走 160ms 纯淡入（与 reduced-motion 短路分支同一条路径）
+    if (!morphEnabled) {
+      instantFade.value = true
+      return
+    }
     const media = findSourceMedia(target)
     if (!media) return
     const fromRect = normalizeRect(media.getBoundingClientRect())
@@ -611,6 +630,8 @@ async function playCloseMorph(ticket: number): Promise<void> {
   try {
     const target = item.value
     if (!target || isVideo.value) return
+    // 开关 morph=false：不做回飞，浮层按普通关闭收场（不建 ghost）
+    if (!morphEnabled) return
     const img = rootEl.value?.querySelector<HTMLImageElement>('#lbImg')
     if (!img) return
     const fromRect = normalizeRect(img.getBoundingClientRect())
@@ -853,10 +874,15 @@ function onHandleClick(): void {
     drawerMoved = false
     return
   }
-  infoOpen.value = !infoOpen.value
+  toggleInfo()
 }
 
+/** 抽屉开关总入口：detailDrawer 关闭时抽屉不存在 → 恒为收起，不再切换 */
 function toggleInfo(): void {
+  if (!detailDrawerEnabled) {
+    infoOpen.value = false
+    return
+  }
   infoOpen.value = !infoOpen.value
 }
 
@@ -893,7 +919,9 @@ cleanup.on(window, 'keydown', onShellKeydown as EventListener, true)
     id="lightbox"
     :class="{
       'is-open': viewer.open,
-      'is-info-open': infoOpen,
+      // detailDrawer 关闭时没有抽屉可开：is-info-open 恒假（遮罩 / 位移 / 抓手全部不生效）
+      'is-info-open': detailDrawerEnabled && infoOpen,
+      'is-no-drawer': !detailDrawerEnabled,
       'is-zoomed': zoomed,
       'is-morphing': morphing
     }"
@@ -979,7 +1007,7 @@ cleanup.on(window, 'keydown', onShellKeydown as EventListener, true)
             :faved="faved"
             :busy="busy"
             :autoplay="settings.autoplay === true"
-            :info-open="infoOpen"
+            :info-open="detailDrawerEnabled && infoOpen"
             :can-download="!isHls"
             :download-blocked="downloadBlocked"
             :download-blocked-hint="blockedReason"
@@ -1000,7 +1028,7 @@ cleanup.on(window, 'keydown', onShellKeydown as EventListener, true)
           抽屉本体在遮罩之上（.lb__drawer 的 z-index），桌面端抽屉常开、遮罩不显示。
         -->
         <div
-          v-if="infoOpen"
+          v-if="detailDrawerEnabled && infoOpen"
           class="lb__info-scrim"
           aria-hidden="true"
           @click="infoOpen = false"
@@ -1337,6 +1365,37 @@ cleanup.on(window, 'keydown', onShellKeydown as EventListener, true)
     display: flex;
     background: var(--room-panel);
     border-radius: var(--r-lg) var(--r-lg) 0 0;
+  }
+}
+
+/* ==========================================================================
+   detailDrawer 关闭（feature flag）：移动端不提供信息抽屉
+   - 入口按钮 #detailInfoBtn（MediaToolbar 里，只有 ≤960 才显示）与抓手都藏掉；
+   - 没有遮罩、没有 translateY 过渡，信息栏像桌面端一样常驻并可在内部滚：
+     媒体区在上（58fr）、信息栏在下（42fr），滚动发生在 InfoPanel 的 .info__scroll；
+   - 按钮 DOM / aria 属性一个都没删（只是不显示），所以开关是纯增量分支。
+   ========================================================================== */
+.lightbox.is-no-drawer :deep(#detailInfoBtn),
+.lightbox.is-no-drawer .lb__handle {
+  display: none;
+}
+
+@media (max-width: 960px) {
+  .lightbox.is-no-drawer .lb__body {
+    grid-template-rows: minmax(0, 58fr) minmax(0, 42fr);
+  }
+
+  .lightbox.is-no-drawer .lb__drawer {
+    position: static;
+    height: auto;
+    max-height: none;
+    z-index: auto;
+    border-radius: 0;
+    box-shadow: none;
+    transform: none;
+    visibility: visible;
+    will-change: auto;
+    transition: none;
   }
 }
 

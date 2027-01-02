@@ -18,6 +18,15 @@
  *     用来验证前端在字段缺失（灰度期旧缓存）时不报错、走 unknown 分支。
  *   单次请求还能用 ?legacy=1（强制旧形状）/ ?legacy=0（强制新字段）临时覆盖默认形态。
  *
+ * 分页语义（§ 每页都是新的 post_id）：每页按「整帖」切页 —— 同一帖不会被拆到两页，
+ *   所以相邻两页的 post_id 集合不相交（前端把同帖图片合成一张卡片，旧实现把新图片
+ *   挂回同一批 post_id，会让已渲染的卡片长高 400–1500px，放大「加载更多」CLS）。
+ *   fixture 只有 50+ 张图，需要更多页时由 mock 克隆出新帖：post_id 形如 `<原 id>-r<周期>`、
+ *   post_url 追加 `?mock_run=<周期>`、图片换成唯一的 /api/image?url=…&mock_idx=… 地址；
+ *   /api/posts/<合成 id> 也能取到详情（同样克隆 post_url / 图片地址）。
+ *   显式 `count=N` 仍是「单页精确返回 N 张」（与真实后端 flatten_images(limit) 的截断一致），
+ *   因此 count 模式下不保证整帖 —— 但那种情形 has_more=false，不存在跨页重复。
+ *
  * 图片模式（与数据形状正交，默认 cdn）：
  *   · 默认 cdn：feed 里的图片直链指向真实 CDN（米游社 / 库街区 / B 站），浏览器真实解码，
  *     但**受公网网络与代理影响**（首屏字节、LCP 都会带上网络抖动）。
@@ -144,6 +153,39 @@ function listLocalImages() {
   }
 }
 const LOCAL_IMAGES = listLocalImages()
+
+/** 读 WebP 头里的宽高（VP8 / VP8L / VP8X）：本地图替换后要按真实文件回填 width/height */
+function readWebpSize(buffer) {
+  try {
+    if (buffer.length < 30) return null
+    if (buffer.toString('ascii', 0, 4) !== 'RIFF' || buffer.toString('ascii', 8, 12) !== 'WEBP') return null
+    const chunk = buffer.toString('ascii', 12, 16)
+    if (chunk === 'VP8 ') {
+      return { width: buffer.readUInt16LE(26) & 0x3fff, height: buffer.readUInt16LE(28) & 0x3fff }
+    }
+    if (chunk === 'VP8L') {
+      const bits = buffer.readUInt32LE(21)
+      return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 }
+    }
+    if (chunk === 'VP8X') {
+      const width = 1 + (buffer[24] | (buffer[25] << 8) | (buffer[26] << 16))
+      const height = 1 + (buffer[27] | (buffer[28] << 8) | (buffer[29] << 16))
+      return { width, height }
+    }
+  } catch {
+    /* 解析失败按没有尺寸处理 */
+  }
+  return null
+}
+
+/** 本地图（cos-*）的实测尺寸，按 LOCAL_IMAGES.photos 同序；解析不到时该槽位为 null */
+const LOCAL_IMAGE_DIMS = LOCAL_IMAGES.photos.map((name) => {
+  try {
+    return readWebpSize(fs.readFileSync(path.join(LOCAL_IMAGE_DIR, name)))
+  } catch {
+    return null
+  }
+})
 /** 本地图片模式是否可用：没有 cos-* 图就退回 cdn（并在启动日志里说明） */
 const LOCAL_IMAGES_READY = LOCAL_IMAGES.photos.length > 0
 
@@ -474,19 +516,148 @@ function buildFeed(providerId, game, sourceId, legacy, ctx) {
 }
 
 /**
+ * 把 feed 按帖聚合成组（组顺序 = 图片首次出现顺序，组内图片保持 feed 顺序）。
+ * 分页按组切页，避免同一帖跨页；缺 post_id 的图片按同一个空组兜底。
+ */
+function groupPostImages(feed) {
+  const postById = new Map(feed.posts.map((post) => [String(post.post_id ?? ''), post]))
+  const groups = []
+  const byId = new Map()
+  for (const image of feed.images) {
+    const id = String(image.post_id ?? '')
+    let group = byId.get(id)
+    if (!group) {
+      group = { id, post: postById.get(id) ?? null, images: [] }
+      byId.set(id, group)
+      groups.push(group)
+    }
+    group.images.push(image)
+  }
+  return groups
+}
+
+/** 合成帖的 post_url：保留真实原帖地址，只追加周期参数（不伪造 404 的帖子路径） */
+function appendCycle(url, cycle) {
+  const text = String(url ?? '')
+  if (!text) return ''
+  return text + (text.includes('?') ? '&' : '?') + 'mock_run=' + cycle
+}
+
+/**
+ * 克隆图片 URL：本地图片模式直接复用本机托管图（按池内序号唯一），
+ * CDN 模式走 /api/image 302 + mock_idx（与旧实现一致，浏览器仍能真实解码）。
+ */
+function cloneImageUrl(image, index, ctx) {
+  if (ctx) return localPhotoUrl(ctx, index)
+  const clean = String(image.url).split('#')[0]
+  return `/api/image?url=${encodeURIComponent(clean)}&mock_idx=${index}`
+}
+
+/** 克隆一帖（页数超过 fixture 时用）：新 post_id / post_url，作者 / 分区 / 版权等元信息照抄，图片 URL 唯一化 */
+function cloneGroup(group, cycle, ctx, startIndex) {
+  const source = group.post ?? {}
+  const sourceId = String(source.post_id ?? group.id)
+  const postId = `${sourceId}-r${cycle}`
+  const postUrl = group.post ? appendCycle(source.post_url, cycle) : ''
+  const images = group.images.map((image, offset) => ({
+    ...image,
+    url: cloneImageUrl(image, startIndex + offset, ctx),
+    ...(ctx ? localPhotoDims(startIndex + offset) : null),
+    post_id: postId,
+    post_url: postUrl || image.post_url
+  }))
+  const post = group.post
+    ? {
+        ...source,
+        post_id: postId,
+        post_url: postUrl,
+        cover: images[0]?.url ?? source.cover,
+        images: images.map((image) => ({ url: image.url, width: image.width ?? null, height: image.height ?? null }))
+      }
+    : null
+  return { id: postId, post, images }
+}
+
+/**
+ * 扩展池：先把 fixture 的整帖按原顺序铺完，再按周期克隆出新的帖（每帖新 post_id + 新图片 URL），
+ * 直到图片总数 >= targetImages。分页时相邻页 post_id 集合天然不相交。
+ */
+function extendPool(base, targetImages, ctx) {
+  const baseGroups = groupPostImages(base).map((group) => ({
+    ...group,
+    images: group.images.map((image) => ({ ...image, url: String(image.url).split('#')[0] }))
+  }))
+  if (!baseGroups.length) return []
+  const groups = baseGroups.slice()
+  let total = groups.reduce((sum, group) => sum + group.images.length, 0)
+  let cursorIndex = total
+  let cycle = 1
+  // 每个周期至少加 baseGroups 张图（组内图片数 >= 1），total 严格递增 → 必然收敛，不需要轮次上限
+  // （曾用 64 轮兜底，但 bilibili fixture 只有 7 张图/周期，count=500 时会被截成 455 张）
+  while (total < targetImages) {
+    for (const group of baseGroups) {
+      if (total >= targetImages) break
+      const cloned = cloneGroup(group, cycle, ctx, cursorIndex)
+      cursorIndex += cloned.images.length
+      total += cloned.images.length
+      groups.push(cloned)
+    }
+    cycle += 1
+  }
+  return groups
+}
+
+/**
+ * 按整帖切页：一页尽量装满 pageSize 张，但绝不把一帖拆到两页
+ * （单帖图片数 > pageSize 的极端情况该页就只有这一帖，保证 post_id 不跨页重复）。
+ */
+function paginateGroups(groups, pageSize) {
+  const pages = []
+  let current = []
+  let size = 0
+  for (const group of groups) {
+    const count = group.images.length
+    if (current.length && size + count > pageSize) {
+      pages.push(current)
+      current = []
+      size = 0
+    }
+    current.push(group)
+    size += count
+  }
+  if (current.length) pages.push(current)
+  return pages
+}
+
+/** 合成帖 id（`<原 id>-r<周期>`）→ { baseId, cycle }；非合成分页 id 返回 null */
+function parseClonedPostId(postId) {
+  const match = /^(.*)-r(\d+)$/.exec(String(postId ?? ''))
+  if (!match || !match[1]) return null
+  const cycle = Number(match[2])
+  if (!Number.isFinite(cycle) || cycle < 1) return null
+  return { baseId: match[1], cycle: Math.floor(cycle) }
+}
+
+/**
  * 本地图片模式的上下文：origin 取请求的 Host（走 preview 代理时也能拼出浏览器可访问的地址），
  * urlMap 记录「原图直链 → 本地 URL」，让 posts[].images 与 images[] 拿到同一个 URL（不重复下载）。
  */
 function localImageContext(req) {
   if (!LOCAL_IMAGES_READY) return null
   const host = (req && req.headers && req.headers.host) || '127.0.0.1:' + PORT
-  return { origin: 'http://' + host, urlMap: new Map() }
+  return { origin: 'http://' + host, urlMap: new Map(), dimsMap: new Map() }
 }
 
 /** 本地 640w 缩略图 URL：cos-* 按序号轮转；?n= 让每张图的 URL 唯一（前端按 URL 去重，避免被合并） */
 function localPhotoUrl(ctx, index) {
   const file = LOCAL_IMAGES.photos[index % LOCAL_IMAGES.photos.length]
   return ctx.origin + MOCK_IMAGE_PREFIX + file + '?n=' + index
+}
+
+/** 本地图实际尺寸（假装 feed 的 width/height 与托管图一致；解析不到返回空对象） */
+function localPhotoDims(index) {
+  const dims = LOCAL_IMAGE_DIMS[index % LOCAL_IMAGE_DIMS.length]
+  return dims ? { width: dims.width, height: dims.height } : {}
 }
 
 /** 本地头像 URL（作者头像也走本机，避免公网头像请求干扰 LCP / 首屏字节记账） */
@@ -501,8 +672,14 @@ function applyLocalImages(feed, ctx) {
   feed.images.forEach((image, index) => {
     const original = String(image.url).split('#')[0]
     const local = localPhotoUrl(ctx, index)
+    const dims = localPhotoDims(index)
     ctx.urlMap.set(original, local)
+    if (dims.width) ctx.dimsMap.set(original, dims)
     image.url = local
+    if (dims.width) {
+      image.width = dims.width
+      image.height = dims.height
+    }
     if (image.author_info) image.author_info = { ...image.author_info, avatar }
   })
   for (const post of feed.posts) {
@@ -510,9 +687,11 @@ function applyLocalImages(feed, ctx) {
     post.images = post.images.map((image) => {
       const original = String(image.url).split('#')[0]
       const mapped = ctx.urlMap.get(original)
+      const dims = ctx.dimsMap.get(original)
       return {
         ...image,
         ...(mapped ? { url: mapped } : {}),
+        ...(dims ? { width: dims.width, height: dims.height } : {}),
         ...(image.author_info ? { author_info: { ...image.author_info, avatar } } : {})
       }
     })
@@ -678,31 +857,50 @@ const server = http.createServer(async (req, res) => {
       return fail(res, 400, 'count 非法', 'bad_request')
     }
     const cursor = searchParams.get('cursor')
-    const pageSize = count && count > 0 ? count : PAGE_SIZE
-    const offset = cursor ? (Number(cursor) - 1) * pageSize : 0
+    /** 显式 count：单页精确截断 N 张（has_more=false）；缺省 / 0：按整帖分页（每页都是新 post_id） */
+    const requestedCount = count && count > 0 ? Math.floor(count) : null
+    const pageSize = requestedCount ?? PAGE_SIZE
     const imageMode = imageModeFor(searchParams)
     const ctx = imageMode === 'local' ? localImageContext(req) : null
     const base = buildFeed(providerId, game, sourceId, isLegacyRequest(searchParams), ctx)
-    const total = count && count > 0 ? count : Math.max(PAGE_SIZE * 4, base.images.length)
-    // fixture 只有约 30 张图；需要更多分页数据时循环扩展并用 image?u= 代理路径区分 URL（避免同名下载冲突与前端按 URL 去重误删）
-    const pool = []
-    for (let i = 0; i < total + pageSize; i += 1) {
-      const src = base.images[i % base.images.length]
-      const cleanUrl = src.url.split('#')[0]
-      pool.push(i < base.images.length ? { ...src, url: cleanUrl } : { ...src, url: `/api/image?url=${encodeURIComponent(cleanUrl)}&mock_idx=${i}` })
+    // 池子的图片总数：显式 count = count；否则「全部」= 至少 4 页（fixture 图更多时以 fixture 为准）
+    const targetImages = requestedCount ?? Math.max(PAGE_SIZE * 4, base.images.length)
+    // 超过 fixture 的部分克隆成新的帖（新 post_id + 新图片 URL），不再把新图片挂回同一批 post_id
+    const pool = extendPool(base, targetImages, ctx)
+    let picked = []
+    let hasMore = false
+    let nextCursor = null
+    if (requestedCount) {
+      // 单页精确 N 张：允许截断在某帖中间（与真实后端 flatten_images(limit) 一致；此时 has_more=false）
+      let remain = requestedCount
+      for (const group of pool) {
+        if (remain <= 0) break
+        if (group.images.length <= remain) {
+          picked.push(group)
+          remain -= group.images.length
+        } else {
+          picked.push({ ...group, images: group.images.slice(0, remain) })
+          remain = 0
+        }
+      }
+    } else {
+      const pages = paginateGroups(pool, pageSize)
+      const cursorNumber = cursor === null ? 1 : Number(cursor)
+      const pageNumber = Number.isFinite(cursorNumber) && cursorNumber >= 1 ? Math.floor(cursorNumber) : 1
+      picked = pages[pageNumber - 1] ?? []
+      hasMore = pageNumber < pages.length
+      nextCursor = hasMore ? String(pageNumber + 1) : null
     }
-    const slice = pool.slice(offset, Math.min(offset + pageSize, total))
-    const nextOffset = offset + slice.length
-    const hasMore = nextOffset < total
-    const posts = base.posts.filter((post) => slice.some((row) => row.post_id === post.post_id))
+    const slice = picked.flatMap((group) => group.images)
+    const posts = picked.map((group) => group.post).filter(Boolean)
     return send(res, 200, {
       provider: providerId,
       game: game.id,
       source: sourceId,
       keyword: searchParams.get('keyword') || '',
-      count: count && count > 0 ? count : null,
+      count: requestedCount,
       cursor,
-      next_cursor: hasMore ? String(Math.floor(nextOffset / PAGE_SIZE) + 1) : null,
+      next_cursor: nextCursor,
       has_more: hasMore,
       fetched_at: new Date().toISOString(),
       cached: false,
@@ -714,16 +912,37 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (pathname.startsWith('/api/posts/')) {
-    const postId = decodeURIComponent(pathname.replace('/api/posts/', ''))
+    const requestedPostId = decodeURIComponent(pathname.replace('/api/posts/', ''))
     const providerId = searchParams.get('provider') || 'miyoushe'
     const legacy = isLegacyRequest(searchParams)
     const imageMode = imageModeFor(searchParams)
     const ctx = imageMode === 'local' ? localImageContext(req) : null
+    // 分页克隆出来的合成帖（`<原 id>-r<周期>`）解析回原帖
+    const cloned = parseClonedPostId(requestedPostId)
+    const postId = cloned ? cloned.baseId : requestedPostId
     const post =
       fixtureFor(providerId, legacy).posts.find((item) => String(item.post_id) === postId) ??
       fixture.posts.find((item) => String(item.post_id) === postId) ??
       bilibiliFixture.posts.find((item) => String(item.post_id) === postId)
     if (!post) return fail(res, 404, '帖子不存在', 'not_found')
+    const postUrl = cloned ? appendCycle(post.post_url, cloned.cycle) : post.post_url
+    // 合成帖：图片 URL / post_url 与 feed 分页里的克隆图保持一致（同一个池内序号 → 同一个地址）
+    let rawImages = post.images
+    if (cloned) {
+      const sourceImages = fixtureFor(providerId, legacy).images
+      const siblings = sourceImages.filter((image) => String(image.post_id) === String(post.post_id))
+      const firstIndex = sourceImages.findIndex((image) => String(image.post_id) === String(post.post_id))
+      if (firstIndex >= 0 && siblings.length) {
+        const start = sourceImages.length * cloned.cycle + firstIndex
+        rawImages = siblings.map((image, offset) => ({
+          ...image,
+          url: cloneImageUrl(image, start + offset, ctx),
+          ...(ctx ? localPhotoDims(start + offset) : null),
+          post_id: requestedPostId,
+          post_url: postUrl
+        }))
+      }
+    }
     // 旧形状：stats 保持 v1 的 0 值三件套、不带任何新字段；新字段形态：透出详情层统计与 B 档字段
     const stats = legacy
       ? { likes: 0, comments: 0, views: 0 }
@@ -737,16 +956,17 @@ const server = http.createServer(async (req, res) => {
         }
     const avatar = ctx ? localAvatarUrl(ctx) : null
     const postImages = ctx
-      ? post.images.map((image, index) => ({
+      ? rawImages.map((image, index) => ({
           ...image,
-          url: localPhotoUrl(ctx, index),
+          url: cloned ? image.url : localPhotoUrl(ctx, index),
+          ...(cloned ? null : localPhotoDims(index)),
           ...(image.author_info ? { author_info: { ...image.author_info, avatar } } : {})
         }))
-      : post.images
+      : rawImages
     return send(res, 200, {
-      post_id: post.post_id,
+      post_id: requestedPostId,
       provider: providerId,
-      post_url: post.post_url,
+      post_url: postUrl,
       title: post.title,
       author: post.author,
       created_at: post.created_at,

@@ -25,6 +25,8 @@ export interface FavoriteInput {
   post_url: string
   title: string
   author: string
+  /** 作者头像原址（可选）：来自 group.author_info.avatar / 详情 author_info.avatar */
+  author_avatar?: string
   game: string
   source: string
   width?: number | null
@@ -115,8 +117,8 @@ function isFiniteOrNull(value: unknown): boolean {
 
 /**
  * 严格校验导入/读取的收藏记录字段类型与 URL 安全性。
- * 新增字段（dirty / exportedAt）是**可选**的：缺失 = 老记录，合法；
- * 但出现时类型必须正确，否则视为无效记录——不放松既有安全边界。
+ * 新增字段（dirty / exportedAt / author_avatar）是**可选**的：缺失 = 老记录，合法；
+ * 但出现时类型必须正确、URL 必须仍过 safeHttpUrl，否则视为无效记录——不放松既有安全边界。
  */
 export function isFavoriteRecord(value: unknown): value is FavoriteRecord {
   if (!value || typeof value !== 'object') return false
@@ -138,13 +140,22 @@ export function isFavoriteRecord(value: unknown): value is FavoriteRecord {
   ) {
     return false
   }
+  // author_avatar 可选：缺失 / null = 老记录（合法）；出现时必须是字符串，且非空时仍须过 safeHttpUrl
+  if (record.author_avatar !== undefined && record.author_avatar !== null) {
+    if (typeof record.author_avatar !== 'string') return false
+    if (record.author_avatar && !safeHttpUrl(record.author_avatar)) return false
+  }
   return true
 }
 
-/** 入库前清洗：仅保留已知字段并强制规范化 URL / 数值；老记录缺 dirty 视为「从未导出」 */
+/**
+ * 入库前清洗：仅保留已知字段并强制规范化 URL / 数值；老记录缺 dirty 视为「从未导出」。
+ * author_avatar 走同一套 safeHttpUrl（javascript:/data: 等一律丢弃，缺失时不写这个键）。
+ */
 function sanitizeRecord(raw: FavoriteRecord): FavoriteRecord {
   const url = safeHttpUrl(raw.url)
   const postUrl = raw.post_url ? safeHttpUrl(raw.post_url) : ''
+  const authorAvatar = typeof raw.author_avatar === 'string' ? safeHttpUrl(raw.author_avatar) : ''
   return {
     key: url,
     url,
@@ -153,6 +164,7 @@ function sanitizeRecord(raw: FavoriteRecord): FavoriteRecord {
     post_url: postUrl || '',
     title: typeof raw.title === 'string' ? raw.title : '',
     author: typeof raw.author === 'string' ? raw.author : '',
+    ...(authorAvatar ? { author_avatar: authorAvatar } : {}),
     game: typeof raw.game === 'string' ? raw.game : '',
     source: typeof raw.source === 'string' ? raw.source : '',
     created_at: Number.isFinite(raw.created_at) ? raw.created_at : Date.now(),
@@ -364,6 +376,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     if (!url) return false
     if (has(url) || pendingUrls.has(url)) return false
     const postUrl = input.post_url ? safeHttpUrl(input.post_url) : ''
+    const authorAvatar = typeof input.author_avatar === 'string' ? safeHttpUrl(input.author_avatar) : ''
     const record: FavoriteRecord = {
       key: url,
       url,
@@ -372,6 +385,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
       post_url: postUrl,
       title: typeof input.title === 'string' ? input.title : '',
       author: typeof input.author === 'string' ? input.author : '',
+      ...(authorAvatar ? { author_avatar: authorAvatar } : {}),
       game: typeof input.game === 'string' ? input.game : '',
       source: typeof input.source === 'string' ? input.source : '',
       created_at: Date.now(),

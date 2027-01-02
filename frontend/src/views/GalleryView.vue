@@ -336,7 +336,8 @@ const feedNote = computed(() => {
 /* ---------------- 窗口化瀑布流：列分片 + 按组挂载 + 估算高度占位 ---------------- */
 
 /** 首图缺 width / height 时的兜底宽高比（比 CSS 的 4/5 略矮一点，留出余量） */
-const FALLBACK_ASPECT = 0.78
+// 缺宽高（旧缓存 / 上游没给）时的兜底比例：与 CSS 里帖内首图 4/5 的占位一致，避免占位与真高差太多
+const FALLBACK_ASPECT = 0.8
 
 /** 参与分片的卡片（= 一张 PostCard）；aspect / imageCount / hasTags 都是估高输入 */
 interface GalleryMasonryGroup extends MasonryGroup {
@@ -654,7 +655,8 @@ watch(
 /** 卡片里的收藏 / 下载事件按帖转发（窗口化后卡片不再是 #feedGrid 的直接子节点） */
 function favoriteFromPost(post: PostGroup, url: string): void {
   const image = post.images.find((entry) => entry.url === url)
-  if (image) void toggleFavorite(image)
+  // 头像以帖子层 author_info 为准（图片层缺失时才回落图片上的）；都没有 → 收藏页显示首字圆牌
+  if (image) void toggleFavorite(image, post.author_info?.avatar ?? image.author_info?.avatar ?? '')
 }
 
 /** 添加筛选关键词：支持逗号 / 中文逗号一次拆多个；加进去后清空输入框（store 内部只 reload 一次） */
@@ -707,7 +709,7 @@ async function download(url: string, provider: string): Promise<void> {
   }
 }
 
-async function toggleFavorite(image: FeedImage): Promise<void> {
+async function toggleFavorite(image: FeedImage, authorAvatar = ''): Promise<void> {
   try {
     if (favorites.has(image.url)) {
       await favorites.remove(image.url)
@@ -721,6 +723,7 @@ async function toggleFavorite(image: FeedImage): Promise<void> {
       post_url: image.post_url,
       title: image.title,
       author: image.author,
+      author_avatar: authorAvatar,
       game: gallery.activeGame?.name ?? '',
       source: gallery.sourceLabel,
       width: image.width ?? null,

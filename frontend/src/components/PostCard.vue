@@ -112,6 +112,7 @@ function onEnterEnd(event: AnimationEvent): void {
         :width="image.width ?? undefined"
         :height="image.height ?? undefined"
         in-post
+        :lead="position === 0"
         mode="post"
         :faved="favedKeys.has(image.url)"
         :video="Boolean(image.video_id)"

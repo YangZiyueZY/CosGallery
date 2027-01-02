@@ -2,11 +2,16 @@
  * 特性开关（feature flag）。
  *
  * 与偏好键 `cosgallery:settings` **完全分开**（不动偏好存储），三种来源按优先级覆盖：
- *   默认值（全部开启） < localStorage `cosgallery:flags` < URL 查询串 `?flags=`
+ *   默认值（见 `FLAG_DEFAULTS`：只有 `perfOverlay` 默认关闭，其余默认开启）
+ *   < localStorage `cosgallery:flags` < URL 查询串 `?flags=`
  *
  * 关闭示例：
  *   - `localStorage.setItem('cosgallery:flags', '{"windowedMasonry": false}')`
  *   - `?flags=-windowedMasonry` / `?flags=morph=0` / `?flags=none`（全关）/ `?flags=all`（全开）
+ *
+ * `perfOverlay` 默认关闭（本地诊断工具，不给普通用户看），开启方式二选一：
+ *   - `?flags=perfOverlay` / `?flags=all` / localStorage `{"perfOverlay": true}`
+ *   - `?perf=1`（不走开关表的快捷开关，见 `lib/perfOverlay.ts` 的 `perfOverlayEnabled()`）
  *
  * 用于灰度与一键回滚旧路径：开关为 false 时调用方走改造前的实现。
  */
@@ -21,11 +26,11 @@ export const FLAGS_QUERY_KEY = 'flags'
 export const FLAG_DEFAULTS = {
   /** 窗口化瀑布流（列分片 + 分组挂载）；false 回退到现有行优先 Grid */
   windowedMasonry: true,
-  /** 卡片 → 详情共享元素一镜到底（WAAPI FLIP） */
+  /** 卡片 → 详情共享元素一镜到底（WAAPI FLIP）；false 跳过飞行，直接 160ms 纯淡入 */
   morph: true,
-  /** 本地性能悬浮层（帧率 / 长任务 / LCP 埋点） */
-  perfOverlay: true,
-  /** 详情浮层改双栏/抽屉布局（阶段 2） */
+  /** 本地性能悬浮层（帧率 / 长任务 / LCP / CLS / 资源字节 / 路由）：默认**关闭**，诊断时才开 */
+  perfOverlay: false,
+  /** 详情浮层改双栏/抽屉布局（阶段 2）；false 时移动端不提供抽屉入口，信息栏常驻可滚 */
   detailDrawer: true
 } as const satisfies Record<string, boolean>
 

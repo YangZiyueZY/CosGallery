@@ -19,18 +19,26 @@
     <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
     <meta name="theme-color" content="#F5F1EA" media="(prefers-color-scheme: light)" />
 
-    <!-- 社交分享元信息：og:image / twitter:image 一律用站内同源路径（禁止外链绝对 URL，ui_check 有外链断言）；og:url 待部署域名确定后再补 -->
+    <!-- 社交分享元信息
+         · og:image / twitter:image 必须是**站内相对路径**（ui_check 的品牌资产断言会逐条校验）
+         · og:url 是本页唯一允许的绝对地址，取生产域名（唯一真源：worker/wrangler.toml 的 routes + README「在线体验」）；
+           它只是 <head> 里的元信息、不发任何网络请求，因此不触发 ui_check 的「外链资源」断言（那条只看真实请求的主机白名单）。
+           换域名时两处一起改（wrangler.toml 的 pattern 与本行）。 -->
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="COS 档案" />
+    <meta property="og:url" content="https://cos.ailian.kdns.fr/" />
+    <meta property="og:locale" content="zh_CN" />
     <meta property="og:title" content="COS 档案 · Cos 写真展廊" />
     <meta property="og:description" content="COS 档案 · 多源 Cos 写真画廊，聚合米游社 / 森空岛 / 库街区 / QQ 频道 / 微博 / Bilibili / HoYoLAB，支持浏览、收藏、原图下载与视频播放" />
     <meta property="og:image" content="/og-cover-1200x630.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="COS 档案 · Cos 写真展廊" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="COS 档案 · Cos 写真展廊" />
     <meta name="twitter:description" content="COS 档案 · 多源 Cos 写真画廊，聚合米游社 / 森空岛 / 库街区 / QQ 频道 / 微博 / Bilibili / HoYoLAB，支持浏览、收藏、原图下载与视频播放" />
     <meta name="twitter:image" content="/og-cover-1200x630.png" />
+    <meta name="twitter:image:alt" content="COS 档案 · Cos 写真展廊" />
 
     <script>
       // 防闪烁首帧主题脚本：无本地设置时默认暗色（方案 B 暗色为默认视觉）

@@ -126,17 +126,22 @@ export function thumbUrlFor(
 }
 
 /**
- * provider-aware 的「舞台预览地址」：详情/灯箱主图用，不是原图。
+ * provider-aware 的「舞台主图地址」：详情/灯箱主图用。
  *
  * 背景：微博原图 /large/ 实测 136 KB ~ 7.17 MB（2048×2731 那张 7.17 MB），森空岛原图
  * 4333×6500 / 1.8 MB —— 灯箱舞台每帧直接上原图，连播时每张都要等大图才能显示。
- *   - weibo / skland：先给预览档（微博 /orj1080/ 实测 141–509 KB；森空岛
- *     ?x-oss-process=style/thumbnail 实测 30–52 KB），仍然走 /api/image?stream=1
- *     （微博图床要 Referer 且无 ACAO；hycdn 无 Cache-Control，都必须服务端透传）；
+ *   - weibo：换成 /orj1080/（36 张实测 23–419 KB、p50 219 KB、宽 1080；原图 136 KB ~ 7.17 MB）；
+ *   - skland：换成 ?x-oss-process=style/item_style（18 张实测 86–1397 KB、p50 690 KB，与原图
+ *     同尺寸再编码，比裸原图稳定小 13–22%；hycdn 只认 thumbnail / item_style / small 三个样式，
+ *     style/thumbnail 的短边只有 492，在 682×640 的桌面舞台框上要放大 1.0–1.39× → 偏软，故舞台
+ *     不用它；网格仍用 style/thumbnail，下载 / 「原图」入口仍拿裸原图）；
+ *   - 两者都仍然走 /api/image?stream=1（微博图床要 Referer 且无 ACAO；hycdn 无 Cache-Control，
+ *     都必须服务端透传）；
  *   - 其余 provider（miyoushe / kuro / qq / hoyolab / bilibili / x）：**保持原图**，
  *     与 imageUrlFor 完全一致（bilibili 的 hdslb 直链不带 @ 缩放后缀，ui_check 有断言）。
  *
- * 原图仍走 imageUrlFor：下载（lib/download.ts）、#lbOpen 新窗口、ZoomLayer 看原图都用它。
+ * 微博 / 森空岛的**裸原图**仍走 imageUrlFor：下载（lib/download.ts）、#lbOpen 新窗口、
+ * ZoomLayer 看原图都用它；档位常量与实测数字见 lib/thumb.ts。
  */
 export function stageUrlFor(
   url: string,

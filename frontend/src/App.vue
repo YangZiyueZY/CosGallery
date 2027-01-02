@@ -9,7 +9,10 @@ import DrawerNav from '@/components/DrawerNav.vue'
 const LightboxPane = defineAsyncComponent(() => import('@/components/LightboxPane.vue'))
 import ToastHost from '@/components/ToastHost.vue'
 import MorphLayer from '@/components/MorphLayer.vue'
+// 本地性能浮层同样按需：默认关闭时连 chunk 都不下（见下面 perfOverlayOn）
+const PerfOverlay = defineAsyncComponent(() => import('@/components/PerfOverlay.vue'))
 import { fetchHealth } from '@/api'
+import { perfOverlayEnabled } from '@/lib/perfOverlay'
 import { useCleanup } from '@/composables/useCleanup'
 import { useFavoritesStore } from '@/stores/favorites'
 import { useGalleryStore } from '@/stores/gallery'
@@ -27,6 +30,12 @@ import { useSettingsStore } from '@/stores/settings'
  * 页头实测高度由 ResizeObserver 写进 --masthead-live-h（没量到之前用令牌 --masthead-h 兜底）。
  */
 const route = useRoute()
+
+/* ---------------- 本地性能浮层（默认关） ---------------- */
+// flag 表 perfOverlay = true（?flags=perfOverlay / ?flags=all / localStorage）或 ?perf=1 才挂；
+// 都没有时 PerfOverlay 组件不创建 → 没有 observer、没有定时器、没有 rAF。
+const perfOverlayOn = perfOverlayEnabled()
+
 const viewer = useViewerStore()
 const gallery = useGalleryStore()
 const favorites = useFavoritesStore()
@@ -354,6 +363,8 @@ onMounted(() => {
   <LightboxPane v-if="lightboxReady" />
   <!-- 一镜到底飞行层（z130）：全站只挂一次，ghost 由 lib/morph.ts 建好后 append 进来 -->
   <MorphLayer />
+  <!-- 本地性能浮层（z140）：默认不挂，诊断时用 ?perf=1 或 ?flags=perfOverlay 打开 -->
+  <PerfOverlay v-if="perfOverlayOn" :route="String(route.fullPath)" />
 </template>
 
 <style scoped>

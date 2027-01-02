@@ -42,6 +42,7 @@
 - [快速开始](#-快速开始)
 - [API](#-api)
 - [测试](#-测试)
+- [已知限制](#-已知限制)
 - [常见问题](#-常见问题)
 - [文档](#-文档)
 
@@ -58,7 +59,7 @@
 - **Bilibili 生产中转**：Cloudflare Worker 出口直连 B 站易被 412 风控；生产 Worker 配置 `BILI_RELAY_URL=https://bilibili-proxy.sumuxi.cfd` + `BILI_RELAY_SECRET`（Cloudflare secret，值为 EdgeOne relay 的 `BILI_RELAY_SECRET`），由 EdgeOne 中转签名转发 B 站 API/页面（HMAC-SHA256，仅 `api.bilibili.com`/`www.bilibili.com`）。未配置或 relay 不可用时自动回退直连。
 - **二步筛选（服务端）**：先按「数据源 + 游戏 + 来源」选分类，再添加自定义关键词（全部需出现，AND；可多个、可点标签）。关键词随 `GET /api/feed?keywords=` 传给后端，被拼进上游搜索关键词（如 `cosplay` + `kigurumi` → `cosplay kigurumi`），返回前再校验标题/正文/标签/作者；不预取全部分区，每页仍按原有分页拉取。
 - **米游社视频与标签**：米游社视频帖（`view_type=5`）用 `vod_list` 1080P mp4 播放；帖子标签（`topics`）随 feed/detail 返回。
-- **窗口化瀑布流**：`lib/masonry.ts` 贪心最短列把帖子分列（高度估算 + `ResizeObserver` 实测回填），按组挂载（IntersectionObserver，root = `.scroll-area`，上下各 1000px）；**总组数 > 24 或 挂载带内组数 > 24** 才启用窗口化（原「单屏估算 PostCard > 24」在 1440×900 / 3 列下一屏只有约 12 张、数学上永远达不到，已弃用），未挂载组用估算高度占位；切换来源 / 排序 / 筛选 / 分页前后用 `lib/scrollAnchor.ts` 以 instant 方式复位滚动锚点；列分片恒开。关掉特性开关 `windowedMasonry` 可回退旧的行优先网格。
+- **窗口化瀑布流**：`lib/masonry.ts` 贪心最短列把帖子分列（高度估算：多图模型 **4 列 1:1 + 奇数张尾图单独一行**，估算常量按实测为帖头 64 / 标签 32 / 描边 2px；`ResizeObserver` 实测回填 + **卡片高度记忆**：实测高度按「列宽桶 1px + 宽高比桶 0.001 + 图片数 + 有无标签」缓存、LRU 500 条，同特征卡片估高直接复用、≤1px 抖动不回写、列宽变化自动换桶；被 `content-visibility` 跳过的样本不参与回填，容器宽度观察绑在真实网格容器上），按组挂载（IntersectionObserver，root = `.scroll-area`，上下各 1000px）；**总组数 > 24 或 挂载带内组数 > 24** 才启用窗口化（原「单屏估算 PostCard > 24」在 1440×900 / 3 列下一屏只有约 12 张、数学上永远达不到，已弃用），未挂载组用估算高度占位；切换来源 / 排序 / 筛选 / 分页前后用 `lib/scrollAnchor.ts` 以 instant 方式复位滚动锚点；列分片恒开。关掉特性开关 `windowedMasonry` 可回退旧的行优先网格。
 - **一镜到底 morph**：卡片 → 详情（320ms）/ 详情 → 卡片（210ms）的共享元素飞行，WAAPI 两层 transform、连点复用飞行中的 ghost、`prefers-reduced-motion` 整段短路。
 - **双栏详情**：`components/detail/` 拆出 `PhotoStage` / `VideoStage` / `ThumbStrip` / `MediaToolbar` / `InfoPanel` / `ZoomLayer`，桌面双栏（左舞台 + 右信息栏），≤960px 右栏变底部抽屉；键盘 ←/→、Esc、缩略图条、缩放层、下载 / 原帖 / 保存门禁。
 - **排序与内容筛选**：`SortSegmented`（热门 / 最新，取值来自 `/api/meta`，记忆在 `settings.sortSourceId`）+ `MediaSegmented`（全部 / 图文 / 视频，`settings.mediaFilter`，只影响展示不重新请求）；来源行仍保留日榜 / 周榜 / 月榜 / 搜索。
@@ -66,13 +67,14 @@
 - **等级 XP**：看帖 / 收藏攒 XP，顶栏 `LV` 徽章 + 称号 + 进度条（**独立键 `cosgallery:xp:v1`**，1–60 级、每日上限 120）。
 - **自动连播**：灯箱内图片 2000ms 自动推进、视频播完自动下一帧 / 下一帖，顶栏可开关；视频 HUD 无操作 3s 自动隐藏，进度用 `transform: scaleX()`。
 - **PWA 与图标**：新品牌图标（`icon-64.svg` 母版 + 16/32/48/192/512 PNG、maskable 与 apple-touch-icon）+ 同源 `manifest.webmanifest`，可「添加到主屏幕」。
-- **灯箱**：原图查看、方向键切换、Esc 关闭、原帖入口。
+- **灯箱**：方向键切换、Esc 关闭、原帖入口、缩放层看原图（右上「原图」新窗口也走原图）。舞台主图按 provider 走**预览档**：微博 `/orj1080/`、森空岛 `?x-oss-process=style/item_style`，其余 6 源即原图；**自动连播要等主图 `load` / `error` 落定后才开始计 2000ms**（避免 2s 抢跑把大图切走）。
+- **移动端适配**：≤960px 详情右栏变底部抽屉（`.lb__drawer` 压过舞台、`.lb__info-scrim` 遮罩，点遮罩或下滑 220px 收起）；工具栏按钮统一 44×44 且同一行；移动舞台高 674px；≤720px 页头精简（行高 48 / 品牌 26）、筛选区折叠成「摘要条 + 44px 筛选按钮」（**390 首屏首卡 y 515 → 262**）、频道 / tab 行单行横滚并只在溢出时挂 mask、卡片间距 16 → 10；设置 / 收藏页同样重排；`App` / `DrawerNav` / `Toast` / `FAB` 补 `env(safe-area-inset-*)`，**360 / 390 全页无横向滚动**。
 
 ### 性能
 
 - **窗口化渲染**：按组挂载 + 估算高度占位（见上「窗口化瀑布流」）；卡片角标与详情舞台改用不透明实底，**滚动区内不再有 `backdrop-filter` 模糊层**（仅桌面页头、灯箱、模态三处固定浮层保留毛玻璃）；`content-visibility: auto` 只作辅助（Safari 不支持，窗口化不依赖它）。
-- **CDN 缩略图**：网格按 640px 取 webp 缩略图（原图 1.0~1.6 MB → 30~38 KB），**一页下载量从约 50 MB 降到约 1.3 MB**；OSS 主机（米游社 / 库街区 / HoYoLAB）再叠高度上限 `h_1.5w`（`w_640,h_960`）与 `quality,q_60`，压住超长竖图（实测移动端单图最大 135,648 → 74,091 B、桌面单图 58,983 → 30,696 B、移动首屏 12 张合计 731,778 → 417,662 B）；森空岛使用官方 OSS 样式 `?x-oss-process=style/thumbnail`（4590×4590 / 511 KB → 492×492 / 29 KB）；Bilibili 使用 `@640w.webp`（1080×1920 / 348 KB → 640×1138 / 45 KB）；灯箱与下载仍取原图。
-- **图片三档**：网格走缩略图、详情 / 灯箱走原图、morph 用已解码的缩略图；卡片以 `aspectRatio` 内联占位 + `is-loaded` 淡入，避免布局抖动（CLS）。
+- **CDN 缩略图**：网格按 640px 取 webp 缩略图（原图 1.0~1.6 MB → 30~38 KB），**一页下载量从约 50 MB 降到约 1.3 MB**；OSS 主机（米游社 / 库街区 / HoYoLAB）再叠高度上限 `h_1.5w`（`w_640,h_960`）与 `quality,q_60`，压住超长竖图（实测移动端单图最大 135,648 → 74,091 B、桌面单图 58,983 → 30,696 B、移动首屏 12 张合计 731,778 → 417,662 B）；森空岛使用官方 OSS 样式 `?x-oss-process=style/thumbnail`（4590×4590 / 511 KB → 492×492 / 29 KB）；Bilibili 使用 `@640w.webp`（1080×1920 / 348 KB → 640×1138 / 45 KB）；微博网格用 `/mw720/`（`/mw2000/` p50 555 KB / max 1467 KB → `/mw720/` p50 110 KB / max 223 KB，36 张实测），≤320 宽的用途（灯箱氛围底 / 胶片条）落 `/small/`（200×133 / 14.5 KB）。
+- **图片三档**：**网格**走 `lib/thumb.ts` 缩略图；**灯箱舞台**走预览档（`stageUrlFor()`：微博 `/orj1080/`、森空岛 `style/item_style`，其余 6 源即原图）；**原图**只用于下载、`#lbOpen` 新窗口与 ZoomLayer「原图」（`imageUrlFor()`）——实测微博点开详情主图 **11.96 s → 0.84 s**、同窗口图片字节 **9.74 MB → 0.55 MB**；morph 用已解码的缩略图；卡片以 `aspectRatio` 内联占位 + `is-loaded` 淡入，避免布局抖动（CLS）。
 - **API 响应缓存**：`api/client.ts` 内存缓存 TTL 90s、LRU 120 条、同键 in-flight 去重、12s 超时；只缓存成功响应，`refresh=1` 跳过读缓存。
 - **服务端只搬 JSON**：图片字节不经过后端、不落盘、不缓存，全部由浏览器直连 CDN。
 - **浏览器图片缓存**：`index.html` 头部尽早注册 Service Worker（`frontend/public/sw.js`，缓存名 `cosgallery-images-v2`，`activate` 阶段清旧版本），对 `/api/image` 与图片 CDN 的 GET 请求做 Cache Storage cache-first（最多 600 条），滚动回看/刷新直接命中本地缓存；森空岛图床（`bbs.hycdn.cn`）缺少 `Cache-Control`，其图片与微博一样统一走 `/api/image?stream=1`（响应带 `Cache-Control: public, max-age=86400`），因此 Service Worker 不可用的环境（局域网 HTTP）也能命中浏览器 HTTP 缓存。
@@ -90,11 +92,16 @@
 | 窗口化 / DOM 节点 | 无窗口化，18 帖全量 2,204 节点 | 34 帖 fixture：`data-windowed=1`、total 28 / mounted 9 / placeholder 19、**640** 节点 |
 | 首屏 CLS | 0.0001 | **0.0458**（< 0.1 达标；主因骨架 → 真卡替换 0.0375） |
 | 加载更多 CLS | 0.211 | **0.2498**（其中 0.2109 是页脚被顶下去的固有位移，与 before 同源；新增部分 0.206 → 0.0388；列归属搬移 8/12 → 0/12） |
+| 滚动期 CLS（R5 高度记忆前后，1440×900 本地图 mock、先加载 2 页到 43 组再滚） | 0.1383（7 条位移） | **0**（0 条位移；未挂载占位 vs 真高 avg **0.2px** / p95 **0.4px**，43 张）；加载更多 0.4564 → **0.4451**（余下 0.445 全是 `feed-more` / 页脚位移，`mas-cell` 占位位移 0.095 → 0） |
 | 缩略图字节 | 移动单图最大 135,648 B / 桌面单图 58,983 B / 移动首屏 12 张 731,778 B | **74,091 B / 30,696 B / 417,662 B** |
+| 微博网格缩略（36 张实测） | `/mw2000/` p50 555 KB / max 1467 KB | **`/mw720/` p50 110 KB / max 223 KB**（B7 微博单独一档 ≤ 256 KB） |
+| 灯箱舞台主图（微博 / 森空岛） | 原图：微博 136 KB–7.17 MB、森空岛 99–1774 KB（p50 853 KB） | 微博 `/orj1080/` **23–419 KB**（p50 219 KB）、森空岛 `style/item_style` **86–1397 KB**（p50 690 KB）；`#lbImg` 可见 **11.96 s → 0.84 s**、同窗口图片字节 **9.74 MB → 0.55 MB** |
 | 无限动画残留（B12） | 连开连关 20 次后 36 个（扫光无限循环） | **1** 个（扫光 0，剩下为灯箱关闭过渡，1.2–2.0 s 自动归零）；reduced-motion 下 0 |
 | 首开详情（B8） | 1,912 ms | **615 ms**（热 498 ms）；morph 320 / 210 ms、ghost 残留 0 |
 | 滚动帧率（B1）/ 长任务（B2）/ LCP（B5） | 8.6 fps / 33 条 >50ms / 8.5 s | **待空载复测**：采集时 loadavg 7–20，before 与 after 同负载交替测得基本持平，均未达预算 |
 
+> 「窗口化 / DOM 节点」行的「34 帖 fixture」是当时的分页前夹具口径；R5 之后 mock 默认就有 5 页 / 45 个 `post_id`（首屏 13 组 → 第 3 页后 35 组 > 阈值 24），`data-windowed` 默认会从 0 变 1，该行数字仅作历史对照。
+>
 > B1 / B2 / B5 受机器负载主导（`fps ∝ 1/loadavg`），本轮**不下结论**，需在 loadavg < 2 的空载机器上重跑 `perf_check.mjs`。其余指标不受负载影响。B12 的 `getAnimations()` 残留按「轮询等待归零、最多 2000 ms，超时才算残留」判定（`--anim-settle` 可调），B13 仍要求 0。完整对照表与采集方法见 [CHANGELOG.md](CHANGELOG.md) 的「性能（before / after）」。
 
 ### 隐私
@@ -175,7 +182,9 @@ cosgallery/
 >
 > **界面主题**：方案 B「黄黑工业风」——暗色为默认视觉（`#000` + 酸黄 `#d8fa00`），亮色（白日写真）保留为 `[data-theme="light"]` 分支，顶栏可一键切换；令牌统一定义在 `frontend/src/styles/tokens.css`。
 >
-> **特性开关**：`localStorage['cosgallery:flags']` 与 URL `?flags=`（如 `?flags=-windowedMasonry`、`?flags=none`）可覆盖开关表，见 `frontend/src/lib/flags.ts`；当前已接入的是 `windowedMasonry=false`（回退旧行优先 Grid），其余 `morph` / `perfOverlay` / `detailDrawer` 为预留开关。
+> **特性开关**：`localStorage['cosgallery:flags']` 与 URL `?flags=`（`?flags=-windowedMasonry`、`?flags=none`、`?flags=all` …）可覆盖开关表，启动时读一次、改完刷新生效，见 `frontend/src/lib/flags.ts`；**四个开关都已接线**：`windowedMasonry`（关 → 回退旧行优先 Grid）、`morph`（关 → 160ms 纯淡入、不回飞、不建 ghost）、`detailDrawer`（关 → 移动端不提供信息抽屉，信息栏常驻）、`perfOverlay`（**默认关**）。
+>
+> **性能浮层**：`?perf=1`（快捷参数）或 `?flags=perfOverlay` 打开右下角浮层 —— FPS / 长任务 / LCP / CLS / 资源字节 / 当前路由；`position: fixed` 不参与布局（不制造 CLS），默认连组件 chunk 都不下载。
 >
 > **持续集成**：仓库已配置 GitHub Actions（`.github/workflows/ci.yml`）：后端 ruff + pytest、Worker 文档同步校验 + typecheck + vitest、前端 typecheck + build。
 
@@ -285,13 +294,27 @@ curl -s "https://<你的域名>/api/feed?provider=skland&game=%E7%BB%88%E6%9C%AB
 |---|---|
 | `cd backend && python3 -m pytest -q` | pytest 全量：契约、五源解析/搜索/服务端关键词、缓存 SWR、限流、SSRF 白名单与安全边界 |
 | `cd frontend && pnpm typecheck && pnpm build` | 类型检查 + 构建 |
-| `cd frontend && pnpm test:unit` | vitest 单测（235 项）：治理过滤、设置 v2、API 缓存、瀑布流 / 滚动锚点、morph、XP、收藏元信息、缩略策略等 |
+| `cd frontend && pnpm test:unit` | vitest 单测（**308 项**）：治理过滤、设置 v2、API 缓存、瀑布流 / 滚动锚点 / 卡片高度记忆、morph、XP、收藏元信息、缩略策略 / 舞台预览档、flags 分支、性能浮层等 |
 | `cd frontend && node tests/ui_check.mjs --base http://127.0.0.1:4173` | CDP 基础断言组 **56 条**（51 + ΔN_base 5）：导航定身、无横向溢出、相邻帖子并排、灯箱、收藏 IndexedDB、设置持久化、数据源出图、下载、品牌资产同源、治理过滤、瀑布流结构；加 `--perf` 追加性能门禁 P1–P8（总 64 条） |
 | `cd frontend && node tests/perf_check.mjs --base http://127.0.0.1:4173` | 性能验收（CDP）：滚动帧率、长任务、CLS、LCP、DOM 节点、图片字节、ghost / 动画残留、reduced-motion；`--budget strict\|loose`、`--report-only` |
 | `cd worker && pnpm typecheck && pnpm test` | vitest 全量：路由、缓存、限流、图片校验、签名向量、五源搜索/标签/视频/服务端关键词 |
 | `cd worker && LIVE=1 pnpm exec vitest run tests/live.manual.test.ts` | 4 项真实上游联调（默认跳过） |
 
 > 性能验收走 `--perf`（默认关）：`node tests/ui_check.mjs --base … --perf` 会以子进程调用 `tests/perf_check.mjs`，把 B1/B2/B4/B5/B6/B7/B12/B13 按 P1–P8 归组计入 `total`（56 + 8 = 64）；未带 `--perf` 时性能组记 `skipped`、不计入 `total`。单独跑 `perf_check.mjs` 也行（它的 `--perf` 只是兼容开关，默认即按预算判定）。`mock-api.mjs` 默认返回带新字段的数据（含 `is_ai` 样本，默认「隐藏 AI」开启时会少 4 张图），加 `--legacy` 可回到契约 v1 旧形状。
+
+---
+
+## 🧱 已知限制
+
+- **灯箱舞台是预览档，不是原图**：微博舞台 `/orj1080/`（1080 宽、23–419 KB）；森空岛 `style/item_style`（全分辨率再编码、86–1397 KB，比裸原图小 13–22%，hycdn 只有 `thumbnail` / `item_style` / `small` 三个样式，`thumbnail` 短边只有 492 会在 682px 舞台框上被放大 1.0–1.39×、偏软）。要抠细节请用缩放层或右上「原图」新窗口——**下载 / 新窗口 / 缩放层永远拿原图**。其余 6 源舞台就是原图。
+- **滚动帧率（B1）/ 长任务（B2）/ LCP（B5）仍未下定论**：采集时机器 loadavg 7–20，before 与 after 同负载交替测得基本持平，均未达预算（`fps ∝ 1/loadavg`）；需在 loadavg < 2 的空载机器上重跑 `perf_check.mjs` 才能判定。其余指标（构建体积、blur 计数、DOM / 窗口化、CLS 结构、图片字节、动画残留）不受负载影响。
+- **窗口化现在默认就能验到**：mock 分页改成按整帖切页、页数不够时克隆新帖（默认 5 页 / 45 个 `post_id` / 120 张图，相邻页 `post_id` 不相交），首屏 13 组、加载到第 3 页后 35 组 > 阈值 24，所以 `data-windowed` 会从 0 变 1；此前「默认 mock 最多 18 组、永远到不了阈值」的限制随本次 mock 分页修正解除。34 帖 fixture 的窗口化自洽断言（total 28 / mounted 9 / placeholder 19）保留。
+- **`content-visibility` 在 Safari 不支持**：窗口化（`lib/masonry.ts` + `lib/reveal.ts`）必须独立成立，不依赖它；`morph` 在 Safari / iOS 的合成层行为需真机手测。
+- **毛玻璃只剩三处**：桌面页头 `.masthead`（blur 14px）、未打开的 `.lightbox`（blur 10px）与模态遮罩；滚动区内已归零。
+- **没有账号也没有云同步**：收藏在 IndexedDB、设置 / XP / 开关在 localStorage，换设备或清缓存就没了。
+- **不做**：多图打包下载 / 下载队列 / 归档、服务端收藏与设置、关注与三连门控、按作者分页的 Coser 主页（需新 path）。
+- **灰度期字段缺失**：`author_info` 等 v1.7 / v1.8 可选字段在旧缓存（feed 600s / post 1800s / SWR 3600s）里可能整体缺失，前端按「未知」降级；要立刻生效只能带 `refresh=1`。
+- **逆向接口与风控**：上游签名 / 字段随时可能变，平台风控可能限制服务器 IP；Bilibili 在 Worker 侧需 EdgeOne relay（`BILI_RELAY_URL`），未配或 relay 不可用时自动回退直连。
 
 ---
 
@@ -317,6 +340,12 @@ curl -s "https://<你的域名>/api/feed?provider=skland&game=%E7%BB%88%E6%9C%AB
 
 **详情里的「仅浏览」是什么意思？**
 作者在上游标记了禁止转载（`republish_authorization = 1`），此时保存原图按钮禁用；字段缺失时按「授权未知」处理，仍允许保存。
+
+**灯箱里的图为什么不如原图清晰？**
+舞台走的是**预览档**（微博 `/orj1080/`，1080 宽；森空岛 `style/item_style`，全分辨率再编码），为的是弱网 / 低配设备上秒开（微博实测点开主图 11.96 s → 0.84 s、同窗口字节 9.74 MB → 0.55 MB）。点缩放层或右上「原图」新窗口永远是原图，下载也是原图；其余 6 源的舞台就是原图。
+
+**卡片上的头像为什么有时是首字圆牌？**
+两种情况：一是该源上游不给头像（`author_info.avatar` 缺失，响应里就没有这个键，比如上游只返回昵称）；二是头像图片加载失败（`@error`）。兜底统一是「首字圆牌」（`role="img"` + `aria-label="<作者> 头像"`），不会只剩文字。
 
 **等级 / XP 存在哪？**
 独立 localStorage 键 `cosgallery:xp:v1`，不写进 `cosgallery:settings`；收藏的导出状态在 `cosgallery:favorites-meta:v1`。

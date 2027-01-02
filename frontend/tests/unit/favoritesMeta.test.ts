@@ -220,3 +220,101 @@ describe('favorites 版本化与 dirty 标记', () => {
     expect(store.items[0].width).toBe(1200)
   })
 })
+
+const AVATAR = 'https://bbs-static.miyoushe.com/communityweb/avatar/avatar40002.png'
+
+describe('收藏记录 author_avatar（R3：旧记录兼容 / 新字段写入 / 不放松安全边界）', () => {
+  beforeEach(async () => {
+    setActivePinia(createPinia())
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, blob: async () => new Blob() })))
+    window.localStorage.clear()
+    const idb = await import('../../src/lib/idb')
+    await idb.clearFavorites()
+    await idb.clearImages()
+  })
+
+  it('旧记录缺 author_avatar 仍合法，IDB 库名 / 版本不动，读出来也不凭空多出这个键', async () => {
+    const idb = await import('../../src/lib/idb')
+    // 只加可选字段 → 不能升 IDB 版本（老浏览器里的库结构原样保留）
+    expect(idb.IDB_NAME).toBe('cosgallery')
+    expect(idb.IDB_VERSION).toBe(1)
+    expect(isFavoriteRecord(validRaw)).toBe(true)
+    expect(isFavoriteRecord({ ...validRaw, author_avatar: undefined })).toBe(true)
+    expect(isFavoriteRecord({ ...validRaw, author_avatar: null })).toBe(true)
+    await idb.putFavorite(validRaw as never)
+    const store = useFavoritesStore()
+    await store.load()
+    expect(store.items.length).toBe(1)
+    expect('author_avatar' in store.items[0]).toBe(false)
+  })
+
+  it('新字段写入：add / 导出 / 落盘重读 / 导入往返都保留合法头像；空串不写键', async () => {
+    const store = useFavoritesStore()
+    await store.add({ ...inputOf('https://img.example.com/av.jpg'), author_avatar: AVATAR })
+    expect(store.items[0].author_avatar).toBe(AVATAR)
+
+    const payload = JSON.parse(store.exportJson())
+    expect(payload.items[0].author_avatar).toBe(AVATAR)
+
+    await store.load()
+    expect(store.items[0].author_avatar).toBe(AVATAR)
+
+    const imported = await store.importJson(
+      JSON.stringify([
+        {
+          ...validRaw,
+          key: 'https://img.example.com/2.jpg',
+          url: 'https://img.example.com/2.jpg',
+          author_avatar: AVATAR
+        }
+      ])
+    )
+    expect(imported).toEqual({ added: 1, skipped: 0, invalid: 0 })
+    expect(store.items.find((item) => item.key === 'https://img.example.com/2.jpg')?.author_avatar).toBe(AVATAR)
+
+    await store.add({ ...inputOf('https://img.example.com/no.jpg'), author_avatar: '' })
+    const noAvatar = store.items.find((item) => item.key === 'https://img.example.com/no.jpg')!
+    expect('author_avatar' in noAvatar).toBe(false)
+  })
+
+  it('不放松安全边界：非法头像不进库，类型不对的导入整条判无效', async () => {
+    const store = useFavoritesStore()
+    await store.add({ ...inputOf('https://img.example.com/j.jpg'), author_avatar: 'javascript:alert(1)' })
+    const record = store.items.find((item) => item.key === 'https://img.example.com/j.jpg')!
+    expect('author_avatar' in record).toBe(false)
+
+    expect(isFavoriteRecord({ ...validRaw, author_avatar: 'javascript:alert(1)' })).toBe(false)
+    expect(isFavoriteRecord({ ...validRaw, author_avatar: 'data:image/png;base64,AAAA' })).toBe(false)
+    expect(isFavoriteRecord({ ...validRaw, author_avatar: 123 })).toBe(false)
+    expect(isFavoriteRecord({ ...validRaw, author_avatar: { url: AVATAR } })).toBe(false)
+    expect(isFavoriteRecord({ ...validRaw, author_avatar: AVATAR })).toBe(true)
+
+    const result = await store.importJson(
+      JSON.stringify({
+        items: [
+          {
+            ...validRaw,
+            key: 'https://img.example.com/bad1.jpg',
+            url: 'https://img.example.com/bad1.jpg',
+            author_avatar: 'javascript:alert(1)'
+          },
+          {
+            ...validRaw,
+            key: 'https://img.example.com/bad2.jpg',
+            url: 'https://img.example.com/bad2.jpg',
+            author_avatar: { url: AVATAR }
+          },
+          {
+            ...validRaw,
+            key: 'https://img.example.com/ok.jpg',
+            url: 'https://img.example.com/ok.jpg',
+            author_avatar: AVATAR
+          }
+        ]
+      })
+    )
+    expect(result).toEqual({ added: 1, skipped: 0, invalid: 2 })
+    expect(store.items.some((item) => item.key === 'https://img.example.com/ok.jpg' && item.author_avatar === AVATAR)).toBe(true)
+    expect(store.items.some((item) => item.key === 'https://img.example.com/bad1.jpg')).toBe(false)
+  })
+})

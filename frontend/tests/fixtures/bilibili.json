@@ -64,8 +64,8 @@
         },
         {
           "url": "https://i0.hdslb.com/bfs/face/member/noface.jpg",
-          "width": null,
-          "height": null
+          "width": 180,
+          "height": 180
         },
         {
           "url": "https://i0.hdslb.com/bfs/static/jinkela/long/images/512.png@100w.webp",
@@ -93,13 +93,13 @@
       "images": [
         {
           "url": "https://i0.hdslb.com/bfs/static/jinkela/long/images/512.png@640w_1e_1c.webp",
-          "width": 640,
-          "height": 640
+          "width": 512,
+          "height": 512
         },
         {
           "url": "https://i0.hdslb.com/bfs/static/jinkela/long/images/512.png@640w.webp",
-          "width": 640,
-          "height": 640
+          "width": 512,
+          "height": 512
         }
       ]
     }
@@ -150,8 +150,8 @@
       "provider": "bilibili",
       "index": 2,
       "total": 3,
-      "width": null,
-      "height": null
+      "width": 180,
+      "height": 180
     },
     {
       "url": "https://i0.hdslb.com/bfs/static/jinkela/long/images/512.png@100w.webp",
@@ -174,8 +174,8 @@
       "provider": "bilibili",
       "index": 1,
       "total": 2,
-      "width": 640,
-      "height": 640
+      "width": 512,
+      "height": 512
     },
     {
       "url": "https://i0.hdslb.com/bfs/static/jinkela/long/images/512.png@640w.webp",
@@ -186,8 +186,8 @@
       "provider": "bilibili",
       "index": 2,
       "total": 2,
-      "width": 640,
-      "height": 640
+      "width": 512,
+      "height": 512
     }
   ]
 }

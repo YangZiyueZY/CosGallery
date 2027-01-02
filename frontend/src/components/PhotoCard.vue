@@ -23,7 +23,7 @@ const props = withDefaults(
     /**
      * 作者头像原址（author_info.avatar）；没传 / 图片加载失败时回退首字圆牌。
      * 画廊卡片由 PostCard 自己渲染头像；这里是给「图下 info 栏」用的
-     * （收藏页 FavoritesView 目前还没把 avatar 存进 IndexedDB，传了就出图）。
+     * （收藏页 FavoritesView 从 FavoriteRecord.author_avatar 传入；缺失时回退首字圆牌）。
      */
     authorAvatar?: string
     provider?: string
@@ -35,6 +35,11 @@ const props = withDefaults(
     seq?: string
     /** 帖内图片（不重复显示标题） */
     inPost?: boolean
+    /**
+     * 帖内首图（= 帖子媒体区的第一张，整行铺满）。只有首图吃真实宽高比；
+     * 其余宫格固定 1:1（与 gallery-theme.css 的 `nth-child(n+2)` 规则、瀑布流估算同源）。
+     */
+    lead?: boolean
     /** 显示信息栏（画廊单图 / 收藏页） */
     info?: boolean
     mode?: 'post' | 'single' | 'fav'
@@ -60,6 +65,7 @@ const props = withDefaults(
     no: '',
     seq: '',
     inPost: false,
+    lead: false,
     info: false,
     mode: 'post',
     faved: false,
@@ -187,14 +193,34 @@ function onImgLoad(): void {
   void revealAfterDecode(props.src)
 }
 
-/** 挂载前就写死的媒体比例：宽高缺失时返回空对象，退回 CSS 里的固定比 */
+/**
+ * 挂载前就写死的媒体比例：宽高缺失时返回空对象，退回 CSS 里的固定比。
+ * 帖内非首图一律不吃真实宽高比 —— 宫格统一 1:1（否则瀑布流「其余图 1:1」的
+ * 占位模型 / 高度记忆会与真实高度对不上）。
+ */
 const aspectStyle = computed<{ aspectRatio?: string }>(() => {
+  if (props.inPost && !props.lead) return {}
   const w = Number(props.width)
   const h = Number(props.height)
   if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return {}
   // 与瀑布流估算保持同一夹取区间，防止极端长图把卡片拉爆
   const ratio = Math.min(MAX_CARD_ASPECT, Math.max(MIN_CARD_ASPECT, w / h))
   return { aspectRatio: String(ratio) }
+})
+
+/**
+ * 卡片根节点内联样式。
+ * 帖内图卡额外写 aspect-ratio：`content-visibility: auto` 跳过渲染时浏览器按
+ * 「宽 / 该比例」占位（不再依赖 contain-intrinsic-size 的固定 px），首图 518px、
+ * 宫格 99px、奇数张尾图 203px 都能自动算对 —— 占位与真高一致，不再有 103px 级 CLS。
+ */
+const cardStyle = computed<Record<string, string> | undefined>(() => {
+  const style: Record<string, string> = {}
+  if (props.inPost && aspectStyle.value.aspectRatio) {
+    style.aspectRatio = aspectStyle.value.aspectRatio
+  }
+  if (playEnter.value) style['--enter-i'] = String(enterStep)
+  return Object.keys(style).length ? style : undefined
 })
 
 /* ---- 入场级联：只用 transform / opacity，同一 src 只播一次 ---- */
@@ -245,7 +271,7 @@ function onOpen(): void {
     ref="cardEl"
     :class="{ 'photo-card--in-post': inPost, 'is-entering': playEnter }"
     :data-url="originalUrl || src"
-    :style="playEnter ? { '--enter-i': enterStep } : undefined"
+    :style="cardStyle"
     @click="onOpen"
     @animationend="onEnterEnd"
   >
