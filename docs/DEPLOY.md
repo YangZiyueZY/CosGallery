@@ -434,6 +434,7 @@ pnpm exec wrangler rollback             # 回滚上一版本
 | 502 `upstream_error` | 上游失败/风控 | 看 `wrangler tail`；等缓存 SWR 恢复；确认签名/token |
 | 森空岛图片下载 403 | 走了前端直连 | 森空岛必须用 `/api/download`（无 CORS） |
 | D1 报 `no such table` | 未执行迁移 | `pnpm db:migrate:local` / `pnpm db:migrate:remote` |
+| `wrangler deploy` 报 `100117` `already has externally managed DNS records` | `wrangler.toml` 里写了 `custom_domain` 路由，但该主机名的 DNS 是外部托管的（本项目线上是 Pages/SaaS 反代链 `… → saas301.pages.dev`），Workers 无法接管 | 二者选一：① 删掉 `wrangler.toml` 里的 `custom_domain` 路由（本项目已删，走 `workers_dev` + 现有反代）；② 先删除该主机名的 CNAME 与 Pages/SaaS 侧绑定，再保留 `custom_domain = true`；③ 改用 zone route `{ pattern = "cos.ailian.kdns.fr/*", zone_name = "ailian.kdns.fr" }`（不改 DNS，要求记录是代理状态）。注意：报错时**脚本与静态资源其实已上传成功**，只是触发器（自定义域）没配上，属「部分更新、不回滚」 |
 
 ---
 

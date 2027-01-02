@@ -5,11 +5,17 @@ compatibility_date = "2024-11-01"
 account_id = "afd61aa71259baedbaa4a09b483494f6"
 workers_dev = true
 
-# 自定义域名（zone ailian.kdns.fr 已在本账号）
+# 自定义域名：**不要**在这里写 custom_domain 路由。
+#   线上 cos.ailian.kdns.fr 的 DNS 是外部托管的 CNAME 链（…alidns.io → … → saas301.pages.dev），
+#   Workers 的 custom_domain 无法接管它，deploy 会报
+#     100117: Hostname 'cos.ailian.kdns.fr' already has externally managed DNS records
+#   并且整条 wrangler deploy 以非零退出（脚本与静态资源其实已上传成功，见 DEPLOY.md §7）。
+#   现在由 workers_dev（cosgallery.<account>.workers.dev）+ 那条反代链承接前端与 /api。
+#   若以后想让 Worker 自己接管域名：先删掉该主机名的 CNAME 与 Pages/SaaS 侧的自定义域绑定，
+#   再改回 { pattern = "cos.ailian.kdns.fr", custom_domain = true }；
+#   或者改成 zone route（不改 DNS，要求该记录是代理状态）：
+#     routes = [{ pattern = "cos.ailian.kdns.fr/*", zone_name = "ailian.kdns.fr" }]
 # 注意：根级键必须写在所有 [table] 之前，否则会被并入上一张表
-routes = [
-  { pattern = "cos.ailian.kdns.fr", custom_domain = true }
-]
 
 # 前端静态资源与 API 同源托管：/api/* 交给 Worker，其余命中 dist 里的文件
 [assets]

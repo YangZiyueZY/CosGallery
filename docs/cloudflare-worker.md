@@ -385,6 +385,13 @@ routes = [
 ]
 ```
 
+> **Worker 自托管静态资源时（本项目形态）**：`wrangler.toml` 用 `[assets]` 指向 `../frontend/dist` 就能一个 Worker 同时出前端与 `/api`，不需要 Pages。
+> 自定义域名有两种接法，别混用：
+> - `{ pattern = "cos.example.com", custom_domain = true }` —— 由 Workers **托管 DNS**（会建/改记录）。要求该主机名在账号里**没有**其它 DNS 记录，否则 `wrangler deploy` 报 `100117 already has externally managed DNS records` 并以非零退出（脚本与资源其实已上传，属「部分更新、不回滚」）。
+> - `{ pattern = "cos.example.com/*", zone_name = "example.com" }` —— zone **route**，不改 DNS；只要该主机名的记录存在且是**代理（橙云）**即可，**且优先级高于 CNAME 目标**。
+>
+> 本项目线上的 `cos.ailian.kdns.fr` 走的是外部 CNAME 链（`…alidns.io → … → saas301.pages.dev`，由 Pages/SaaS 反代到 `cosgallery.<account>.workers.dev`），所以 `wrangler.toml` 里**不写** `custom_domain`，只开 `workers_dev = true`；要改成 Worker 自接管域名，先删 CNAME 再改配置。
+
 ### 6.8 Cron：只做缓存清理（不是业务定时任务）
 
 业务定时任务（旧 `/api/schedules`）已删除。现在唯一的 Cron 是**维护性清理**，已随仓库配好：

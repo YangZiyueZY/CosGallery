@@ -256,7 +256,7 @@ cd ../frontend && pnpm build
 cd ../worker && CLOUDFLARE_API_TOKEN=xxx pnpm deploy
 ```
 
-`wrangler.toml` 里用 `[assets]` 指向 `../frontend/dist`，用 `routes` 绑自定义域名（`custom_domain = true`）。
+`wrangler.toml` 里用 `[assets]` 指向 `../frontend/dist` 同源托管前端；`workers_dev = true` 直接给出 `cosgallery.<account>.workers.dev`。**不写 `custom_domain` 路由**——线上 `cos.ailian.kdns.fr` 是外部托管的 CNAME 链（Pages/SaaS 反代 → workers.dev），Workers 无法接管（deploy 会报 `100117`）；若要让 Worker 自己接管域名，先删该主机名的 CNAME 再改回 `custom_domain = true`，或改用 `zone_name` 的 zone route（见 `worker/wrangler.toml` 注释与 `docs/DEPLOY.md` §7）。
 
 > 也可以拆成 Pages（前端）+ Worker（API）两个项目，此时需要设 `VITE_API_BASE` 与 `CORS_ORIGINS`。
 
