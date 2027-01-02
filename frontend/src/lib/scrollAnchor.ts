@@ -108,7 +108,12 @@ export function restoreFromDom(scroller: HTMLElement | null | undefined, anchor:
   if (!el) return false
   const rootRect = scroller.getBoundingClientRect()
   const currentTopOffset = el.getBoundingClientRect().top - rootRect.top
-  const next = resolveRestoreTop(scroller.scrollTop, currentTopOffset, anchor.topOffset)
+  const current = scroller.scrollTop
+  const next = resolveRestoreTop(current, currentTopOffset, anchor.topOffset)
+  // 位置没变就不写 scrollTop：每次写入都会同步触发一次滚动层更新
+  // （实测 ScrollableArea::SetScrollOffset → ScrollLayer 单次 70–120ms 主线程阻塞），
+  // 而高度回填绝大多数时候并不改变锚点的位置。
+  if (Math.abs(next - current) < 0.5) return true
   scrollToInstant(scroller, next)
   return true
 }

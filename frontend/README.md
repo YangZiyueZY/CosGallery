@@ -95,6 +95,7 @@ pnpm build
 # 2) 起 mock API（无后端时；fixture 是真实米游社数据快照）
 node tests/mock-api.mjs --port 8974 &            # 默认：新字段形态（v2 fixture）
 # node tests/mock-api.mjs --port 8974 --legacy & # 旧形状：只返回契约 v1 旧字段
+# node tests/mock-api.mjs --port 8974 --image-mode local &  # 图片改由本机 /mock-images/ 托管（LCP 去网络化）
 
 # 3) 起预览站（代理 /api 到 mock 或真实后端）
 API_TARGET=http://127.0.0.1:8974 pnpm preview --host 127.0.0.1 --port 4173 &
@@ -120,6 +121,18 @@ node tests/ui_check.mjs --base http://127.0.0.1:4173 --perf
 单次请求还能用 `?legacy=1`（强制旧形状）/ `?legacy=0`（强制新字段）临时覆盖启动参数；`feed-v2.json` 至少各含 1 条 `is_ai = true` 的 AI 样本、`republish_authorization = 1` 的禁止转载样本，以及新字段整体缺失的缺字段样本。
 
 > 两态差异会体现在页面上：默认（v2）带 `is_ai` 样本，设置默认「隐藏 AI」开启时会隐藏 4 张 AI 图；`--legacy` 没有 `is_ai` 字段则一张都不隐藏。`ui_check` 的期望组数按 `/api/feed` 实际返回的字段自动分态。
+
+### mock-api 图片模式（与数据形状正交）
+
+| 启动方式 | 图片 URL | 用途 |
+|---|---|---|
+| `node tests/mock-api.mjs --port 8974`（默认 `cdn`） | 真实 CDN 直链（米游社 / 库街区 / B 站） | 浏览器真实解码；但首屏字节、LCP 会带上公网网络与代理抖动 |
+| `node tests/mock-api.mjs --port 8974 --image-mode local`（或 `--local-images` / `MOCK_IMAGE_MODE=local`） | `http://<host>/mock-images/cos-01@640w.webp?n=0` | 图片由 mock 自己托管（`tests/fixtures/local-images/`，640w webp 22–43 KB），**B5 LCP / B7 首屏字节测的是应用自身而不是 CDN + 代理** |
+
+单次请求可用 `?local=1` / `?local=0` / `?image_mode=local|cdn` 覆盖启动参数；feed 响应里带 `image_mode` 字段标明这一响应用的是哪一档。作者头像（`author_info.avatar`）在本地模式下也换成本机 `avatar@96w.webp`，避免公网头像干扰 LCP。`/mock-images/` 走本机回环 http，`checkImageUrl` 只对这条路放行（不影响默认的 https 白名单校验）。默认行为完全不变，`ui_check` 不受影响。
+
+> 本地测试图是 12 张 640w webp（`tests/fixtures/local-images/cos-01..12@640w.webp`，尺寸 640×427 ~ 640×1080，22–43 KB）+ 1 张 96×96 头像，用 Pillow 生成（渐变 + 噪点 + 线框，quality 80）：
+> `Image.new + Image.effect_noise + ImageDraw → img.save(path, "WEBP", quality=80, method=4)`，体积落在 640w 缩略图预算（≤ 80 KB）内，可按需重新生成。
 
 ### ui_check
 
@@ -147,4 +160,56 @@ node tests/ui_check.mjs --base http://127.0.0.1:4173 --perf
 | B12 | 泄漏探针（连开连关 20 次） | ghost = 0、`getAnimations()` = 0、清理探针不增长 |
 | B13 | reduced-motion | 无 transform/opacity 运行动画，功能可用 |
 
-常用参数：`--base`（被测站点）、`--out`（默认 `tests/perf-out`）、`--budget strict|loose`、`--report-only`（只采集不判定）、`--perf`（兼容开关）、`--skip-mobile`、`--raf-ms`、`--longtask-window`、`--leak-cycles`、`--help`。退出码 0 = 达标、1 = 有指标不达标、2 = 脚本 / 环境异常。
+常用参数：`--base`（被测站点）、`--out`（默认 `tests/perf-out`）、`--budget strict|loose`、`--report-only`（只采集不判定）、`--perf`（兼容开关）、`--skip-mobile`、`--raf-ms`、`--raf-idle-ms`、`--longtask-window`、`--leak-cycles`、`--gpu`（`auto|vulkan|gl|swiftshader|off`）、`--swiftshader`、`--no-gpu`、`--help`。退出码 0 = 达标、1 = 有指标不达标、2 = 脚本 / 环境异常。
+
+#### GPU：默认开启，并如实记录到底有没有硬件加速
+
+脚本此前一直带 `--disable-gpu`，等于纯软件合成——那时量到的帧率反映的是「软件光栅化」而不是应用。
+现在默认 `--gpu auto`：`--use-gl=angle --use-angle=vulkan --enable-features=Vulkan --enable-gpu-rasterization --ignore-gpu-blocklist`（headless 即可，不需要 X）。
+在本机（Raspberry Pi 5，Broadcom V3D / Mesa 26.2.2）这是**唯一**能拿到硬件 GPU 的组合：
+`glRenderer = "ANGLE (Broadcom, Vulkan 1.3.354 (V3D 4.2.14.0), V3DV Mesa-26.2.2)"`、`gpu_compositing=enabled`、`rasterization=enabled_force`。
+其它档位：`--gpu gl`（ANGLE/GL，需要 X，没有 DISPLAY 时自动起 Xvfb；本机走这条路是 Mesa **llvmpipe** 软件 GL）、`--gpu swiftshader`（ANGLE/SwiftShader 回退档）、`--gpu off`（旧行为 `--disable-gpu`，仅用于前后对比）。
+
+每轮都会把 GPU 事实写进报告：`env.gpu`（`featureStatus` / `devices` / `glRenderer` / `enabled` / `hardware` / `flags`，数据源是浏览器级 CDP `SystemInfo.getInfo`，即 chrome://gpu 的字段）+`env.gpuFlags`，并登记两条检查：
+`GPU-process`（GPU 进程是否真的参与合成/光栅化，pass/fail）与 `GPU-hardware`（是否硬件光栅化；软件渲染器记 `note` 而不是 pass）。
+注意：这条路上页内 `canvas.getContext('webgl')` 会返回 null，**不能**用页内 WebGL 判断 GPU 是否开启，要看 `SystemInfo.getInfo`。
+
+**`--gpu auto` 会自校准（本机实测 GPU 反而更慢）**：这台 Pi 5 上，「GPU 进程启用」的三个档位全部比纯软件光栅化慢 100~1000 倍——
+空闲 rAF：vulkan（硬件 V3DV）0.12~1.7fps、gl+Xvfb（llvmpipe）0.15fps、swiftshader 0.23fps，而 `--disable-gpu` 是 57~60fps。
+所以 `auto` 会先用 GPU 档位起一个会话量 2s 空闲帧率，低于 `--gpu-min-idle-fps`（默认 20）就**回退到软件光栅化**并继续跑，
+把探测数字写进 `env.gpuProbe`，两条 GPU 检查记 `note`（写明「探测后回退软件光栅化」+ 每个档位的数字）。
+想强制某一档就用 `--gpu vulkan|gl|swiftshader|off`（不探测），`--no-gpu-probe` 则跳过探测直接用 auto 解析出的档位。
+
+#### B1 自校准：空闲 rAF 基线 + 滚动/空闲比值
+
+绝对帧率同时受「应用是否流畅」和「这台机器/这次负载能不能出 60 帧」影响（本机是 4 核 ARM，多任务时 load average 轻松 10+）。
+所以 B1 现在先量一段**空闲 rAF 基线**（不滚动、与 `--raf-ms` 同样时长，默认 5s），再量滚动帧率：
+
+- 空闲基线 ≥ `BUDGET.rafIdleBaselineMinFps`（strict 50fps）→ 按**绝对帧率**判定，`B1-mean` / `B1-slow` 的阈值与原来完全一致；
+- 空闲基线低于门槛（或采集不到）→ 绝对断言如实记 `skipped`（detail 里带两个数字），改用 `B1-ratio` = 滚动 / 空闲 ≥ `BUDGET.rafScrollIdleRatioMin`（strict 0.85）判定，即「滚动不比空闲明显掉帧」。
+
+两把尺子的数字都留在报告里：`metrics.{desktop,mobile}.rafIdle`、`.raf`、以及 B1 各条的 detail。`ui_check --perf` 的 P1 组同时覆盖 `B1-*` 的所有条目（含 `B1-ratio`）。
+
+#### 测的是哪一版 / 哪一档图片
+
+- `env.git`：`head` + `dirtyCount` + `dirtyFiles`（`git status --porcelain` 前 60 条）。并行开发时数字必须能归因到具体版本。
+- `env.imageMode`：`local` / `cdn` / `mixed`（按首屏图片 URL 的 kind 判定）。B5（LCP）与 B7（首屏字节）只有在 `local` 档才是纯应用指标；`cdn` 档会带公网 CDN + 代理抖动。
+- `env.system`：轮次结束时的 `loadavg` / `MemAvailable` / `swap` / 核数。这台机器常被并行的 vitest / preview / chromium 压到 load 10+、swap 几 GB，帧率与 LCP 必须结合它看。
+- **B5 的 LCP 取「首屏快照」（交互前）**：页内 LCP observer 在没有真实用户输入时会一直更新，而本脚本用程序化滚动 + 点「继续加载」，于是第二页图片（~9s 后）会把 LCP 一路顶到 16s（实测：首屏 3528ms 段落 → 最终 16296ms 第二页图片）。所以 B5 断言用 `metrics.desktop.firstSnapshot.lcpMs`，交互后的最终值只写进 detail 作诊断。
+- B2 窗口里既有应用的长任务也有脚本自身步骤的开销：`domSnapshot` 的 backdrop-filter 计数已从「逐节点 getComputedStyle（首屏 ~970 节点 ≈ 283ms + 强制 recalcStyle）」改成「只扫样式表 + 按选择器数元素」（毫秒级）；脚本步骤（`domBefore` / `images` / `rafIdle` / `rafScroll`）都打了 mark，`B2-*` 的 detail 会写明「其中 N 条与脚本自身步骤重叠（仍计入阈值）」，不靠排除把它们洗掉。
+
+#### 推荐的两轮跑法（把 B1/B2/B5 拆开归因）
+
+```bash
+# ① 本地图片 + GPU：B5/B7 去网络化，B1/B2 在硬件 GPU 下测
+node tests/mock-api.mjs --port 8974 --image-mode local &
+API_TARGET=http://127.0.0.1:8974 pnpm preview --host 127.0.0.1 --port 4173 &
+node tests/perf_check.mjs --base http://127.0.0.1:4173 --out /tmp/perf-out-local
+
+# ② 真实 CDN + GPU：看 CDN + 代理对 LCP / 首屏字节的实际影响
+node tests/mock-api.mjs --port 8976 &
+API_TARGET=http://127.0.0.1:8976 pnpm preview --host 127.0.0.1 --port 4175 &
+node tests/perf_check.mjs --base http://127.0.0.1:4175 --out /tmp/perf-out-cdn
+
+# ③（可选）软件光栅化对照：同一站点加 --no-gpu 再跑一轮，env.gpuFlags 会记下 --disable-gpu
+```

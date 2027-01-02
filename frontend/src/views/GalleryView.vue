@@ -336,11 +336,24 @@ const cellElements = new Map<string, Element>()
 
 const pendingMeasures = new Map<string, number>()
 let measureRaf = 0
+let measureTimer = 0
+let lastFlushAt = 0
 
-/** 攒到下一帧统一回填，避免逐张触发重排 */
-function queueMeasure(key: string, height: number): void {
-  if (!key || !Number.isFinite(height) || height <= 0) return
-  pendingMeasures.set(key, height)
+/**
+ * 高度回填的最小间隔（ms）。占位高度只要「大致准」就够，没必要每帧都回填：
+ * 每次回填都会重算列分片 + 走一次锚点快照/复位（DOM 读 + 可能的 scrollTop 写），
+ * 实测写 scrollTop 会同步触发一次滚动层更新（70–120ms 主线程）。攒批到 ~160ms 一次即可。
+ */
+const MEASURE_FLUSH_INTERVAL_MS = 160
+
+function nowMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now()
+}
+
+/** 下一帧统一回填（节流窗口内先等定时器，窗口外直接排 rAF） */
+function scheduleMeasureFlush(): void {
   if (measureRaf) return
   measureRaf = cleanup.raf(() => {
     measureRaf = 0
@@ -348,14 +361,34 @@ function queueMeasure(key: string, height: number): void {
   })
 }
 
+/** 攒到下一帧统一回填，避免逐张触发重排 */
+function queueMeasure(key: string, height: number): void {
+  if (!key || !Number.isFinite(height) || height <= 0) return
+  pendingMeasures.set(key, height)
+  if (measureRaf || measureTimer) return
+  const wait = MEASURE_FLUSH_INTERVAL_MS - (nowMs() - lastFlushAt)
+  if (wait > 16) {
+    measureTimer = cleanup.timeout(() => {
+      measureTimer = 0
+      scheduleMeasureFlush()
+    }, wait)
+    return
+  }
+  scheduleMeasureFlush()
+}
+
 function flushMeasures(): void {
   if (!pendingMeasures.size) return
+  lastFlushAt = nowMs()
   // 回填会改变列分片结果 → 先记下可见位置，重排后 instant 拉回，避免滚动位置被弹走
   const anchorSnapshot = masonryApi.anchor()
+  const heightBefore = masonryApi.totalHeight.value
   const batch = Array.from(pendingMeasures.entries())
   pendingMeasures.clear()
   for (const [key, height] of batch) masonryApi.measure(key, height)
-  if (anchorSnapshot) void masonryApi.restore(anchorSnapshot)
+  // 1px 以内的抖动会被 measure() 丢掉 → 列分片结果没变，不必再走一次锚点复位
+  if (!anchorSnapshot || masonryApi.totalHeight.value === heightBefore) return
+  void masonryApi.restore(anchorSnapshot)
 }
 
 const measureObserver =
@@ -707,6 +740,8 @@ onBeforeUnmount(() => {
   observer = null
   masonryApi.stop()
   pendingMeasures.clear()
+  if (measureTimer) cleanup.clearTimeout(measureTimer)
+  measureTimer = 0
 })
 </script>
 

@@ -276,11 +276,7 @@ onMounted(() => {
 <template>
   <IconSprite />
 
-  <!-- 装饰层：纸纹扫描线 + 光斑；fixed / 不可点 / 不用 blur（排在 .app 之下，z0） -->
-  <div class="bg-layer" aria-hidden="true">
-    <div class="bg-layer__grain" />
-    <div class="bg-layer__orbs" />
-  </div>
+  <!-- 装饰层（纸纹扫描线 + 光斑）不再是独立 DOM/合成层，直接画在 .app 的 background 上，见样式区注释 -->
 
   <div ref="appEl" class="app">
     <MastheadBar
@@ -361,38 +357,26 @@ onMounted(() => {
 </template>
 
 <style scoped>
-/* ---------- 装饰层：纸纹 + 光斑（fixed / pointer-events:none / 不用 blur） ---------- */
-.bg-layer {
-  position: fixed;
-  inset: 0;
-  z-index: var(--z-bg);
-  pointer-events: none;
-  overflow: hidden;
-}
-
-/* 纸纹：tokens.css 的 --hatch 斜向扫描线（纯渐变，无位图解码） */
-.bg-layer__grain {
-  position: absolute;
-  inset: 0;
-  background-image: var(--hatch);
-}
-
-/* 光斑：两团径向渐变，颜色走强调色令牌（亮暗两套主题各自成立） */
-.bg-layer__orbs {
-  position: absolute;
-  inset: 0;
-  background-image:
-    radial-gradient(46% 36% at 6% -6%, var(--accent-10), transparent 68%),
-    radial-gradient(40% 34% at 102% 4%, var(--accent-10), transparent 70%);
-}
-
 /* ---------- 壳层：保持 .scroll-area 为唯一滚动容器 ---------- */
 .app {
-  /* 底色交给 html / body，装饰层（z0）才有机会透出来 */
-  background: transparent;
+  /*
+   * 装饰层（纸纹 + 光斑）直接作为 .app 自己的 background，不再用 position:fixed 的
+   * .bg-layer 独立元素：那样会多出 1 个 1440x900 的独立合成层（compositingReasons =
+   * Viewport + OverflowScrolling，drawsContent=true），软件合成下每帧多 blend 1.3M 像素。
+   * .app 是 height:100dvh 的 flex 列、自身不滚动（滚动只发生在 .scroll-area 里），
+   * 所以画在 .app 背景上与画在 fixed 全屏层上视觉等价（纸纹/光斑都不随内容滚动）。
+   * 底色仍交给 html / body（.app 保持透明），主题令牌不变：--hatch / --accent-10。
+   * 层序：background-image 里**第一个在最上层** → 光斑在上、纸纹在下，
+   * 与原先 DOM 里 grain 在前、orbs 在后的叠放顺序一致。
+   */
+  background-color: transparent;
+  background-image:
+    radial-gradient(46% 36% at 6% -6%, var(--accent-10), transparent 68%),
+    radial-gradient(40% 34% at 102% 4%, var(--accent-10), transparent 70%),
+    var(--hatch);
 }
 
-/* 旧噪点层停用：纸纹改由 .bg-layer__grain 承担 */
+/* 旧噪点层停用：纸纹已由 .app 的 background-image 承担 */
 .app::after { content: none; }
 
 /*

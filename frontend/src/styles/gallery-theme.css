@@ -24,7 +24,9 @@ body {
 .app::after { opacity: .018; }
 
 /* 页头毛玻璃只在桌面（≥961px）启用；窄屏换不透明实底，避免常驻模糊拖累滚动帧率。
-   标准属性与 -webkit- 前缀两份都写。 */
+   标准属性与 -webkit- 前缀两份都写。
+   模糊半径走 tokens.css 的 --masthead-blur；页头收起（is-hidden）与 <html data-masthead="solid">
+   时不建模糊层（组件 scoped 规则里也有同一份，这里是全局兜底）。 */
 .masthead {
   background: var(--glass-solid);
   border-bottom: 1px solid var(--line);
@@ -33,9 +35,20 @@ body {
 @media (min-width: 961px) {
   .masthead {
     background: var(--glass-bg);
-    backdrop-filter: blur(14px) saturate(1.15);
-    -webkit-backdrop-filter: blur(14px) saturate(1.15);
+    backdrop-filter: blur(var(--masthead-blur, 14px)) saturate(1.15);
+    -webkit-backdrop-filter: blur(var(--masthead-blur, 14px)) saturate(1.15);
   }
+}
+
+.masthead.is-hidden {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+:root[data-masthead="solid"] .masthead {
+  background: var(--glass-solid);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .scroll-area { scrollbar-color: var(--line-strong) transparent; }

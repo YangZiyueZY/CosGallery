@@ -5,14 +5,43 @@
  *
  * 采集项（编号与预算表一致）：
  *   B1  滚动帧率：页内 rAF 采样（默认 5s，驱动 .scroll-area 滚动）→ mean / p95 / 慢帧数
+ *       + 空闲 rAF 基线（同样时长、不滚动）→ 报告里同时给绝对 fps 与「滚动 / 空闲」比值
  *   B2  长任务：首屏后观察窗口（默认 10s）内 >200ms 条数、>50ms 条数
  *   B4  CLS：首屏窗口 + 交互后窗口（用页内 performance.mark 分段累加 layout-shift）
- *   B5  LCP：本地 mock 阈值（1200ms；4G 的 2500ms 留给手工 Lighthouse）
+ *   B5  LCP：本地 mock 阈值（1200ms；4G 的 2500ms 留给手工 Lighthouse）。
+ *       注意：图片若来自公网 CDN，LCP 会带上网络与代理抖动 → 用 mock-api 的
+ *       --image-mode local（或 ?local=1）把图片换成本机 /mock-images/ 托管再测，
+ *       报告的 env.imageMode 会记录这一轮用的是哪一档
  *   B6  DOM 节点数：首屏 / 加载更多一次之后 + 单屏已挂载 PostCard 数 + backdrop-filter 元素数诊断
  *   B7  首屏图片字节：前 12 张合计 / 单张缩略图字节 / 缩略策略命中 / 灯箱原图字节
  *   B12 泄漏探针：连开连关灯箱 20 次 → ghost 元素、getAnimations()（轮询等待归零，最多 2000ms，
  *       超时仍未归零才算残留）、window.__cosCleanupProbe 计数增长
  *   B13 reduced-motion：Emulation.setEmulatedMedia 切 reduce 后 → 无 transform/opacity 运行动画 + 功能可用
+ *   GPU 是否真的启用（非编号项，随报告输出）：浏览器级 CDP SystemInfo.getInfo 读
+ *       gpu.featureStatus / devices / auxAttributes.glRenderer（chrome://gpu 的数据源），
+ *       加页内 WebGL 渲染器串，落盘到 env.gpu，并登记 GPU-process / GPU-hardware 两条检查。
+ *
+ * GPU 策略（--gpu，默认 auto = 开启 GPU）：
+ *   历史：本脚本此前一直带 --disable-gpu，等于纯软件光栅化，测出来的帧率不是应用的问题，
+ *   而是「软件合成」的问题。现在默认开启 GPU，并如实记录到底有没有拿到硬件加速。
+ *   · auto / vulkan（默认）：--use-gl=angle --use-angle=vulkan --enable-features=Vulkan
+ *     --enable-gpu-rasterization --ignore-gpu-blocklist（headless 即可，不需要 X）
+ *     ——本机 Raspberry Pi 5（Broadcom V3D）只有这条路能拿到真硬件 GPU：
+ *     glRenderer = "ANGLE (Broadcom, Vulkan 1.3.354 (V3D 4.2.14.0), V3DV Mesa)"。
+ *   · gl：ANGLE/GL（需要 X：没有 DISPLAY 时自动起一个 Xvfb）。本机走这条路是 Mesa
+ *     llvmpipe（软件 GL）——GPU 进程启用但**不是**硬件光栅化，报告会如实标出。
+ *   · swiftshader（--swiftshader）：ANGLE/SwiftShader 软件 GL，纯回退档。
+ *   · off（--no-gpu / --disable-gpu）：旧行为，加 --disable-gpu 纯软件合成，只用于对比。
+ *
+ * B1 自校准（为什么不是「放宽标准」）：
+ *   绝对帧率同时受「应用是否流畅」和「这台机器/这次负载能不能出 60 帧」影响。
+ *   一台只能出 30 帧空闲帧率的机器，无论应用多好都不可能量到 55fps；反过来空闲能出
+ *   60 帧而滚动掉到 40 帧，才是真的应用问题。所以：先量一段**空闲 rAF 基线**（不滚动、
+ *   同样时长），若基线 ≥ BUDGET.rafIdleBaselineMinFps（strict 50fps）才用绝对帧率断言
+ *   （B1-mean / B1-slow 与原来完全一致）；基线低于这个值说明这台机器本身出不了 60 帧，
+ *   此时改用比值断言：滚动 / 空闲 ≥ BUDGET.rafScrollIdleRatioMin（strict 0.85），
+ *   即「滚动不比空闲明显掉帧」。绝对阈值一条没动，只是换了一把可复现的尺子，
+ *   并且报告里两把尺子的数字都留着（metrics.raf / metrics.rafIdle / B1 的 detail）。
  *
  * 用法：
  *   node tests/perf_check.mjs --base http://127.0.0.1:4173 --out tests/perf-out
@@ -26,9 +55,15 @@
  * 且本任务不允许改它）。本脚本不截图、不写 ui_check 的 report.json / 截图基线。
  */
 
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/** 脚本所在目录与仓库根（git 状态、默认输出目录都以仓库根为基准） */
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(SCRIPT_DIR, '..', '..');
 
 /* ------------------------------------------------------------------ */
 /* 阈值（20-smoothness §1 目标值；strict 为验收档，loose 为放宽档）      */
@@ -39,6 +74,10 @@ const BUDGETS = {
     rafMeanFpsMin: 55,
     rafSlowFps: 50,
     rafSlowFramesMax: 2,
+    // B1 自校准门槛（见文件头「B1 自校准」）：空闲基线 ≥ 50fps 才允许用绝对帧率判定，
+    // 否则用「滚动 / 空闲 ≥ 0.85」的比值判定——不是放宽标准，而是让慢机器也能得出可复现结论
+    rafIdleBaselineMinFps: 50,
+    rafScrollIdleRatioMin: 0.85,
     // B2 长任务：首屏后 10s 内无 > 200ms 的任务；> 50ms 的任务 ≤ 3 个
     longTaskMaxMs: 200,
     longTaskOver50Max: 3,
@@ -69,6 +108,8 @@ const BUDGETS = {
     rafMeanFpsMin: 45,
     rafSlowFps: 50,
     rafSlowFramesMax: 6,
+    rafIdleBaselineMinFps: 45,
+    rafScrollIdleRatioMin: 0.75,
     longTaskMaxMs: 320,
     longTaskOver50Max: 8,
     clsFirstScreenMax: 0.2,
@@ -126,8 +167,15 @@ function helpText() {
     '  --report-only             只采集与报告，不做阈值判定（退出码恒 0）',
     '  --port <n>                chromium 远程调试端口（默认 9337，与 ui_check 的 9334 错开）',
     '  --chrome <path>           chromium 可执行文件（默认 /usr/bin/chromium）',
+    '  --gpu auto|vulkan|gl|swiftshader|off  GPU 策略（默认 auto = 开启 GPU：ANGLE/Vulkan，见文件头）',
+    '                           --gpu auto 会先各量一小段空闲帧率自校准（GPU 不一定更快），再把结果写进 env.gpuProbe',
+    '  --swiftshader             等同 --gpu swiftshader：ANGLE/SwiftShader 软件 GL（回退档，不需要 X）',
+    '  --no-gpu                  等同 --gpu off：加 --disable-gpu（纯软件光栅化，仅用于前后对比）',
+    '  --gpu-probe-ms <ms>       --gpu auto 自校准探测里每个候选档位的空闲采样时长（默认 2000）',
+    '  --no-gpu-probe            跳过 --gpu auto 自校准探测，直接按 auto 解析出的档位跑',
     '  --longtask-window <ms>    B2 长任务观察窗口（默认 10000）',
     '  --raf-ms <ms>             B1 帧率采样时长（默认 5000）',
+    '  --raf-idle-ms <ms>        B1 空闲 rAF 基线采样时长（默认跟 --raf-ms 一致）',
     '  --leak-cycles <n>         B12 连开连关灯箱次数（默认 20）',
     '  --anim-settle <ms>        B12 等待 getAnimations() 归零的最长时间（默认 2000，超时才算残留）',
     '  --step-timeout <ms>       单步 CDP 超时（默认 120000）',
@@ -135,7 +183,8 @@ function helpText() {
     '  --help                    打印本帮助',
     '',
     '前置（本地联调示例）：',
-    '  node tests/mock-api.mjs --port 8974',
+    '  node tests/mock-api.mjs --port 8974                 # 图片走真实 CDN',
+    '  node tests/mock-api.mjs --port 8974 --image-mode local  # 图片走本机 /mock-images/（LCP 去网络化）',
     '  API_TARGET=http://127.0.0.1:8974 pnpm preview --port 4173',
     '',
     '退出码：0 全部达标（skipped 不算失败）/ 1 有指标不达标 / 2 脚本或环境异常'
@@ -158,6 +207,7 @@ const REPORT_ONLY = args.has('report-only');
 const SKIP_MOBILE = args.has('skip-mobile');
 const LONG_TASK_WINDOW = Number(args.get('longtask-window') || 10000);
 const RAF_SAMPLE_MS = Number(args.get('raf-ms') || 5000);
+const RAF_IDLE_MS = Number(args.get('raf-idle-ms') || RAF_SAMPLE_MS);
 const STEP_TIMEOUT = Number(args.get('step-timeout') || 120000);
 const LEAK_CYCLES = Number(args.get('leak-cycles') || BUDGET.leakCycles);
 // B12 动画归零等待：连开连关结束后，灯箱关闭过渡（.lightbox opacity 180ms + visibility delay、
@@ -176,6 +226,101 @@ const FIRST_SCREEN_IMAGE_COUNT = 12;
 if (!BUDGET) {
   console.error('[错误] 未知 --budget：' + BUDGET_NAME + '（只支持 strict | loose）');
   process.exit(2);
+}
+
+/* ------------------------------------------------------------------ */
+/* GPU 策略：默认开启 GPU（历史默认的 --disable-gpu 是纯软件光栅化）      */
+/* ------------------------------------------------------------------ */
+const XVFB_BIN = '/usr/bin/Xvfb';
+const VULKAN_ICD_DIR = '/usr/share/vulkan/icd.d';
+
+/** 这台机器上可用的 Vulkan ICD（有 = ANGLE/Vulkan 有机会拿到硬件 GPU） */
+function vulkanIcds() {
+  try {
+    return fs.readdirSync(VULKAN_ICD_DIR).filter((name) => name.endsWith('.json')).sort();
+  } catch {
+    return [];
+  }
+}
+
+/** --gpu / --swiftshader / --no-gpu → 实际使用的档位 */
+function resolveGpuMode() {
+  if (args.has('swiftshader')) return 'swiftshader';
+  if (args.has('no-gpu') || args.has('disable-gpu')) return 'off';
+  const raw = String(args.get('gpu') || 'auto').trim().toLowerCase();
+  if (['off', 'none', 'disabled', 'software', '0', 'false'].includes(raw)) return 'off';
+  if (['swiftshader', 'sw', 'softgl'].includes(raw)) return 'swiftshader';
+  if (['gl', 'angle-gl', 'opengl', 'x11', 'egl'].includes(raw)) return 'gl';
+  if (['vulkan', 'angle-vulkan', 'vk'].includes(raw)) return 'vulkan';
+  // auto：有 Vulkan ICD 就走 ANGLE/Vulkan（headless 可用；本机 Raspberry Pi 5 上 V3DV 是唯一
+  // 真硬件路径），否则退到 ANGLE/GL（需要 X，会自动起 Xvfb），都没有就纯软件（报告里如实标出）
+  if (vulkanIcds().length) return 'vulkan';
+  if (process.env.DISPLAY || fs.existsSync(XVFB_BIN)) return 'gl';
+  return 'off';
+}
+
+/** 实际使用的 GPU 档位：--gpu auto 时会被 probeGpuModes() 的自校准探测改写（见 main） */
+let GPU_MODE = resolveGpuMode();
+const GPU_MODE_REQUESTED = args.has('swiftshader')
+  ? 'swiftshader'
+  : args.has('no-gpu') || args.has('disable-gpu')
+    ? 'off'
+    : String(args.get('gpu') || 'auto');
+/** auto 档自校准探测：起一个会话量这么久的空闲 rAF（--no-gpu-probe 可关） */
+const GPU_AUTO_PROBE_MS = Number(args.get('gpu-probe-ms') || 2000);
+/**
+ * auto 档的 GPU 可用门槛：探测到的空闲帧率低于这个值就判定「这条 GPU 路径在这台机器上不能用」，
+ * 回退到软件光栅化。20fps 是个宽松下限——本机 GPU 路径实测 0.12~0.30fps，软件 60fps，差两个数量级，
+ * 门槛落在中间任何位置结论都一样，取 20 是为了不误伤「能用但只有 30fps」的正常机器。
+ */
+const GPU_AUTO_MIN_IDLE_FPS = Number(args.get('gpu-min-idle-fps') || 20);
+const GPU_PROBE_SKIP = args.has('no-gpu-probe');
+
+/** 各档位加给 chromium 的参数（--disable-gpu 只在 off 档出现） */
+function gpuFlagsFor(mode) {
+  if (mode === 'off') return ['--disable-gpu'];
+  if (mode === 'swiftshader') {
+    return ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'];
+  }
+  if (mode === 'gl') return ['--use-gl=angle', '--use-angle=gl', '--enable-gpu-rasterization', '--ignore-gpu-blocklist'];
+  return [
+    '--use-gl=angle',
+    '--use-angle=vulkan',
+    '--enable-features=Vulkan',
+    '--enable-gpu-rasterization',
+    '--ignore-gpu-blocklist'
+  ];
+}
+let GPU_FLAGS = gpuFlagsFor(GPU_MODE);
+
+/** Xvfb：只有 --gpu gl（或 auto 落到 gl）且没有 DISPLAY 时才起，给 ANGLE/GL 一个 X 显示 */
+let xvfbChild = null;
+let xvfbDisplay = '';
+async function ensureDisplay() {
+  if (process.env.DISPLAY) return process.env.DISPLAY;
+  if (GPU_MODE !== 'gl') return '';
+  if (!fs.existsSync(XVFB_BIN)) return '';
+  if (xvfbChild) return xvfbDisplay;
+  const num = 90 + Math.floor(Math.random() * 8);
+  xvfbDisplay = ':' + num;
+  xvfbChild = spawn(XVFB_BIN, [xvfbDisplay, '-screen', '0', '1440x900x24', '-nolisten', 'tcp'], { stdio: 'ignore' });
+  xvfbChild.on('error', () => {
+    xvfbChild = null;
+    xvfbDisplay = '';
+  });
+  await sleep(900);
+  console.log('[info] 已启动 Xvfb ' + xvfbDisplay + '（--gpu gl 需要 X 显示）');
+  return xvfbDisplay;
+}
+function stopXvfb() {
+  if (!xvfbChild) return;
+  try {
+    xvfbChild.kill('SIGKILL');
+  } catch {
+    /* 已经退出 */
+  }
+  xvfbChild = null;
+  xvfbDisplay = '';
 }
 
 fs.mkdirSync(OUT, { recursive: true });
@@ -241,7 +386,8 @@ async function fetchJson(url) {
   return { status: response.status, body };
 }
 
-async function launchChrome(profileDir, port) {
+async function launchChrome(profileDir, port, flags) {
+  const display = await ensureDisplay();
   const child = spawn(
     CHROME,
     [
@@ -251,14 +397,15 @@ async function launchChrome(profileDir, port) {
       '--no-first-run',
       '--no-default-browser-check',
       '--no-sandbox',
-      '--disable-gpu',
+      // 不再无条件 --disable-gpu：GPU 策略见文件头（默认开启；--gpu off 才回到纯软件光栅化）
+      ...(flags || GPU_FLAGS),
       '--disable-dev-shm-usage',
       '--hide-scrollbars',
       '--force-device-scale-factor=1',
       '--window-size=1440,900',
       'about:blank'
     ],
-    { stdio: ['ignore', 'ignore', 'pipe'] }
+    { stdio: ['ignore', 'ignore', 'pipe'], env: display ? { ...process.env, DISPLAY: display } : process.env }
   );
   // 保留 stderr 尾部：target 创建失败时把浏览器日志一起报出来（否则只有一句 Invalid URL）
   child.stderr.on('data', (chunk) => {
@@ -295,16 +442,27 @@ async function waitPortFree(port, timeoutMs) {
 }
 
 /** 起一个会话（chromium + page target），失败重试 3 次 */
-async function launchSession(profileDir, port) {
+async function launchSession(profileDir, port, flags) {
   let lastError = null;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     await waitPortFree(port, 12000);
+    let session = null;
     try {
-      const session = await launchChrome(profileDir, port);
+      session = await launchChrome(profileDir, port, flags);
       const cdp = await openPage(port);
       return { session, cdp };
     } catch (error) {
       lastError = error;
+      // 起了一半（chromium 起来了但 page target 建不出来）必须当场收掉：
+      // 留着会占住调试端口 + 再吃几百 MB 内存，下一次 attempt 的 /json/new 直接 fetch failed，
+      // 三次重试叠出 3 个浏览器后把首屏加载阶段拖到 15 分钟无响应（实测在 811MB 可用内存的机器上）。
+      if (session && session.child) {
+        try {
+          session.child.kill('SIGKILL');
+        } catch {
+          /* 已经退了 */
+        }
+      }
       console.log('[warn] 会话启动失败（第 ' + (attempt + 1) + '/3 次）：' + error.message);
       await sleep(2000);
     }
@@ -356,6 +514,83 @@ async function openPage(port) {
   return new CDP(ws, STEP_TIMEOUT);
 }
 
+/** 浏览器级 CDP（/json/version 的 webSocketDebuggerUrl）：SystemInfo.getInfo 只能在这一层调 */
+async function openBrowserCdp(version) {
+  const url = version && version.webSocketDebuggerUrl;
+  if (!url) throw new Error('没有 browser webSocketDebuggerUrl');
+  const ws = new WebSocket(url);
+  await new Promise((resolve, reject) => {
+    ws.addEventListener('open', resolve, { once: true });
+    ws.addEventListener('error', reject, { once: true });
+  });
+  return new CDP(ws, STEP_TIMEOUT);
+}
+
+/**
+ * 「GPU 是否真的启用」——落盘到 report.env.gpu，并由 judgeGpu 登记成两条检查。
+ *   · 浏览器级 CDP SystemInfo.getInfo：gpu.featureStatus（gpu_compositing / rasterization / webgl…）、
+ *     gpu.devices、auxAttributes.glRenderer（chrome://gpu 页面上显示的就是这几个字段）
+ *   · 页内 WebGL 渲染器串：第二个独立证据
+ * 结论：enabled = GPU 进程在参与合成/光栅化；hardware = 光栅化是硬件实现（不是 llvmpipe / SwiftShader）。
+ */
+async function readGpuInfo(version, pageCdp) {
+  const info = {
+    requested: GPU_MODE_REQUESTED,
+    mode: GPU_MODE,
+    flags: GPU_FLAGS.slice(),
+    display: process.env.DISPLAY || xvfbDisplay || null,
+    featureStatus: null,
+    devices: [],
+    glRenderer: '',
+    glVendor: '',
+    glImplementation: '',
+    webgl: null,
+    rendererText: '',
+    softwareRenderer: '',
+    enabled: false,
+    hardware: false,
+    error: null
+  };
+  let browser = null;
+  try {
+    browser = await openBrowserCdp(version);
+    const sys = await browser.send('SystemInfo.getInfo', {}, 20000);
+    const gpu = (sys && sys.gpu) || {};
+    info.featureStatus = gpu.featureStatus || null;
+    info.devices = (gpu.devices || []).map((device) => ({
+      vendor: device.vendorString || '',
+      device: device.deviceString || '',
+      driverVendor: device.driverVendor || ''
+    }));
+    const aux = gpu.auxAttributes || {};
+    info.glRenderer = String(aux.glRenderer || '');
+    info.glVendor = String(aux.glVendor || '');
+    info.glImplementation = String(aux.glImplementationParts || '');
+  } catch (error) {
+    info.error = String((error && error.message) || error);
+  } finally {
+    try {
+      if (browser) browser.ws.close();
+    } catch {
+      /* 已经关了 */
+    }
+  }
+  try {
+    info.webgl = pageCdp ? await evaluate(pageCdp, gpuRendererProbe) : null;
+  } catch (error) {
+    info.webgl = { webgl: false, renderer: '', vendor: '', error: String((error && error.message) || error) };
+  }
+  const features = info.featureStatus || {};
+  const compositing = String(features.gpu_compositing || '');
+  const rasterization = String(features.rasterization || '');
+  info.enabled = /^enabled/.test(compositing) || /^enabled/.test(rasterization);
+  info.rendererText = [info.glRenderer, (info.webgl && info.webgl.renderer) || ''].filter(Boolean).join(' | ');
+  const software = /llvmpipe|softpipe|swiftshader|softgl|basic render driver/i.exec(info.rendererText);
+  info.softwareRenderer = software ? software[0] : '';
+  info.hardware = info.enabled && !!info.rendererText && !info.softwareRenderer;
+  return info;
+}
+
 /** 采集桶：JS 错误 / 失败请求（性能脚本只做诊断，不判失败） */
 const bucket = { errors: [], failed: [] };
 /** chromium 的 stderr 尾部（失败时拼进报错） */
@@ -371,6 +606,43 @@ function memAvailableMB() {
   } catch {
     return null;
   }
+}
+
+/**
+ * 机器状态快照（load / 内存 / swap / 核数）写进 report.env.system。
+ * 本机是 4 核 ARM，多人并行跑 vitest / preview / CDP 时 load 轻松 10+、swap 用掉几 GB；
+ * 帧率与 LCP 的数字离开这些上下文就没法解释，所以每轮都留一份。
+ */
+function systemState() {
+  const out = {
+    at: new Date().toISOString(),
+    cpuCount: os.cpus().length,
+    loadavg: null,
+    memTotalMB: null,
+    memAvailableMB: null,
+    swapTotalMB: null,
+    swapFreeMB: null
+  };
+  try {
+    const parts = fs.readFileSync('/proc/loadavg', 'utf8').trim().split(/\s+/);
+    out.loadavg = parts.slice(0, 3).map(Number);
+  } catch {
+    /* 读不到就算了 */
+  }
+  try {
+    const mem = fs.readFileSync('/proc/meminfo', 'utf8');
+    const pick = (key) => {
+      const match = new RegExp(key + ':\\s+(\\d+) kB').exec(mem);
+      return match ? Math.round(Number(match[1]) / 1024) : null;
+    };
+    out.memTotalMB = pick('MemTotal');
+    out.memAvailableMB = pick('MemAvailable');
+    out.swapTotalMB = pick('SwapTotal');
+    out.swapFreeMB = pick('SwapFree');
+  } catch {
+    /* 同上 */
+  }
+  return out;
 }
 
 /** chromium 进程树常驻内存（判断是不是内存被 4K 解码吃满） */
@@ -809,22 +1081,122 @@ function rafScrollProbe(ms) {
   });
 }
 
-/** DOM 快照：节点数（B6）+ 单屏 PostCard 数 + backdrop-filter 元素数（A1 诊断） */
+/**
+ * B1 空闲 rAF 基线：**不滚动、不碰 DOM**，只量这台机器 / 这次负载能出多少帧。
+ * 用途见文件头「B1 自校准」：绝对帧率只有在空闲基线足够高时才有意义；
+ * 基线本身很低时改用「滚动 / 空闲」比值判定，这样慢机器上也能得到可复现结论。
+ */
+function rafIdleProbe(ms) {
+  return new Promise((resolve) => {
+    const round2 = (value) => Math.round(value * 100) / 100;
+    const frames = [];
+    const start = performance.now();
+    let last = start;
+    const finish = () => {
+      const list = frames.slice();
+      const sorted = list.slice().sort((a, b) => a - b);
+      const total = list.reduce((sum, value) => sum + value, 0);
+      const meanMs = list.length ? total / list.length : 0;
+      const p95Ms = sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] : 0;
+      resolve({
+        ok: true,
+        frames: list.length,
+        durationMs: Math.round(total),
+        meanMs: round2(meanMs),
+        meanFps: meanMs > 0 ? round2(1000 / meanMs) : 0,
+        p95Ms: round2(p95Ms),
+        p95Fps: p95Ms > 0 ? round2(1000 / p95Ms) : 0,
+        slowFrames: list.filter((dt) => dt > 1000 / 50).length,
+        maxFrameMs: round2(sorted[sorted.length - 1] || 0)
+      });
+    };
+    const tick = (now) => {
+      frames.push(now - last);
+      last = now;
+      if (now - start < ms) requestAnimationFrame(tick);
+      else finish();
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
+/** 页内 WebGL 渲染器串：GPU 是否硬件加速的第二个独立证据（与 SystemInfo.getInfo 互校） */
+function gpuRendererProbe() {
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    if (!gl) return { webgl: false, renderer: '', vendor: '' };
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    return {
+      webgl: true,
+      renderer: String((ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) || ''),
+      vendor: String((ext ? gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR)) || '')
+    };
+  } catch (error) {
+    return { webgl: false, renderer: '', vendor: '', error: String(error) };
+  }
+}
+
+/**
+ * DOM 快照：节点数（B6）+ 单屏 PostCard 数 + backdrop-filter 元素数（A1 诊断）。
+ *
+ * backdrop-filter 计数以前是「遍历全部节点逐个 getComputedStyle」：首屏 ~970 节点 ×2 次
+ * ≈ 283ms JS，并强制一次全量 recalcStyle——这些开销**本身就在 B2 的 10s 长任务窗口里**，
+ * 会凭空造出 1–2 条 >50ms 长任务（w8-longtask 用 CDP Tracing 定位：窗口内
+ * Runtime.evaluate 合计 593ms，其中两次 domSnapshot 各 ~283ms；Blink.Style.UpdateTime
+ * 823ms / 53 次）。节点越多越贵，测的其实是脚本而不是应用。
+ *
+ * 现在改成**只扫样式表**：找出声明了 backdrop-filter 的规则，再按选择器数命中元素，
+ * 不做任何逐节点样式计算（毫秒级）。口径 =「被声明 backdrop-filter 的规则命中的元素数」，
+ * 与最终 computed 值会有细微差异（媒体查询 / 后续覆盖），作为诊断足够且可复现；
+ * 报告里同时给出命中规则数与扫描的规则总数，方便判断口径是否漂移。
+ */
 function domSnapshot() {
   const all = document.querySelectorAll('*');
-  let blurred = 0;
-  for (let i = 0; i < all.length; i += 1) {
-    const style = getComputedStyle(all[i]);
-    const value = style.backdropFilter || style.webkitBackdropFilter || '';
-    if (value && value !== 'none') blurred += 1;
-  }
   const area = document.querySelector('.scroll-area');
+  const selectors = [];
+  let rulesScanned = 0;
+  try {
+    const sheets = Array.prototype.slice.call(document.styleSheets);
+    for (const sheet of sheets) {
+      let rules;
+      try {
+        rules = sheet.cssRules;
+      } catch (error) {
+        continue; // 跨域样式表读不到 cssRules，跳过
+      }
+      const walk = (list) => {
+        for (const rule of Array.prototype.slice.call(list || [])) {
+          rulesScanned += 1;
+          if ((rule.cssText || '').indexOf('backdrop-filter') >= 0 && rule.selectorText) {
+            selectors.push(rule.selectorText);
+          }
+          if (rule.cssRules && rule.cssRules.length) walk(rule.cssRules);
+        }
+      };
+      walk(rules);
+    }
+  } catch (error) {
+    /* 拿不到样式表就按 0 记，不抛错 */
+  }
+  const matched = new Set();
+  for (const selector of selectors) {
+    let list;
+    try {
+      list = document.querySelectorAll(selector);
+    } catch (error) {
+      continue; // 选择器里有页面不支持的伪类之类，忽略
+    }
+    for (const el of Array.prototype.slice.call(list)) matched.add(el);
+  }
   return {
     nodes: all.length,
     postCards: document.querySelectorAll('.post-card').length,
     photoCards: document.querySelectorAll('.photo-card').length,
     images: document.images.length,
-    backdropFilterElements: blurred,
+    backdropFilterElements: matched.size,
+    backdropFilterRules: selectors.length,
+    styleRulesScanned: rulesScanned,
     placeholders: document.querySelectorAll('[data-window-placeholder], .mas-placeholder').length,
     scrollMax: area ? Math.round(Math.max(0, area.scrollHeight - area.clientHeight)) : null,
     hasScrollArea: !!area
@@ -1022,7 +1394,7 @@ function addCheck(id, label, status, actual, limit, detail) {
     detail: String(detail || '')
   };
   CHECKS.push(item);
-  const flag = status === 'pass' ? 'PASS' : status === 'fail' ? 'FAIL' : 'SKIP';
+  const flag = status === 'pass' ? 'PASS' : status === 'fail' ? 'FAIL' : status === 'note' ? 'NOTE' : 'SKIP';
   console.log(
     '[' + flag + '] ' + id + ' ' + label + ' :: ' + item.actual +
       (limit && limit !== '—' ? '（阈值 ' + item.limit + '）' : '') +
@@ -1038,6 +1410,13 @@ function fail(id, label, actual, limit, detail) {
 }
 function skip(id, label, reason) {
   return addCheck(id, label, 'skipped', '—', '—', reason);
+}
+/**
+ * note：只把环境事实记进报告，不做阈值判定（不计入 pass/fail，也不影响退出码）。
+ * 用于「GPU 进程已启用但光栅化仍是软件实现」这类**不是应用缺陷、但必须如实说明**的情况。
+ */
+function note(id, label, actual, limit, detail) {
+  return addCheck(id, label, 'note', actual, limit, detail);
 }
 
 function formatNumber(value) {
@@ -1107,6 +1486,17 @@ function classifyImageUrl(src) {
     };
   }
   const process = parsed.searchParams.get('x-oss-process') || '';
+  // 本地图片模式（mock-api --image-mode local / ?local=1）：mock 自己按 640w 出图，
+  // URL 后缀即规格（.../mock-images/cos-01@640w.webp）。按同一口径认定为命中缩略策略，
+  // kind 记成 mock-local，报告里能一眼看出这一轮走的是「本地图片」还是「真实 CDN」。
+  if (parsed.pathname.indexOf('/mock-images/') >= 0) {
+    const match = /@(\d+)w\.webp$/.exec(parsed.pathname);
+    return {
+      thumb: !!match,
+      kind: match ? 'mock-local' : 'mock-local-raw',
+      width: match ? Number(match[1]) : 0
+    };
+  }
   if (OSS_RESIZE_HOSTS.test(host)) {
     const match = /w_(\d+)/.exec(process);
     return { thumb: /resize/.test(process), kind: 'oss-resize', width: match ? Number(match[1]) : 0 };
@@ -1371,12 +1761,26 @@ async function measureDesktop(cdp) {
     result.reason = '首屏未出卡片（页面结构或数据异常）';
     return result;
   }
+  // 脚本自己的步骤（DOM 快照 / 图片记账 / 两个 rAF 探针）前后打 mark：
+  // judgeLongTasks 会把「与这些步骤重叠的长任务」单独标出来写进报告（不排除，只标注）——
+  // 既不把脚本开销当成应用问题，也不把应用问题藏起来。
+  await evaluate(cdp, perfMark, 'domBefore:start');
   result.domBefore = await evaluate(cdp, domSnapshot);
+  await evaluate(cdp, perfMark, 'domBefore:end');
+  await evaluate(cdp, perfMark, 'images:start');
   result.images = await collectImageBytes(cdp);
+  await evaluate(cdp, perfMark, 'images:end');
   result.firstSnapshot = await evaluate(cdp, perfSnapshot);
 
+  // 先量空闲基线（不滚动），再量滚动帧率：两者同一台机器、同一次负载，才可比
+  setStage('desktop · B1 空闲 rAF 基线');
+  await evaluate(cdp, perfMark, 'rafIdle:start');
+  result.rafIdle = await evaluate(cdp, rafIdleProbe, RAF_IDLE_MS);
+  await evaluate(cdp, perfMark, 'rafIdle:end');
   setStage('desktop · B1 滚动帧率');
+  await evaluate(cdp, perfMark, 'rafScroll:start');
   result.raf = await evaluate(cdp, rafScrollProbe, RAF_SAMPLE_MS);
+  await evaluate(cdp, perfMark, 'rafScroll:end');
   result.domAfterScroll = await evaluate(cdp, domSnapshot);
 
   // B2：把「首屏后 LONG_TASK_WINDOW ms」的观察窗口跑满
@@ -1413,11 +1817,21 @@ async function measureMobile(cdp) {
     result.reason = '首屏未出卡片（页面结构或数据异常）';
     return result;
   }
+  await evaluate(cdp, perfMark, 'domBefore:start');
   result.domBefore = await evaluate(cdp, domSnapshot);
+  await evaluate(cdp, perfMark, 'domBefore:end');
+  await evaluate(cdp, perfMark, 'images:start');
   result.images = await collectImageBytes(cdp);
+  await evaluate(cdp, perfMark, 'images:end');
   result.firstSnapshot = await evaluate(cdp, perfSnapshot);
+  setStage('mobile · B1 空闲 rAF 基线');
+  await evaluate(cdp, perfMark, 'rafIdle:start');
+  result.rafIdle = await evaluate(cdp, rafIdleProbe, RAF_IDLE_MS);
+  await evaluate(cdp, perfMark, 'rafIdle:end');
   setStage('mobile · B1 滚动帧率');
+  await evaluate(cdp, perfMark, 'rafScroll:start');
   result.raf = await evaluate(cdp, rafScrollProbe, RAF_SAMPLE_MS);
+  await evaluate(cdp, perfMark, 'rafScroll:end');
   setStage('mobile · B13 reduced-motion');
   result.reducedMotion = await measureReducedMotion(cdp);
   return result;
@@ -1430,29 +1844,140 @@ function viewportSuffix(label) {
   return label === 'desktop' ? '1440x900' : '390x844';
 }
 
+/**
+ * B1 判定（自校准口径，理由见文件头「B1 自校准」）：
+ *   1) 空闲 rAF 基线 ≥ BUDGET.rafIdleBaselineMinFps → 这台机器出得了足够帧率，
+ *      用**绝对帧率**判定（B1-mean / B1-slow，阈值与原来完全一致，一条没放宽）。
+ *   2) 空闲基线低于门槛（或采集不到）→ 说明瓶颈在机器/负载而不是应用，
+ *      此时把绝对断言如实记成 skipped（附上两个数字），改用比值断言
+ *      B1-ratio = 滚动 / 空闲 ≥ BUDGET.rafScrollIdleRatioMin（strict 0.85）。
+ * 两把尺子的数字都写进 detail 与 metrics.raf / metrics.rafIdle，方便人工复核。
+ */
 function judgeRaf(result, label) {
   const suffix = viewportSuffix(label);
   const raf = result && result.raf;
+  const idle = result && result.rafIdle;
+  const idleFps = idle && idle.ok !== false ? Number(idle.meanFps) : NaN;
   if (!raf || raf.ok === false) {
     skip('B1-' + label, '滚动帧率（' + suffix + '）', (raf && raf.reason) || '未采集到滚动帧率');
     return;
   }
-  assertAtLeast(
-    'B1-mean-' + label,
-    '滚动帧率均值（' + suffix + '，' + (raf.durationMs / 1000).toFixed(1) + 's / ' + raf.frames + ' 帧）',
-    raf.meanFps,
-    BUDGET.rafMeanFpsMin,
-    'fps',
-    'p95 帧率 ' + raf.p95Fps + 'fps、单帧最长 ' + raf.maxFrameMs + 'ms、累计滚动 ' + raf.scrolled + 'px'
-  );
-  assertAtMost(
+  const ratio =
+    Number.isFinite(idleFps) && idleFps > 0
+      ? Math.round((Number(raf.meanFps) / idleFps) * 1000) / 1000
+      : NaN;
+  const ratioText = Number.isFinite(ratio)
+    ? '滚动 ' + raf.meanFps + 'fps / 空闲 ' + idleFps + 'fps = ' + ratio
+    : '空闲基线不可用（滚动 ' + raf.meanFps + 'fps）';
+  const baselineEnough = Number.isFinite(idleFps) && idleFps >= BUDGET.rafIdleBaselineMinFps;
+  if (baselineEnough) {
+    assertAtLeast(
+      'B1-mean-' + label,
+      '滚动帧率均值（' + suffix + '，' + (raf.durationMs / 1000).toFixed(1) + 's / ' + raf.frames + ' 帧）',
+      raf.meanFps,
+      BUDGET.rafMeanFpsMin,
+      'fps',
+      'p95 帧率 ' + raf.p95Fps + 'fps、单帧最长 ' + raf.maxFrameMs + 'ms、累计滚动 ' + raf.scrolled +
+        'px；空闲基线 ' + idleFps + 'fps ≥ ' + BUDGET.rafIdleBaselineMinFps + 'fps → 按绝对帧率判定；' + ratioText
+    );
+    assertAtMost(
+      'B1-slow-' + label,
+      '慢帧数（<' + BUDGET.rafSlowFps + 'fps，' + suffix + '）',
+      raf.slowFrames,
+      BUDGET.rafSlowFramesMax,
+      ' 帧',
+      '共 ' + raf.frames + ' 帧'
+    );
+    return;
+  }
+  const reason = Number.isFinite(idleFps)
+    ? '空闲基线 ' + idleFps + 'fps < ' + BUDGET.rafIdleBaselineMinFps +
+      'fps（这台机器/这次负载本身出不了足够帧率）→ 改用「滚动/空闲」比值判定'
+    : '没有采集到空闲 rAF 基线 → 绝对帧率不可信，改用比值判定';
+  skip('B1-mean-' + label, '滚动帧率均值（' + suffix + '）', reason + '；' + ratioText);
+  skip(
     'B1-slow-' + label,
     '慢帧数（<' + BUDGET.rafSlowFps + 'fps，' + suffix + '）',
-    raf.slowFrames,
-    BUDGET.rafSlowFramesMax,
-    ' 帧',
-    '共 ' + raf.frames + ' 帧'
+    reason + '；共 ' + raf.frames + ' 帧，慢帧 ' + raf.slowFrames + ' 个'
   );
+  if (Number.isFinite(ratio)) {
+    assertAtLeast(
+      'B1-ratio-' + label,
+      '滚动 / 空闲帧率比（' + suffix + '，基线 ' + idleFps + 'fps）',
+      ratio,
+      BUDGET.rafScrollIdleRatioMin,
+      '',
+      ratioText + '；空闲帧数 ' + idle.frames + ' / 滚动帧数 ' + raf.frames
+    );
+  } else {
+    skip('B1-ratio-' + label, '滚动 / 空闲帧率比（' + suffix + '）', '空闲基线不可用，比值算不出来（本轮 B1 无有效判定）');
+  }
+}
+
+/**
+ * GPU 检查（环境事实，非应用指标）：
+ *   GPU-process  —— GPU 进程是否真的在参与合成 / 光栅化（featureStatus.gpu_compositing / rasterization）
+ *   GPU-hardware —— 光栅化是否硬件实现（llvmpipe / SwiftShader 等软件渲染器会记 note 而不是 pass）
+ * --gpu off 是显式选择，两条都记 note（不假装通过，也不冤枉应用）。
+ */
+function judgeGpu(gpu, gpuProbe) {
+  if (!gpu) {
+    skip('GPU-process', 'GPU 是否启用', '未采集到 GPU 信息');
+    skip('GPU-hardware', '是否硬件光栅化', '未采集到 GPU 信息');
+    return;
+  }
+  const features = gpu.featureStatus || {};
+  const statusText =
+    'gpu_compositing=' + (features.gpu_compositing || 'n/a') +
+    '、rasterization=' + (features.rasterization || 'n/a') +
+    '、webgl=' + (features.webgl || 'n/a') +
+    '；glRenderer=' + (gpu.glRenderer || 'n/a') +
+    '；mode=' + gpu.mode + '（请求 ' + gpu.requested + '）' +
+    (gpu.error ? '；' + gpu.error : '');
+  // --gpu auto 探测后回退到软件光栅化：不是「没开 GPU」，而是「GPU 路径在这台机器上更慢」
+  const probeRows = Array.isArray(gpuProbe) ? gpuProbe : [];
+  const probeText = probeRows
+    .map((row) =>
+      row.mode + '：' + (row.idleFps === null ? 'n/a' : row.idleFps + 'fps') +
+        (row.gpu ? '（GPU ' + (row.gpu.enabled ? '启用' : '未启用') + (row.gpu.hardware ? '/硬件' : '') + '）' : '') +
+        (row.error ? '（' + row.error.slice(0, 80) + '）' : '')
+    )
+    .join('；');
+  if (gpu.requested === 'auto' && probeRows.length && gpu.mode === 'off') {
+    note(
+      'GPU-process',
+      'GPU 是否启用',
+      '未启用（--gpu auto 探测后回退软件光栅化）',
+      '启用',
+      '探测：' + probeText + '；GPU 路径在这台机器上更慢，故本轮用软件光栅化（--gpu vulkan 可强制）'
+    );
+    note(
+      'GPU-hardware',
+      '是否硬件光栅化',
+      '否（回退软件光栅化）',
+      '硬件',
+      '探测：' + probeText
+    );
+    return;
+  }
+  if (gpu.mode === 'off' || gpu.requested === 'off') {
+    note('GPU-process', 'GPU 是否启用', '未启用（--gpu off / --disable-gpu）', '启用', statusText);
+    note('GPU-hardware', '是否硬件光栅化', '否（纯软件光栅化）', '硬件', '显式 --gpu off：这一轮的帧率只能做前后对比，不能当作应用性能结论');
+    return;
+  }
+  if (gpu.enabled) pass('GPU-process', 'GPU 是否启用', '启用', '启用', statusText);
+  else fail('GPU-process', 'GPU 是否启用', '未启用', '启用', statusText);
+  if (gpu.hardware) {
+    pass('GPU-hardware', '是否硬件光栅化', '硬件（' + gpu.rendererText.slice(0, 80) + '）', '硬件', statusText);
+  } else {
+    note(
+      'GPU-hardware',
+      '是否硬件光栅化',
+      gpu.softwareRenderer ? '软件渲染器 ' + gpu.softwareRenderer : '未知（拿不到渲染器串）',
+      '硬件',
+      statusText + '；GPU 进程虽启用但光栅化仍是 CPU 软件实现，帧率只能配合空闲基线做相对比较'
+    );
+  }
 }
 
 function judgePaint(desktop) {
@@ -1492,7 +2017,16 @@ function judgePaint(desktop) {
   }
   const lcpEntries = snap.lcpEntries || [];
   const lastLcp = lcpEntries[lcpEntries.length - 1] || null;
-  if (!snap.lcpMs) {
+  // LCP 口径修正（2027-01 实测）：标准 LCP 是「首屏加载」的最大内容绘制，交互之后的绘制不算。
+  // 但页内 LCP observer 在**没有真实用户输入**时会一直更新——本脚本用程序化滚动 + 点「继续加载」，
+  // 于是第二页图片（~9s 后）会把 LCP 一路顶到 16s（实测：首屏 3528ms(段落) → 最终 16296ms(第二页图片)）。
+  // 所以 B5 取**首屏快照**（首屏就绪后、任何交互之前）的 LCP，最终值只作为诊断写进 detail。
+  const firstSnap = desktop && desktop.firstSnapshot && desktop.firstSnapshot.lcpMs ? desktop.firstSnapshot : null;
+  const lcpSnap = firstSnap || snap;
+  const lcpMs = lcpSnap.lcpMs || 0;
+  const lcpFirstEntries = (lcpSnap.lcpEntries || []).slice();
+  const lcpFirstLast = lcpFirstEntries[lcpFirstEntries.length - 1] || null;
+  if (!lcpMs) {
     skip(
       'B5',
       'LCP（本地 mock 阈值）',
@@ -1500,8 +2034,11 @@ function judgePaint(desktop) {
     );
     return;
   }
-  const lcpDetail = 'FCP ' + snap.fcpMs + 'ms' + (lastLcp ? '；LCP 元素 ' + lastLcp.tag + ' size=' + lastLcp.size : '');
-  assertAtMost('B5', 'LCP（本地 mock 阈值）', snap.lcpMs, BUDGET.lcpLocalMaxMs, 'ms', lcpDetail);
+  const lcpDetail =
+    'FCP ' + (lcpSnap.fcpMs || snap.fcpMs) + 'ms' +
+    (lcpFirstLast ? '；首屏 LCP 元素 ' + lcpFirstLast.tag + ' size=' + lcpFirstLast.size : '') +
+    (firstSnap ? '；交互后最终 LCP ' + snap.lcpMs + 'ms' + (lastLcp ? '（' + lastLcp.tag + ' size=' + lastLcp.size + '，含加载更多后的图片绘制，不计入阈值）' : '') : '');
+  assertAtMost('B5', 'LCP（首屏窗口 / 交互前，本地 mock 阈值）', lcpMs, BUDGET.lcpLocalMaxMs, 'ms', lcpDetail);
 }
 
 function judgeDom(result, label) {
@@ -1512,7 +2049,10 @@ function judgeDom(result, label) {
     skip('B6-cards-' + label, '单屏已挂载 PostCard 数（' + suffix + '）', '未采集到 DOM 快照（页面未就绪）');
     return;
   }
-  const blurDetail = 'backdrop-filter 元素 ' + before.backdropFilterElements + ' 个；窗口化占位 ' + before.placeholders + ' 个；滚动区可滚 ' + before.scrollMax + 'px';
+  const blurDetail =
+    'backdrop-filter 元素 ' + before.backdropFilterElements + ' 个（由 ' + (before.backdropFilterRules || 0) +
+    ' 条样式规则命中，扫描 ' + (before.styleRulesScanned || 0) + ' 条规则；样式表口径，非逐节点 getComputedStyle）；' +
+    '窗口化占位 ' + before.placeholders + ' 个；滚动区可滚 ' + before.scrollMax + 'px';
   assertAtMost(
     'B6-dom-' + label,
     'DOM 节点数（' + suffix + ' 首屏，' + before.postCards + ' 帖 / ' + before.photoCards + ' 图）',
@@ -1791,7 +2331,7 @@ function printSummary(report) {
     item.label,
     item.actual,
     item.limit,
-    item.status === 'pass' ? 'PASS' : item.status === 'fail' ? 'FAIL' : 'SKIP'
+    item.status === 'pass' ? 'PASS' : item.status === 'fail' ? 'FAIL' : item.status === 'note' ? 'NOTE' : 'SKIP'
   ]);
   const widths = headers.map((header, index) => {
     const cells = rows.map((row) => displayWidth(row[index]));
@@ -1809,7 +2349,8 @@ function printSummary(report) {
   console.log(rule);
   console.log(
     '合计 ' + report.summary.total + ' 项：通过 ' + report.summary.pass +
-      ' / 失败 ' + report.summary.fail + ' / 跳过 ' + report.summary.skipped
+      ' / 失败 ' + report.summary.fail + ' / 跳过 ' + report.summary.skipped +
+      ' / 注意 ' + (report.summary.note || 0)
   );
 }
 
@@ -1825,6 +2366,55 @@ function timestamp() {
     pad(now.getMinutes()) +
     pad(now.getSeconds())
   );
+}
+
+/**
+ * 被测版本的 git 状态：HEAD + 未提交改动清单。
+ * 本仓库是多人在同一个工作区并行改（例如 w8-paint 在改 PhotoCard、w8-longtask 在改 MastheadBar），
+ * 报告里不写清测的是哪一版，数字就没法归因。
+ */
+function gitState() {
+  const git = (argv) => {
+    try {
+      return execFileSync('git', argv, {
+        cwd: REPO_ROOT,
+        encoding: 'utf8',
+        timeout: 10000,
+        stdio: ['ignore', 'pipe', 'ignore']
+      }).trim();
+    } catch {
+      return '';
+    }
+  };
+  const head = git(['rev-parse', '--short', 'HEAD']);
+  if (!head) return { available: false };
+  const status = git(['status', '--porcelain']);
+  const dirty = status ? status.split('\n').filter(Boolean) : [];
+  return {
+    available: true,
+    head,
+    branch: git(['rev-parse', '--abbrev-ref', 'HEAD']),
+    dirtyCount: dirty.length,
+    dirtyFiles: dirty.slice(0, 60)
+  };
+}
+
+/** 这一轮测的是哪一档图片：本地 mock 图 / 真实 CDN（按首屏图片 URL 的 kind 判定） */
+function imageModeOf(...results) {
+  const rows = [];
+  for (const result of results) {
+    const images = result && result.images;
+    if (images && images.rows) rows.push(...images.rows);
+  }
+  const kinds = {};
+  for (const row of rows) kinds[row.kind] = (kinds[row.kind] || 0) + 1;
+  const local = rows.filter((row) => String(row.kind).indexOf('mock-local') === 0).length;
+  return {
+    mode: rows.length ? (local === 0 ? 'cdn' : local === rows.length ? 'local' : 'mixed') : 'unknown',
+    localRows: local,
+    rows: rows.length,
+    kinds
+  };
 }
 
 
@@ -1852,6 +2442,22 @@ function judgeLongTasks(desktop) {
   const all = snap.longtasks || [];
   const inWindow = all.filter((task) => task.start >= firstReadyAt && task.start <= Math.min(windowEnd, endAt));
   const beforeReady = all.filter((task) => task.start < firstReadyAt);
+  // 脚本自身步骤（domSnapshot / 图片记账 / rAF 探针）的重叠统计：**只标注，不从阈值里排除**。
+  // 目的：B2 的窗口里既有应用的长任务也有测量脚本的开销，报告必须能区分两者，
+  // 而不是靠排除把它们一起洗掉（domSnapshot 已改成毫秒级的样式表扫描，见 domSnapshot 注释）。
+  const marks = snap.marks || {};
+  const scripted = [];
+  for (const key of Object.keys(marks)) {
+    if (!key.endsWith(':start')) continue;
+    const endMark = marks[key.slice(0, -':start'.length) + ':end'];
+    if (marks[key] && endMark) scripted.push([marks[key].t, endMark.t]);
+  }
+  const overlapsScripted = (task) => scripted.some(([from, to]) => task.start >= from && task.start <= to);
+  const scriptedTasks = inWindow.filter(overlapsScripted);
+  const scriptedText = scriptedTasks.length
+    ? '；其中 ' + scriptedTasks.length + ' 条与脚本自身步骤重叠（' +
+      scriptedTasks.slice(0, 5).map((task) => task.dur + 'ms@' + task.start).join('、') + '），仍计入阈值'
+    : '；没有长任务与脚本步骤重叠';
   const over50 = inWindow.filter((task) => task.dur > 50);
   const maxDur = inWindow.reduce((max, task) => Math.max(max, task.dur), 0);
   const top = inWindow
@@ -1863,7 +2469,8 @@ function judgeLongTasks(desktop) {
   const windowMs = Math.max(0, Math.min(windowEnd, endAt) - firstReadyAt);
   const detail =
     '观察窗口 ' + (windowMs / 1000).toFixed(1) + 's（首屏后 ' + (LONG_TASK_WINDOW / 1000) + 's）；' +
-    '窗口内长任务 ' + inWindow.length + ' 个、首屏前 ' + beforeReady.length + ' 个；TOP ' + (top || '无');
+    '窗口内长任务 ' + inWindow.length + ' 个、首屏前 ' + beforeReady.length + ' 个；TOP ' + (top || '无') +
+    scriptedText;
   assertAtMost(
     'B2-1',
     '长任务单条最大耗时（首屏后 ' + (LONG_TASK_WINDOW / 1000) + 's 窗口）',
@@ -1882,6 +2489,91 @@ function judgeLongTasks(desktop) {
   );
 }
 
+/**
+ * --gpu auto 的自校准探测：GPU 路径在这台机器上不一定更快。
+ * 本机实测（Raspberry Pi 5 / V3DV）：ANGLE/Vulkan 下空闲 rAF 只有 0.12~0.3fps（6s 才挂出 6~12 张卡），
+ * 而 --disable-gpu 下空闲 60fps —— 差两个数量级。硬把 GPU 打开只会把测量变成噪声，
+ * 所以 auto 档先各量一小段空闲帧率，选快的那个，并把每个候选的数字都写进 env.gpuProbe。
+ * 显式 --gpu vulkan|gl|swiftshader|off 不探测，按指定档位跑。
+ */
+async function probeGpuModes(candidates) {
+  const rows = [];
+  for (const mode of candidates) {
+    const flags = gpuFlagsFor(mode);
+    const profile = fs.mkdtempSync('/tmp/perf-check-profile-probe-');
+    let launched = null;
+    const row = { mode, flags, idleFps: null, frames: null, ready: null, gpu: null, error: null };
+    try {
+      launched = await launchSession(profile, PORT + 2, flags);
+      const cdp = launched.cdp;
+      await preparePage(cdp);
+      const gpu = await readGpuInfo(launched.session.version, cdp);
+      row.gpu = {
+        enabled: gpu.enabled,
+        hardware: gpu.hardware,
+        glRenderer: gpu.glRenderer,
+        softwareRenderer: gpu.softwareRenderer
+      };
+      await setViewport(cdp, VIEWPORT_DESKTOP.width, VIEWPORT_DESKTOP.height);
+      await navigate(cdp, 'gallery', 'probe-' + mode);
+      row.ready = await waitForReady(cdp, 25000);
+      const idle = await evaluate(cdp, rafIdleProbe, GPU_AUTO_PROBE_MS);
+      row.idleFps = idle && idle.ok !== false ? Number(idle.meanFps) : null;
+      row.frames = idle ? idle.frames : null;
+    } catch (error) {
+      row.error = String((error && error.message) || error);
+    } finally {
+      if (launched) await closeBrowser(launched.cdp, launched.session.child);
+      cleanupProfile(profile);
+      // 探测用的浏览器刚退，GPU 进程还要几百毫秒才释放内存；等久一点，避免正式会话起不来
+      await sleep(2500);
+    }
+    rows.push(row);
+    console.log(
+      '[probe] ' + mode + '：空闲 ' + (row.idleFps === null ? 'n/a' : row.idleFps + 'fps') +
+        '（' + (row.frames === null ? '?' : row.frames) + ' 帧 / ' + GPU_AUTO_PROBE_MS + 'ms）' +
+        (row.gpu ? '、GPU ' + (row.gpu.enabled ? '启用' : '未启用') + (row.gpu.hardware ? '/硬件光栅化' : '') : '') +
+        (row.error ? '、错误 ' + row.error.slice(0, 120) : '')
+    );
+  }
+  return rows;
+}
+
+/** 从探测结果里挑空闲帧率最高的档位（量不到帧率的档位不参与比较） */
+function pickGpuMode(rows) {
+  let best = null;
+  for (const row of rows) {
+    if (row.error || row.idleFps === null || !Number.isFinite(row.idleFps)) continue;
+    if (!best || row.idleFps > best.idleFps) best = row;
+  }
+  return best;
+}
+
+/**
+ * --gpu auto 时先探测 GPU 档位，量不到足够空闲帧率就回退到软件光栅化，返回 { probe, chosen }。
+ * 只探测 GPU 这一档（软件是默认基线，不需要探）——多起一个会话在内存紧张的机器上代价很高。
+ */
+async function autoSelectGpuMode() {
+  if (GPU_MODE_REQUESTED !== 'auto' || GPU_PROBE_SKIP || GPU_MODE === 'off') return { probe: null, chosen: GPU_MODE };
+  setStage('GPU 自校准探测（--gpu auto）');
+  const probe = await probeGpuModes([GPU_MODE]);
+  const row = pickGpuMode(probe);
+  const idle = row ? row.idleFps : null;
+  const usable = row !== null && idle !== null && idle >= GPU_AUTO_MIN_IDLE_FPS;
+  if (usable) {
+    console.log('[info] GPU 自校准：' + GPU_MODE + ' 空闲 ' + idle + 'fps ≥ ' + GPU_AUTO_MIN_IDLE_FPS + 'fps → 保持 GPU');
+    return { probe, chosen: GPU_MODE };
+  }
+  console.log(
+    '[info] GPU 自校准：' + GPU_MODE + ' 空闲 ' + (idle === null ? 'n/a' : idle + 'fps') +
+      ' < ' + GPU_AUTO_MIN_IDLE_FPS + 'fps → 回退软件光栅化（--disable-gpu）；--gpu ' + GPU_MODE + ' 可强制'
+  );
+  const from = GPU_MODE;
+  GPU_MODE = 'off';
+  GPU_FLAGS = gpuFlagsFor('off');
+  return { probe, chosen: 'off', fallbackFrom: from };
+}
+
 /* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
@@ -1889,7 +2581,13 @@ async function main() {
   console.log('[info] perf_check 启动：base=' + BASE + '，budget=' + BUDGET_NAME + '，out=' + OUT);
 
   setStage('前置检查');
-  const health = await fetchJson(BASE + '/api/health').catch(() => ({ status: 0 }));
+  // preview 刚起来时第一次代理请求偶发 ECONNRESET（实测 fetch 报 HTTP 0，curl 却 200），重试 3 次
+  let health = { status: 0 };
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    health = await fetchJson(BASE + '/api/health').catch(() => ({ status: 0 }));
+    if (health.status === 200) break;
+    await sleep(1500);
+  }
   if (health.status !== 200) {
     console.error('[错误] 站点不可用：' + BASE + '/api/health 返回 HTTP ' + health.status);
     console.error('       先起本地 mock-api + preview（见 --help），或换一个 --base。');
@@ -1897,8 +2595,14 @@ async function main() {
   }
   console.log('[info] /api/health OK');
 
+  // --gpu auto：先自校准探测（GPU 在这台机器上不一定更快），再决定实际档位
+  const autoGpu = await autoSelectGpuMode();
+  const gpuProbe = autoGpu.probe;
+
   // 会话 A（1440x900）：B1 / B2 / B4 / B5 / B6 / B7 / B12
   let desktop = {};
+  let gpu = null;
+  let chromeVersionText = null;
   {
     const profile = fs.mkdtempSync('/tmp/perf-check-profile-');
     // A 会话用基准端口，B 会话用 PORT+1：避免上一个 chromium 还没完全退出时端口被占
@@ -1907,6 +2611,15 @@ async function main() {
     const cdp = launched.cdp;
     try {
       await preparePage(cdp);
+      chromeVersionText = (session.version && session.version.Browser) || null;
+      // GPU 是否真的启用（SystemInfo.getInfo + 页内 WebGL）：必须在关掉浏览器之前读
+      gpu = await readGpuInfo(session.version, cdp);
+      console.log(
+        '[info] GPU：' + (gpu.enabled ? '已启用' : '未启用') + ' / ' +
+          (gpu.hardware ? '硬件光栅化' : gpu.softwareRenderer ? '软件渲染器 ' + gpu.softwareRenderer : '渲染器未知') +
+          '；mode=' + gpu.mode + '（请求 ' + gpu.requested + '）；glRenderer=' + (gpu.glRenderer || 'n/a') +
+          (gpu.error ? '；' + gpu.error : '')
+      );
       desktop = await measureDesktop(cdp);
     } finally {
       await closeBrowser(cdp, session.child);
@@ -1934,6 +2647,7 @@ async function main() {
   }
 
   setStage('判定');
+  judgeGpu(gpu, gpuProbe);
   judgeLongTasks(desktop);
   judgeRaf(desktop, 'desktop');
   judgePaint(desktop);
@@ -1954,14 +2668,28 @@ async function main() {
     judgeReducedMotion(mobile);
   }
 
-  const summary = { total: CHECKS.length, pass: 0, fail: 0, skipped: 0 };
+  const summary = { total: CHECKS.length, pass: 0, fail: 0, skipped: 0, note: 0 };
   for (const item of CHECKS) summary[item.status] += 1;
   const exitCode = summary.fail === 0 || REPORT_ONLY ? 0 : 1;
   const env = {
     base: BASE,
     budget: BUDGET_NAME,
     chrome: CHROME,
-    chromeVersion: null,
+    chromeVersion: chromeVersionText,
+    // GPU 是否真的启用（SystemInfo.getInfo 的 featureStatus / devices / glRenderer + 页内 WebGL）
+    gpuMode: GPU_MODE,
+    gpuModeRequested: GPU_MODE_REQUESTED,
+    gpuFlags: GPU_FLAGS,
+    gpu,
+    // --gpu auto 的自校准探测结果（每个候选档位的空闲帧率 / GPU 状态；显式 --gpu 时为 null）
+    gpuProbe,
+    // 这一轮的图片走的是本地 mock 图还是真实 CDN（B5/B7 的数字必须结合它看）
+    imageMode: imageModeOf(desktop, mobile),
+    // 被测版本的 git 状态（并行开发时用于归因：测的是哪一版、有没有未提交改动）
+    git: gitState(),
+    // 这一轮开始时机器有多忙（load / 内存 / swap）：帧率与 LCP 必须结合它看
+    system: systemState(),
+    rafIdleMs: RAF_IDLE_MS,
     debugPorts: SKIP_MOBILE ? [PORT] : [PORT, PORT + 1],
     node: process.version,
     viewports: SKIP_MOBILE ? ['1440x900'] : ['1440x900', '390x844'],

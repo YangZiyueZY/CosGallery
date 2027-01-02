@@ -217,15 +217,27 @@ function toggleTheme(): void {
 }
 
 .masthead.is-hidden { transform: translateY(calc(-100% - 6px)); }
+/* 页头收起时它已经在屏外：关掉模糊层，滚动中不再为它跑 backdrop render pass（零视觉变化） */
+.masthead.is-hidden {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
 .masthead.is-scrolled { box-shadow: var(--shadow-float); border-bottom-color: var(--line-strong); }
 
 /* 毛玻璃只在桌面（≥961px）开启，窄屏换不透明实底，避免常驻模糊拖累滚动帧率 */
 @media (min-width: 961px) {
   .masthead {
     background: var(--glass-bg);
-    backdrop-filter: blur(14px) saturate(1.15);
-    -webkit-backdrop-filter: blur(14px) saturate(1.15);
+    backdrop-filter: blur(var(--masthead-blur, 14px)) saturate(1.15);
+    -webkit-backdrop-filter: blur(var(--masthead-blur, 14px)) saturate(1.15);
   }
+}
+
+/* 一键切实底：<html data-masthead="solid"> → 不建模糊层（视觉=不透明页头，滚动最省） */
+:root[data-masthead="solid"] .masthead {
+  background: var(--glass-solid);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 /* 顶部警条：3.5px 黄黑斜纹 */

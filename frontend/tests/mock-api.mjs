@@ -18,6 +18,16 @@
  *     用来验证前端在字段缺失（灰度期旧缓存）时不报错、走 unknown 分支。
  *   单次请求还能用 ?legacy=1（强制旧形状）/ ?legacy=0（强制新字段）临时覆盖默认形态。
  *
+ * 图片模式（与数据形状正交，默认 cdn）：
+ *   · 默认 cdn：feed 里的图片直链指向真实 CDN（米游社 / 库街区 / B 站），浏览器真实解码，
+ *     但**受公网网络与代理影响**（首屏字节、LCP 都会带上网络抖动）。
+ *   · --image-mode local（或 --local-images / MOCK_IMAGE_MODE=local，单次请求 ?local=1
+ *     或 ?image_mode=local）：把 feed / posts / 头像里的图片地址换成本机托管的
+ *     /mock-images/<file>@640w.webp（文件来自 tests/fixtures/local-images/，640w webp
+ *     22~43 KB，尺寸与字节完全可控）。这样 B5（LCP）与 B7（首屏图片字节）测的是
+ *     **应用自身**的渲染路径，而不是公网 CDN + 代理；ui_check 的默认行为不受影响。
+ *     /mock-images/ 走本机回环 http，checkImageUrl 对这条路放行（仅 mock 自托管路径）。
+ *
  * feed-v2.json 覆盖的样本（至少各 1 条）：is_ai=true 的 AI 样本、
  * republish_authorization=1 的禁止转载样本、以及新字段整体缺失的缺字段样本；
  * 头像统一走米游社公开头像直链（bbs-static.miyoushe.com，实测 200 且 14~79 KB）。
@@ -26,7 +36,9 @@
  *   node tests/mock-api.mjs --port 8974              # 默认：带新字段
  *   node tests/mock-api.mjs --port 8974 --legacy     # 旧形状（只返回旧字段）
  *   MOCK_LEGACY=1 node tests/mock-api.mjs --port 8974  # 同上，用环境变量
+ *   node tests/mock-api.mjs --port 8974 --image-mode local   # 图片改由本机 /mock-images/ 托管
  *   curl 'http://127.0.0.1:8974/api/feed?provider=miyoushe&game=原神&legacy=1'
+ *   curl 'http://127.0.0.1:8974/api/feed?provider=miyoushe&game=原神&local=1'
  *   API_TARGET=http://127.0.0.1:8974 pnpm preview --port 4173
  */
 
@@ -39,6 +51,10 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 const FIXTURE = path.join(HERE, 'fixtures', 'feed.json')
 const FIXTURE_V2 = path.join(HERE, 'fixtures', 'feed-v2.json')
 const BILIBILI_FIXTURE = path.join(HERE, 'fixtures', 'bilibili.json')
+/** 本地图片模式用的测试图目录（640w webp，见 tests/fixtures/local-images/） */
+const LOCAL_IMAGE_DIR = path.join(HERE, 'fixtures', 'local-images')
+/** 本地图片的 URL 前缀（mock 自己托管；前端 withThumb 对未知主机原样返回，不会再加工） */
+const MOCK_IMAGE_PREFIX = '/mock-images/'
 
 /** 宽松参数解析：`--port 8974` 取值；裸开关 `--legacy` 记为 true；也支持 `--legacy=0` 这种写法 */
 const args = new Map()
@@ -79,6 +95,57 @@ function isLegacyRequest(searchParams) {
   if (searchParams.has('legacy')) return parseFlag(searchParams.get('legacy') === '' ? '1' : searchParams.get('legacy'))
   return LEGACY_DEFAULT
 }
+
+/** 图片模式取值归一：local（本机托管）/ cdn（真实 CDN 直链）；无法识别返回 null */
+function normalizeImageMode(value) {
+  const text = String(value === true ? 'local' : value === undefined || value === null ? '' : value)
+    .trim()
+    .toLowerCase()
+  if (!text) return null
+  if (['local', 'mock', 'offline', 'fixture', 'fixtures'].includes(text)) return 'local'
+  if (['cdn', 'remote', 'real', 'prod'].includes(text)) return 'cdn'
+  return null
+}
+
+/** 启动时的默认图片模式：--image-mode local | --local-images | MOCK_IMAGE_MODE=local，缺省 cdn */
+const IMAGE_MODE_DEFAULT =
+  normalizeImageMode(args.get('image-mode')) ||
+  normalizeImageMode(process.env.MOCK_IMAGE_MODE) ||
+  (parseFlag(args.get('local-images')) ? 'local' : 'cdn')
+
+/** 单次请求的图片模式：?image_mode=local|cdn 或 ?local=1|0 覆盖启动参数 */
+function imageModeFor(searchParams) {
+  if (searchParams.has('image_mode')) {
+    const mode = normalizeImageMode(searchParams.get('image_mode'))
+    if (mode) return mode
+  }
+  if (searchParams.has('local')) {
+    const raw = searchParams.get('local')
+    return parseFlag(raw === '' ? '1' : raw) ? 'local' : 'cdn'
+  }
+  return IMAGE_MODE_DEFAULT
+}
+
+/** tests/fixtures/local-images 下可用的本地图片（cos-* 是 640w 缩略图，avatar* 是头像） */
+function listLocalImages() {
+  let names = []
+  try {
+    names = fs
+      .readdirSync(LOCAL_IMAGE_DIR)
+      .filter((name) => /\.(webp|jpe?g|png)$/i.test(name))
+      .sort()
+  } catch {
+    names = []
+  }
+  return {
+    all: names,
+    photos: names.filter((name) => name.startsWith('cos-')),
+    avatar: names.find((name) => name.startsWith('avatar')) || null
+  }
+}
+const LOCAL_IMAGES = listLocalImages()
+/** 本地图片模式是否可用：没有 cos-* 图就退回 cdn（并在启动日志里说明） */
+const LOCAL_IMAGES_READY = LOCAL_IMAGES.photos.length > 0
 
 const fixture = JSON.parse(fs.readFileSync(FIXTURE, 'utf8'))
 const fixtureV2 = JSON.parse(fs.readFileSync(FIXTURE_V2, 'utf8'))
@@ -278,8 +345,16 @@ function checkImageUrl(raw) {
   } catch {
     return '图片地址非法'
   }
-  if (url.protocol !== 'https:') return '只允许 https 图片'
   if (url.username || url.password) return '图片地址不允许带用户信息'
+  // 本地图片模式：mock 自托管的 /mock-images/ 走本机回环 http（仅本地 mock，不是生产契约）
+  if (
+    url.protocol === 'http:' &&
+    (url.hostname === '127.0.0.1' || url.hostname === 'localhost') &&
+    url.pathname.startsWith(MOCK_IMAGE_PREFIX)
+  ) {
+    return null
+  }
+  if (url.protocol !== 'https:') return '只允许 https 图片'
   if (url.port && url.port !== '443') return '图片地址端口必须是 443'
   if (!allowedHost(url.hostname)) return '图片域名不在白名单'
   return null
@@ -380,7 +455,7 @@ function pickOptional(record, keys) {
 }
 
 /** 把 fixture 重贴到请求的 provider / game / source 上 */
-function buildFeed(providerId, game, sourceId, legacy) {
+function buildFeed(providerId, game, sourceId, legacy, ctx) {
   const providerName = META.providers.find((item) => item.id === providerId)?.name ?? providerId
   const sourceFixture = fixtureFor(providerId, legacy)
   const posts = sourceFixture.posts.map((post) => ({
@@ -393,7 +468,56 @@ function buildFeed(providerId, game, sourceId, legacy) {
     provider: providerId,
     title: providerName === '米游社' ? image.title : `[mock·${providerName}] ${image.title}`
   }))
-  return { posts, images, game: game.id, source: sourceId, provider: providerId }
+  const feed = { posts, images, game: game.id, source: sourceId, provider: providerId }
+  // 本地图片模式：图片直链换成本机 /mock-images/ 托管（不改 fixture 文件本身）
+  return ctx ? applyLocalImages(feed, ctx) : feed
+}
+
+/**
+ * 本地图片模式的上下文：origin 取请求的 Host（走 preview 代理时也能拼出浏览器可访问的地址），
+ * urlMap 记录「原图直链 → 本地 URL」，让 posts[].images 与 images[] 拿到同一个 URL（不重复下载）。
+ */
+function localImageContext(req) {
+  if (!LOCAL_IMAGES_READY) return null
+  const host = (req && req.headers && req.headers.host) || '127.0.0.1:' + PORT
+  return { origin: 'http://' + host, urlMap: new Map() }
+}
+
+/** 本地 640w 缩略图 URL：cos-* 按序号轮转；?n= 让每张图的 URL 唯一（前端按 URL 去重，避免被合并） */
+function localPhotoUrl(ctx, index) {
+  const file = LOCAL_IMAGES.photos[index % LOCAL_IMAGES.photos.length]
+  return ctx.origin + MOCK_IMAGE_PREFIX + file + '?n=' + index
+}
+
+/** 本地头像 URL（作者头像也走本机，避免公网头像请求干扰 LCP / 首屏字节记账） */
+function localAvatarUrl(ctx) {
+  const file = LOCAL_IMAGES.avatar || LOCAL_IMAGES.photos[0]
+  return ctx.origin + MOCK_IMAGE_PREFIX + file + '?n=avatar'
+}
+
+/** 把 feed 里的图片直链与作者头像换成本地 mock 图片（原地改内存副本） */
+function applyLocalImages(feed, ctx) {
+  const avatar = localAvatarUrl(ctx)
+  feed.images.forEach((image, index) => {
+    const original = String(image.url).split('#')[0]
+    const local = localPhotoUrl(ctx, index)
+    ctx.urlMap.set(original, local)
+    image.url = local
+    if (image.author_info) image.author_info = { ...image.author_info, avatar }
+  })
+  for (const post of feed.posts) {
+    if (post.author_info) post.author_info = { ...post.author_info, avatar }
+    post.images = post.images.map((image) => {
+      const original = String(image.url).split('#')[0]
+      const mapped = ctx.urlMap.get(original)
+      return {
+        ...image,
+        ...(mapped ? { url: mapped } : {}),
+        ...(image.author_info ? { author_info: { ...image.author_info, avatar } } : {})
+      }
+    })
+  }
+  return feed
 }
 
 async function handleImage(req, res, query) {
@@ -464,6 +588,37 @@ async function handleDownload(req, res, query) {
   }
 }
 
+/**
+ * 本地图片模式：把 tests/fixtures/local-images 下的图直接发给浏览器。
+ * 带 Content-Length 与 Cache-Control（一次首屏只下一次），并回 X-Mock-Image: local 便于排查。
+ */
+function serveMockImage(res, pathname) {
+  let name = ''
+  try {
+    name = decodeURIComponent(pathname.slice(MOCK_IMAGE_PREFIX.length))
+  } catch {
+    return fail(res, 400, '图片名非法', 'bad_request')
+  }
+  if (!name || name.startsWith('.') || name.includes('/') || name.includes('\\')) {
+    return fail(res, 404, '图片不存在', 'not_found')
+  }
+  const file = path.join(LOCAL_IMAGE_DIR, name)
+  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) {
+    return fail(res, 404, '图片不存在', 'not_found')
+  }
+  const buffer = fs.readFileSync(file)
+  const ext = path.extname(name).toLowerCase()
+  const type = ext === '.webp' ? 'image/webp' : ext === '.png' ? 'image/png' : 'image/jpeg'
+  res.writeHead(200, {
+    'Content-Type': type,
+    'Content-Length': buffer.length,
+    'Cache-Control': 'public, max-age=86400',
+    'Access-Control-Allow-Origin': '*',
+    'X-Mock-Image': 'local'
+  })
+  return res.end(buffer)
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', `http://127.0.0.1:${PORT}`)
   const { pathname, searchParams } = url
@@ -525,7 +680,9 @@ const server = http.createServer(async (req, res) => {
     const cursor = searchParams.get('cursor')
     const pageSize = count && count > 0 ? count : PAGE_SIZE
     const offset = cursor ? (Number(cursor) - 1) * pageSize : 0
-    const base = buildFeed(providerId, game, sourceId, isLegacyRequest(searchParams))
+    const imageMode = imageModeFor(searchParams)
+    const ctx = imageMode === 'local' ? localImageContext(req) : null
+    const base = buildFeed(providerId, game, sourceId, isLegacyRequest(searchParams), ctx)
     const total = count && count > 0 ? count : Math.max(PAGE_SIZE * 4, base.images.length)
     // fixture 只有约 30 张图；需要更多分页数据时循环扩展并用 image?u= 代理路径区分 URL（避免同名下载冲突与前端按 URL 去重误删）
     const pool = []
@@ -550,6 +707,7 @@ const server = http.createServer(async (req, res) => {
       fetched_at: new Date().toISOString(),
       cached: false,
       cache: 'MISS',
+      image_mode: imageMode,
       posts,
       images: slice
     })
@@ -559,6 +717,8 @@ const server = http.createServer(async (req, res) => {
     const postId = decodeURIComponent(pathname.replace('/api/posts/', ''))
     const providerId = searchParams.get('provider') || 'miyoushe'
     const legacy = isLegacyRequest(searchParams)
+    const imageMode = imageModeFor(searchParams)
+    const ctx = imageMode === 'local' ? localImageContext(req) : null
     const post =
       fixtureFor(providerId, legacy).posts.find((item) => String(item.post_id) === postId) ??
       fixture.posts.find((item) => String(item.post_id) === postId) ??
@@ -575,6 +735,14 @@ const server = http.createServer(async (req, res) => {
             ? { bookmarks: post.stats.bookmarks }
             : {})
         }
+    const avatar = ctx ? localAvatarUrl(ctx) : null
+    const postImages = ctx
+      ? post.images.map((image, index) => ({
+          ...image,
+          url: localPhotoUrl(ctx, index),
+          ...(image.author_info ? { author_info: { ...image.author_info, avatar } } : {})
+        }))
+      : post.images
     return send(res, 200, {
       post_id: post.post_id,
       provider: providerId,
@@ -582,8 +750,8 @@ const server = http.createServer(async (req, res) => {
       title: post.title,
       author: post.author,
       created_at: post.created_at,
-      content: post.images.map((image) => ({ type: 'image', ...image })),
-      images: post.images,
+      content: postImages.map((image) => ({ type: 'image', ...image })),
+      images: postImages,
       stats,
       cached: false,
       cache: 'MISS',
@@ -591,6 +759,7 @@ const server = http.createServer(async (req, res) => {
     })
   }
 
+  if (pathname.startsWith(MOCK_IMAGE_PREFIX)) return serveMockImage(res, pathname)
   if (pathname === '/api/image') return handleImage(req, res, searchParams)
   if (pathname === '/api/download') return handleDownload(req, res, searchParams)
 
@@ -600,6 +769,12 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, '127.0.0.1', () => {
   const mode = LEGACY_DEFAULT ? 'legacy（只返回旧字段）' : 'v2（带新字段）'
   const fixtureName = LEGACY_DEFAULT ? path.basename(FIXTURE) : path.basename(FIXTURE_V2)
-  console.log(`[mock-api] http://127.0.0.1:${PORT} · mode=${mode} · fixture=${fixtureName} · page-size=${PAGE_SIZE}`)
+  const imageMode = IMAGE_MODE_DEFAULT === 'local' && LOCAL_IMAGES_READY
+    ? `local（/mock-images/ 托管 ${LOCAL_IMAGES.photos.length} 张 640w webp）`
+    : IMAGE_MODE_DEFAULT === 'local'
+      ? 'cdn（tests/fixtures/local-images 里没有 cos-* 图，本地模式不可用，已退回 cdn）'
+      : 'cdn（真实 CDN 直链）'
+  console.log(`[mock-api] http://127.0.0.1:${PORT} · mode=${mode} · fixture=${fixtureName} · page-size=${PAGE_SIZE} · images=${imageMode}`)
+  console.log('[mock-api] 单次请求可用 ?local=1（本地图片）/ ?image_mode=local|cdn 临时覆盖图片模式')
   console.log('[mock-api] 单次请求可用 ?legacy=1（旧形状）/ ?legacy=0（新字段）临时覆盖默认形态')
 })

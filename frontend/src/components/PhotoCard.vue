@@ -8,7 +8,7 @@ const MAX_ENTERED = 600
 </script>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { safeHttpUrl } from '@/lib/url'
 import { MAX_CARD_ASPECT, MIN_CARD_ASPECT } from '@/lib/masonry'
 
@@ -72,7 +72,43 @@ const emit = defineEmits<{
 const broken = ref(false)
 const loaded = ref(false)
 const imgEl = ref<HTMLImageElement | null>(null)
+const cardEl = ref<HTMLElement | null>(null)
 const isLoading = computed(() => !loaded.value && !broken.value)
+
+/**
+ * 扫光动画只在卡片真正进入视口时跑（is-sweeping = isLoading && inView）。
+ * 原因：窗口化瀑布流会预挂载上下各 1000px 的卡片，below-the-fold 的 loading=lazy 图
+ * 在滚到之前永远不会 load → is-loading 长期成立 → 扫光常驻（实测首屏 10s 窗口内稳定
+ * 18 个 CSSAnimation 同时在跑）。共享一个 IntersectionObserver，无 IO 环境（SSR / 单测）
+ * 视为在视口内，行为与之前一致。
+ */
+type InViewCb = (inView: boolean) => void
+const inViewWatchers = new Map<Element, InViewCb>()
+let inViewObserver: IntersectionObserver | null = null
+function watchInView(el: Element, cb: InViewCb): () => void {
+  if (typeof IntersectionObserver === 'undefined') {
+    cb(true)
+    return () => {}
+  }
+  if (!inViewObserver) {
+    inViewObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) inViewWatchers.get(entry.target)?.(entry.isIntersecting)
+      },
+      // root 用视口：.scroll-area 铺满视口，IO 的 root 必须是祖先节点，用视口最稳
+      { root: null, rootMargin: '120px 0px', threshold: 0 }
+    )
+  }
+  inViewWatchers.set(el, cb)
+  inViewObserver.observe(el)
+  return () => {
+    inViewWatchers.delete(el)
+    inViewObserver?.unobserve(el)
+  }
+}
+const inView = ref(false)
+const sweeping = computed(() => isLoading.value && inView.value)
+let stopInView: (() => void) | null = null
 
 /**
  * 缓存命中时 load 事件可能根本不触发 → 卡片会一直停在 opacity: 0。
@@ -82,9 +118,33 @@ function syncLoadedFromCache(): void {
   const el = imgEl.value
   if (!el) return
   if (el.complete && el.naturalWidth > 0) {
-    loaded.value = true
-    broken.value = false
+    void revealAfterDecode(props.src)
   }
+}
+
+/**
+ * 露出来之前先 decode()：异步解码（工作线程）→ paint 阶段不再做同步 Decode LazyPixelRef
+ * （w8-longtask 实测进视口后单次同步解码 288ms）。decode() 失败/换源时保守处理，
+ * 真正的坏图仍由 @error 置 broken。
+ */
+async function revealAfterDecode(srcAtStart: string): Promise<void> {
+  const el = imgEl.value
+  if (!el) return
+  if (typeof el.decode === 'function') {
+    try {
+      await el.decode()
+    } catch {
+      if (props.src !== srcAtStart) return
+      if (!el.naturalWidth) {
+        broken.value = true
+        loaded.value = false
+        return
+      }
+    }
+  }
+  if (props.src !== srcAtStart) return
+  loaded.value = true
+  broken.value = false
 }
 
 watch(
@@ -100,11 +160,20 @@ watch(
 
 onMounted(() => {
   syncLoadedFromCache()
+  if (cardEl.value) {
+    stopInView = watchInView(cardEl.value, (value) => {
+      inView.value = value
+    })
+  }
+})
+
+onBeforeUnmount(() => {
+  stopInView?.()
+  stopInView = null
 })
 
 function onImgLoad(): void {
-  loaded.value = true
-  broken.value = false
+  void revealAfterDecode(props.src)
 }
 
 /** 挂载前就写死的媒体比例：宽高缺失时返回空对象，退回 CSS 里的固定比 */
@@ -141,6 +210,7 @@ function onOpen(): void {
 <template>
   <article
     class="photo-card"
+    ref="cardEl"
     :class="{ 'photo-card--in-post': inPost, 'is-entering': playEnter }"
     :data-url="originalUrl || src"
     :style="playEnter ? { '--enter-i': enterStep } : undefined"
@@ -150,7 +220,7 @@ function onOpen(): void {
     <div class="photo-card__frame">
       <div
         class="photo-card__media"
-        :class="{ 'is-loaded': loaded && !broken, 'is-loading': isLoading }"
+        :class="{ 'is-loaded': loaded && !broken, 'is-loading': isLoading, 'is-sweeping': sweeping }"
         :style="aspectStyle"
       >
         <button
@@ -285,25 +355,28 @@ function onOpen(): void {
 }
 
 /* ---- 加载中的扫光：合成层友好（transform），不再让 background-position 循环跑 ----
-   iteration-count 必须是**有限值**（3 次 ≈ 4.2s）：
-   - 首屏外 + loading=lazy 的卡片不会触发加载，is-loading 会长期成立；
-     无限循环会让它们一直占着 running 的 CSSAnimation（B12 实测 35+ 个残留）。
-   - 有限次：真在加载的卡片仍能看到扫光；未加载 / 慢网卡片静置后自动收尾，
-     fill-mode 默认 none → 动画结束后不再出现在 document.getAnimations()。
-   - 图片 is-loaded（或加载失败）时 class 移除 → ::after 整条规则不再命中，元素级扫光消失；
+   - 只在卡片进入视口时挂 is-sweeping（script 里的 watchInView）：窗口化瀑布流会预挂载
+     上下各 1000px 的卡片，below-the-fold 的 loading=lazy 图在滚到之前不会 load，
+     is-loading 长期成立；w8-longtask 实测首屏 10s 窗口内稳定 18 个扫光动画同时在跑。
+   - iteration-count = 1（1.4s）：扫完即止，fill-mode 默认 none → 结束后不再出现在
+     document.getAnimations()；离屏 / 慢网卡片不会长期占着 CSSAnimation（B12 残留归零）。
+   - 图片 is-loaded（或加载失败）时 is-loading / is-sweeping 移除 → ::after 整条规则不再命中；
      卡片被窗口化卸载时伪元素随组件一起消失，不会留在文档里。
+   - will-change: transform 只挂在扫光层上（数量 = 视口内正在加载的卡片数，通常 0~6 个），
+     让 transform 动画走合成器，不触发逐帧重绘。
    - prefers-reduced-motion 下由 tokens.css §8 全局兜底 + 下方组件级规则关成 none。 */
 .photo-card__media.is-loading {
   animation: none;
   background: var(--photo-bg);
 }
-.photo-card__media.is-loading::after {
+.photo-card__media.is-sweeping::after {
   content: "";
   position: absolute;
   inset: 0;
   background: linear-gradient(100deg, transparent 32%, var(--shimmer-highlight) 50%, transparent 68%);
   transform: translateX(-100%);
-  animation: cos-media-sweep 1.4s var(--ease-linear) 3;
+  animation: cos-media-sweep 1.4s var(--ease-linear) 1;
+  will-change: transform;
   pointer-events: none;
 }
 @keyframes cos-media-sweep {
@@ -393,7 +466,7 @@ function onOpen(): void {
     transition: none;
     transform: none;
   }
-  .photo-card__media.is-loading::after { animation: none; opacity: 0; }
+  .photo-card__media.is-sweeping::after { animation: none; opacity: 0; }
   .photo-card.is-entering { animation: none; }
 }
 </style>
