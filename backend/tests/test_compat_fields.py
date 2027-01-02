@@ -11,7 +11,6 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-
 from conftest import miyoushe_detail_payload, miyoushe_list_payload
 
 #: 扁平图片（images[]）在 B 档加字段后仍保持的 13 键形状

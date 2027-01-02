@@ -30,7 +30,7 @@ class GameSpec:
     aliases: tuple[str, ...]
     sources: tuple[SourceSpec, ...]
     #: 该游戏下的分区 / 频道枚举（B 档兼容加字段，/api/meta 的 games[].channels）；无则空
-    channels: tuple["ChannelSpec", ...] = ()
+    channels: tuple[ChannelSpec, ...] = ()
 
     def source(self, source_id: str) -> SourceSpec | None:
         for item in self.sources:
